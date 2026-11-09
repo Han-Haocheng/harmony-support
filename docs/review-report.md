@@ -1725,6 +1725,102 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/port.ts --device 10.42.0.48:40135 --stages device --hdc .../hdc --json
     node cli/port.ts --device 10.42.0.48:40135 --stages device --hdc .../hdc       --signed-hap /home/hanhaocheng/.config/ho-kit/sign/output/legado-harmonyos-3.26.25-api26-unsigned_signed.hap       --bundle io.legato.kazusa --ability EntryAbility --device-timeout 240000 --json
 
+---
+
+# 阶段 B-8：通用 case runner（cli/case.ts + 3 case.json）
+
+- 复核时间：2026-11-10 01:32–01:50 +08:00；只复核本地代码，不进 public 快照。
+- 被复核版本（sha256 前 12 位）：cli/case.ts 4961cad5eed8；tests/case.test.ts 8215da1805bf；docs/case-runner.md 300 行。
+- tests/case.test.ts：14/14；全仓 node --test：283 tests / 281 pass / 2 skip / 0 fail。
+
+## B8.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| tests/case.test.ts | **PASS** | 14/14；覆盖 list/清单/顺序/FAIL--continue/optional SKIP/stdoutFile/超时/runner gates/update/case-arg/3 smoke。 |
+| 3 case.json + smoke | **PASS** | --list 3 case（js-ts/js-ts-yoga/legado，mode/stages 正确）；legado stage,replay,fidelity 3/3；js-ts g1,g2 2/2；js-ts-yoga g1,g2,g4 3/3，均 exit 0。 |
+| 退出码三态 | **PASS** | 非 optional 缺 refs → SKIP + skippedNonOptional=1 + exit 3；optional 缺 refs → SKIP + exit 0；FAIL → exit 1；未知 case/stage、--update(stages) → exit 2。 |
+| 不复制断言 | **PASS** | stages 的 PASS/FAIL 只看退出码；expect.report 仅显示/提示，不一致时 WARN、exit 0，不升级 FAIL（实测 files=1 vs 22 → WARN/0）。runner 只信 evidence.pass/gates。 |
+| runner/evidence/schema | **PASS** | runner 先删旧 evidence（case.ts:638）；只读 pass/gates；报告对齐 port（stages/pass/counts/requested/stoppedEarly/remaining/skippedNonOptional）；SKIP reason 明确。 |
+| 代码审查 | **PASS** | --case-arg/--update/stdoutFile/timeout/--continue 透传与 fail-closed；未知清单非法 exit2；spawn 失败/超时 FAIL。 |
+| 文档 | **PASS** | docs/case-runner.md 开头已改为「契约已实现（task-49：cli/case.ts + 3 case.json + tests 14/14）」「cli/case.ts 已落盘」；grep 无旧「不存在/只分析不写实现」句；第 19 入口 docs/package 未收口按卡不阻塞。 |
+
+总判定：**PASS**。代码/测试/smoke/退出码/runner evidence 全部 PASS；B-8 原 docs/case-runner.md 状态句已修复并复核。B-8 只针对本地代码；case runner 不进本次 public 快照（快照 HEAD 989c19e）。
+
+## B8.1 真实 smoke（PASS）
+
+    node cli/case.ts --case cases/legado --stage stage,replay,fidelity       --refs /mnt/d/Project/legado-with-MD3/.refs --json
+    # exit 0；counts 3 pass；stage files=22/loc=4925；replay exit0；fidelity 100%/62/62
+
+    node cli/case.ts --case js-ts --stage g1,g2 --json        # exit 0；2 pass
+    node cli/case.ts --case js-ts-yoga --stage g1,g2,g4 --json # exit 0；3 pass
+
+    node cli/case.ts --list --json
+    # 3 case：js-ts（runner，g1-g4）、js-ts-yoga（runner，g1-g4）、
+    #          legado（stages，stage/replay/fidelity/golden/adapt/diff/acceptance）
+    # ready 均 true
+
+## B8.2 退出码 / SKIP 语义（PASS）
+
+    node cli/case.ts --case cases/legado --stage stage --refs out/review/no-such-refs --json
+    # exit 3；stage SKIP；skippedNonOptional=1；
+    # skipReason: 外部证据缺失：--refs / ARKTS_PORT_CASE_REFS
+
+    node cli/case.ts --case cases/legado --stage golden --refs out/review/no-such-refs --json
+    # exit 0；optional SKIP；skippedNonOptional=0
+
+    node cli/case.ts --case no-such --json            # exit 2
+    node cli/case.ts --case cases/legado --stage nope # exit 2
+    node cli/case.ts --case cases/legado --update     # exit 2（stages 模式）
+    node cli/case.ts --case cases/js-ts --stage g1 --case-arg --bogus
+    # exit 1；FAIL g1 runner exit 2：run.mjs 未知参数 --bogus
+
+- --continue/remaining 由 tests/case.test.ts 的 FAIL 即停/继续用例覆盖（14/14）。
+- 非 optional SKIP 的 reason 在 summary 与 skipReason 中都写明缺什么；可选 SKIP 不改变 exit0。
+
+## B8.3 不复制断言 / expect.report 展示（PASS）
+
+- 临时 stage：node -e 输出 {"files":1} 且 exit0，清单 expect.report={"files":22}：
+
+      node cli/case.ts --case out/review/b8-tmp-case --stage s --json
+      # exit 0；stage status WARN；summary「exit 0；期望展示不一致：files=1（期望 22）（以工具结果为准）」
+      # counts warn=1，pass=true
+
+- 结论：PASS/FAIL 只由退出码决定；expect.report 只做 WARN 展示，不复制阈值断言，符合 case.ts 契约与 docs/case-runner.md §3。
+- runner 模式只读 evidence 的 pass 与 gates[].status；每次调用前 rmSync(evidencePath) 删旧 evidence，避免 stale；新 evidence 缺失且 exit0 时不会假装 PASS（无 evidence 的 exit0 分支有单独说明）。
+
+## B8.4 代码审查（PASS）
+
+- 默认 --stage all；未知 stage 在清单解析期 exit2；--update 仅 runner 且 updateFlag 存在。
+- stages：argv 数组、refs/sdk/hvigor/device 占位符；stdoutFile 写文件；timeout 记 FAIL；spawn 失败/信号 FAIL。
+- runner：拼 --json/--stage/--update/--case-arg；透传 --sdk/--hvigor；报告 schema 对齐 port；runner gate INFO→WARN、FAIL 映射。
+- --continue：FAIL 后继续；remaining 记录未执行 stage。
+- --list：发现 3 case；invalid case 也会列出并标 ready=false（测试 261）。
+
+## B8.5 文档（PASS）
+
+- docs/case-runner.md 300 行：双模式、退出码 0/1/2/3、SKIP 语义、case.json schema、不复制断言的展示性 expect、runner evidence、stdoutFile/超时/--continue 均有说明；**契约正文与实现一致**。
+- **B8-P2-1（已解决，2026-11-10 02:00）**：docs/case-runner.md 第 3 行已改为「状态：契约已实现（task-49：cli/case.ts + 3 个 case.json + tests/case.test.ts 14/14）」；第 6 行改为「cli/case.ts 已落盘（task-49）」；grep 无旧「不存在/只分析不写实现」句，契约与实现一致。
+- cli/case.ts 为第 19 个入口；本轮 docs/package.json 未更新（Lead 收口），按卡仅记录，不视为 B-8 阻塞；public 快照用已复核 HEAD 989c19e，不含 case runner。
+
+## B8.6 最终发布建议
+
+- **PASS**（B-8 本地代码范围）。case runner 14/14、全仓 283/281/2、3 个真实 smoke、三态退出码、runner evidence/不复制断言、契约正文均通过；B8-P2-1 已修复复核。
+- 第 19 入口 docs/package 未收口按卡不阻塞；public 快照 HEAD 989c19e 不含 case runner。
+
+## B8.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/case.test.ts
+    node --test
+    node cli/case.ts --list --json
+    node cli/case.ts --case cases/legado --stage stage,replay,fidelity --refs /mnt/d/Project/legado-with-MD3/.refs --json
+    node cli/case.ts --case js-ts --stage g1,g2 --json
+    node cli/case.ts --case js-ts-yoga --stage g1,g2,g4 --json
+    node cli/case.ts --case cases/legado --stage stage --refs out/review/no-such-refs --json   # exit 3
+    node cli/case.ts --case cases/legado --stage golden --refs out/review/no-such-refs --json  # exit 0
+
+
 
 
 
