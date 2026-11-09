@@ -10,6 +10,15 @@
 | `DEVECO_SDK_HOME` invalid | `runtimeOS` 仍是 HarmonyOS | 改用 `runtimeOS: "OpenHarmony"` + `OHOS_BASE_SDK_HOME` |
 | 插件解析失败 | 项目里没有 node_modules | 设 `NODE_PATH=<hvigor>/node_modules`，不必建软链 |
 
+## 类型检查可达性（最容易被忽略）
+
+ArkTS 的语义检查是**从 entry 出发的可达图**驱动的。没人 import 的文件不会被检查，
+所以「构建成功」不等于「全部代码合规」。
+
+- 实测：22 个模块，入口只引到 7 个 → 报 135 个错误；全量可达 → 177 个
+- 门禁必须用 `cli/reachability-probe.ts`（在临时副本注入侧效应 import 探针）
+- 探针 import 必须放在文件**最前面**，ArkTS 不允许 import 出现在其它语句之后（`arkts-no-misplaced-imports`）
+
 ## 数值语义
 
 - **Kotlin `Float` 是 32 位，JS/ArkTS `number` 是 64 位**。分页、布局这类累加运算在边界值上会差 1 个单位，

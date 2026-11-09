@@ -67,8 +67,9 @@ node cli/analyze-coupling.ts --root /path/to/android/project
 # 2. 有 golden 之后做保真度比对
 node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual actual.json
 
-# 3. 检查 ArkTS 合规
+# 3. 检查 ArkTS 合规（先跑普通检查，再跑全量可达检查）
 node cli/lint-arkts.ts --project /path/to/harmony
+node cli/reachability-probe.ts --project /path/to/harmony
 
 # 4. 构建 HAP
 node cli/build-hap.ts --project /path/to/harmony
@@ -89,7 +90,8 @@ node cli/build-hap.ts --project /path/to/harmony
 | `analyze-coupling` | ✅ 可用 | 在 legado 上实测：2108 文件 / 404,343 行，可自动覆盖率 13.1% |
 | `verify-fidelity` | ✅ 可用 | 在 legado 案例上实测：62/62 页，100% |
 | `build-hap` | ✅ 可用 | Linux 无 DevEco，OpenHarmony SDK 26 + hvigor |
-| `lint-arkts` | ✅ 可用 | 跑构建并把 ArkTS 错误按规则分类 |
+| `lint-arkts` | ✅ 可用 | 跑构建并把 ArkTS 错误按规则分类；**只覆盖从 entry 可达的模块** |
+| `reachability-probe` | ✅ 可用 | 在临时副本注入探针，把 src 下全部 .ets 拉进可达图再编译 |
 | `extract-closure` | ⬜ 未实现 | 目前靠手工抽（`templates/kotlin-harness/README.md` 有步骤） |
 | `gen-golden` | ⬜ 模板 | 每个模块的 harness 都要写，只有模板，没法通用 |
 | `adapt-arkts`（codemod） | ⬜ 未实现 | 7 类规则的修法已写进 `rules/`，目前是手工/agent 执行 |

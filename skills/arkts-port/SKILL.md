@@ -56,13 +56,15 @@ node cli/verify-fidelity.ts --golden golden.json --actual actual.json
 
 按 `rules/arkts-restrictions.md` 的 7 类规则修。修完**必须重跑第 4 步**，确认保真度没退化。
 
-### 第 6 步：编译门禁
+### 第 6 步：编译门禁（两步都要过）
 
 ```bash
-node cli/lint-arkts.ts --project <harmony-project>
+node cli/lint-arkts.ts --project <harmony-project>          # 常规构建
+node cli/reachability-probe.ts --project <harmony-project>   # 全量可达（临时副本，不污染工程）
 ```
 
-**必须 0 错误**。
+**必须 0 错误**。第二步不能省：ArkTS 只检查从 entry 可达的模块，
+实测 22 个模块里入口只引到 7 个，漏检了 42 个错误。
 
 ### 第 7 步：构建
 
