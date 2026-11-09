@@ -253,6 +253,27 @@ const TOOLS: ToolSpec[] = [
     ],
   },
   {
+    name: 'device-test',
+    script: 'cli/device-test.ts',
+    description: '真机检查/安装/启动：check/install/launch/hilog/screenshot；install 失败按 errorCode 给 AGC 修法，不绕过签名',
+    args: [
+      arg('target', '--target', 'string', '真机地址（ip:port，hdc tconn 用）', true),
+      arg('hap', '--hap', 'string', '要安装的 .hap（必须与 install 同用）'),
+      arg('install', '--install', 'boolean', '执行 hdc install -r；失败解析错误码并给官方修法'),
+      arg('bundle', '--bundle', 'string', '启动的 bundleName（给了才 launch）'),
+      arg('ability', '--ability', 'string', '启动的 abilityName（默认 EntryAbility）'),
+      arg('check', '--check', 'boolean', '只检查连接与系统信息（不安装、不启动）'),
+      arg('screenshot', '--screenshot', 'string', '截图保存到本地路径'),
+      arg('hilogFilter', '--hilog-filter', 'string', '在内置过滤之外追加 hilog 正则'),
+      arg('hdc', '--hdc', 'string', 'hdc 可执行文件（默认 $HDC > SDK toolchains > PATH）'),
+      arg('log', '--log', 'string', '命令日志路径（默认 out/logs/device-test.log）'),
+      arg('timeout', '--timeout', 'number', '单条 hdc 命令超时 ms（默认 60000，0=不超时）'),
+      arg('json', '--json', 'boolean', '输出结构化 JSON'),
+      arg('report', '--report', 'string', 'JSON 报告路径'),
+      HELP_ARG,
+    ],
+  },
+  {
     name: 'port',
     script: 'cli/port.ts',
     description: '门禁编排器：一条命令按序跑流水线阶段，日志落盘 + 报告 JSON',
@@ -487,11 +508,13 @@ function callTool(options: CliOptions, tool: ToolSpec, rawArgs: unknown): Record
       tool.args.map((item) => item.name).join(', ') + '）', true);
   }
 
+  // help=true 只是看用法，不要求业务必填参数（否则 --help 也需要 target/src 等）
+  const helpRequested = args.help === true;
   const argv: string[] = [];
   const missing: string[] = [];
   for (const item of tool.args) {
     const value = args[item.name];
-    if (item.required === true && (value === undefined || value === null)) {
+    if (item.required === true && !helpRequested && (value === undefined || value === null)) {
       missing.push(item.name + '（' + item.flag + '）');
       continue;
     }
@@ -519,7 +542,7 @@ function callTool(options: CliOptions, tool: ToolSpec, rawArgs: unknown): Record
   if (missing.length > 0) {
     return textResult('缺少必填参数：' + missing.join(', '), true);
   }
-  if (tool.validate !== undefined) {
+  if (!helpRequested && tool.validate !== undefined) {
     const validation = tool.validate(args);
     if (validation !== null) return textResult(validation, true);
   }

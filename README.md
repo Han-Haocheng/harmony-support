@@ -30,7 +30,7 @@ GitHub 上 `apk2hap`、`kotlin to arkts`、`arkts transpiler` 的搜索结果都
 | 语言 | 出 golden | 语义转写 | 状态 |
 |---|---|---|---|
 | **Kotlin / Java（JVM）** | ✅ kotlinc | Kotlin → TS | ✅ **已验证** |
-| **JS / TS（RN、小程序、Hybrid）** | ✅ node（gen-golden --lang js-ts） | 可跳过（ArkTS 是 TS 超集） | ✅ 机制验证通过（cases/js-ts G1-G4）；规模化待选纯 TS 库 |
+| **JS / TS（RN、小程序、Hybrid）** | ✅ node（gen-golden --lang js-ts） | 可跳过（ArkTS 是 TS 超集） | ✅ 机制 + 规模化：cases/js-ts（9 行）+ cases/js-ts-yoga（3,303 行 MIT，G1-G4 PASS，ArkTS 136→0） |
 | **Dart（Flutter）** | ✅ dart | Dart → TS | ⬜ 待接入 |
 | **C / C++（NDK）** | ✅ clang | C → TS | ⚠️ 受限（只建议纯算法库） |
 | **Swift（iOS）** | ✅ swiftc | Swift → TS | ⬜ 待接入 |
@@ -119,7 +119,10 @@ node cli/reachability-probe.ts --project /path/to/harmony
 node cli/build-hap.ts --project /path/to/harmony
 node cli/port.ts --project /path/to/harmony --case cases/legado --stages all --report out/report.json
 
-# 8. 发布回归：一条命令重跑整条证据链（无 SDK 自动 SKIP arkts-gate）
+# 8. 真机（--check 只检查；安装需 Huawei AGC 签名的 HAP）
+node cli/device-test.ts --target 10.42.0.48:40135 --check --hdc /path/to/sdk/toolchains/hdc
+
+# 9. 发布回归：一条命令重跑整条证据链（无 SDK 自动 SKIP arkts-gate）
 node scripts/acceptance.mjs --refs /path/to/legado-with-MD3/.refs --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME
 ```
 
@@ -135,15 +138,17 @@ node scripts/acceptance.mjs --refs /path/to/legado-with-MD3/.refs --sdk $OHOS_BA
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | node cli/mcp-server.ts
 ```
 
-16 个工具；薄包装现有 CLI，不复制门禁/适配逻辑。错误语义：未知工具 → JSON-RPC -32602；缺必填参数 / CLI exit≠0 / 超时 → result.isError=true（文本末尾带 [exit N]）。
+17 个工具；薄包装现有 CLI，不复制门禁/适配逻辑。错误语义：未知工具 → JSON-RPC -32602；缺必填参数 / CLI exit≠0 / 超时 → result.isError=true（文本末尾带 [exit N]）。
 
 `gen-golden` 调用示例：jvm 传 `{"lang":"jvm","src":...,"main":...}`；js-ts 传 `{"lang":"js-ts","main":...}`（不要传 `src`；源根 = `--main` 所在目录，golden sha256 会写进报告）。
+
+`device-test` 示例：`{"target":"<ip:port>","check":true}`；安装用 `{"target":...,"hap":...,"install":true}`，失败会按 errorCode（9568320 / 9568257 / 9568258）给 AGC 修法，不绕过签名。
 
 ## 边界（必须读）
 
 - **UI 层不自动**：Compose → ArkUI 是重写，工具只保证逻辑层
 - **只有能"跑出 golden"的模块才可信**：不能执行的模块（渲染、手势）不进流水线
-- **当前有 JVM 全链验证 + js-ts 机制验证（cases/js-ts G1-G4）**；dart / c-cpp / swift 仍是规划态，接口已留好但未跑通真实模块
+- **当前有 JVM 全链验证 + js-ts 机制/规模化验证（cases/js-ts 9 行、cases/js-ts-yoga 3,303 行，均 G1-G4 PASS）**；dart / c-cpp / swift 仍是规划态，接口已留好但未跑通真实模块
 - **不是所有源码都适合转**：判断标准是「能不能跑出 golden」。跑不起来的（UI、渲染、手势）不进流水线
 - **门禁是 fail-closed 的**：WARN 级 arkts-* 计入 0 错误门禁；port 的 adapt 阶段默认 strict（残留 >0 即 FAIL，--allow-residuals 才放行）；doctor 有 FAIL 时 exit 1（参数错误才是 exit 2）；lint 每次强制干净构建（约 6-7s，--no-clean 仅调试用，不保证门禁）
 - **适配只改类型层有自动证据**：diff-gate 对 codemod 产物要求 0 条 needs-review；人工运行时改动会被标出
@@ -168,8 +173,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 | `stage-case` | ✅ 可用 | 从外部 .refs 一键就位 22 文件 / 4,925 行；sha256 校验；GPL 派生代码不入库 |
 | `scripts/acceptance.mjs` | ✅ 可用 | 一条命令重跑整条证据链：stage→golden→replay→adapt→arkts-gate；无 SDK 自动 SKIP；带 SDK 全链 5/5 PASS（~31s），codemod 残留口径与参考适配 0 错误口径分开报告 |
 | `docs-metrics` | ✅ 可用 | 从真值文件重算 canonical metrics；--check 检查 README/HANDOFF 数字漂移 |
-| `cli/mcp-server.ts` | ✅ 可用 | MCP JSON-RPC 2.0 over stdio，16 个工具薄包装；17 单测；只转发现有 CLI，不复制逻辑 |
+| `device-test` | ✅ 可用 | 真机 check/install/launch/hilog/screenshot；install 失败解析 9568320/9568257/9568258 并给 AGC 修法；不绕过签名 |
+| `cli/mcp-server.ts` | ✅ 可用 | MCP JSON-RPC 2.0 over stdio，17 个工具薄包装；22 单测；只转发现有 CLI，不复制逻辑 |
 
-已验证案例：`cases/legado`（JVM 全链、保真 100%）、`cases/js-ts`（js-ts 机制验证 G1-G4，不声称覆盖率）。
+已验证案例：`cases/legado`（JVM 全链、保真 100%）、`cases/js-ts`（js-ts 机制验证 G1-G4）、`cases/js-ts-yoga`（3,303 行 MIT，G1-G4 PASS，ArkTS 136→0；源外部不入库）。
 
-**下一步优先级**：js-ts 规模化案例（换纯 TS 库）或 dart/c-cpp 适配器 → 真机/ArkUI 渲染验证；端到端回归与 MCP 已完成。
+**下一步优先级**：真机/ArkUI 渲染验证（签名待 Huawei AGC）→ 另两个 js-ts 候选（parse-keypress / aur-sync）或 dart/c-cpp；端到端回归、MCP、js-ts 规模化已完成。

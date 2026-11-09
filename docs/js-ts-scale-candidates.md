@@ -7,7 +7,7 @@
 ## 0. 结论（TL;DR）
 
 - **GO**：3 个候选都有确定性输入输出、可用 Node harness，规模是 js-ts 机制案例（139 行）的 **4-30 倍**；其中 2 个需把闭包副本里的 `.js` import 改成 `.ts`（1 处 / 4 处），1 个可直接跑。
-- **推荐顺序**：aur-sync（最快、已有 43 条离线测试）→ parse-keypress（中等）→ yoga-layout（最大、数值最严）。
+- **落地状态**：**Top1 yoga-layout 已实现为 `cases/js-ts-yoga`**（G1-G4 PASS；G3 由 `arkts-fix.mjs` 从 136 ERROR 修到 0 ERROR / 0 WARN；`node cases/js-ts-yoga/run.mjs --stage all` 可复跑）——选择路径已被 3.3k 行真实模块验证。剩余推荐顺序：parse-keypress（下一个规模化候选，4,108 行）→ aur-sync（最快、已有 43 条离线测试）。
 - **工具面已就绪**：`extract-closure` / `pack-context` / `gen-golden` 的 js-ts 分支当前工作区实测可用（详见 §4；`cli/extract-closure.ts`/`cli/pack-context.ts` 的 js-ts 支持是未提交修改，HEAD 可能没有）。
 - **许可**：dsh-TUI 与 project-flow 为 MIT；aur-sync **未声明 LICENSE**（入库/上游化前必须确认）；lx-music 的 `fft.js` 来自 indutny/fft.js（MIT 头）。
 - legado `modules/web` 仍是 **no-go 于规模化**（task-23：139 行纯逻辑、4.6%）；本文件给出替代。
@@ -40,7 +40,9 @@ done | sort -rn
 
 ## 2. Top 3 候选
 
-### 2.1 #1 dsh-TUI `src/native-ts/yoga-layout/`（最大、最纯）
+### 2.1 #1 dsh-TUI `src/native-ts/yoga-layout/`（最大、最纯；✅ 已实现）
+
+**实现状态（2026-11-10）**：已落地为 `cases/js-ts-yoga`——`node cases/js-ts-yoga/run.mjs --stage all` 实测 **G1-G4 PASS**（4 场景/44 items、保真 100%、diff 0 needs-review）；G3 由 `arkts-fix.mjs` 把 adapt 产物从 **136 ERROR 修到 0 ERROR / 0 WARN**（probe exit 0；`--no-fix`/`--g3-record` 可复现 136 基线）。数字与命令见 `cases/js-ts-yoga/README.md`。
 
 - 路径：`/mnt/d/Project/dsh-TUI/src/native-ts/yoga-layout/index.ts` + `enums.ts`。
 - LOC：3,104 + 199 = **3,303**（closure 实测 2 文件 / 3,303）。
@@ -57,7 +59,7 @@ done | sort -rn
   ```
   实测：`totals {"files":2,"loc":3303,"include":2,"coupled":0}`，`unresolved: []`。
 - 实测证据：复制 2 文件 + 把 `'./enums.js'` 改成 `'./enums.ts'` 后，Node 26 跑通：root 100×50、child 40×20，**两次输出逐字节一致**；`pack-context --lang js-ts` → **7,443 B / 1,959 token**（源 104,779 B，-92.9%，签名 203）。
-- 风险/许可：1 处 import 扩展名需重写（`extract-closure --out` 原样保留 `.js` 说明符，实测）；是 Meta yoga 的 **TS 移植**（上游 MIT），golden 锁「当前移植行为」，不证明与上游 C++ 逐值一致；ArkTS 限制（class/any/私有字段）会产生 residual——这正是规模化测试点。
+- 风险/许可：1 处 import 扩展名需重写（`extract-closure --out` 原样保留 `.js` 说明符，实测）；是 Meta yoga 的 **TS 移植**（上游 MIT），golden 锁「当前移植行为」，不证明与上游 C++ 逐值一致；ArkTS 限制已实测：adapt residual 19 → `arkts-fix.mjs` → probe **0/0**（详见 `cases/js-ts-yoga/README.md` §5）。
 
 ### 2.2 #2 dsh-TUI `src/ink/parse-keypress.ts`（终端输入解析器）
 
@@ -127,13 +129,14 @@ done | sort -rn
 
 - 三个候选都满足「纯逻辑 + 确定性输入输出 + 可写/运行 Node harness」；规模 580-4,108 行，是 js-ts 机制案例（139 行）的 4.2-29.6 倍。
 - 都有现实可用的 golden 来源：yoga/parse-keypress 用当前实现自产；aur-sync 有现成 43 条离线断言。
+- **yoga 已从候选变成已实现案例**（§2.1）：证明「纯 TS 模块 → closure → golden → adapt → fix → probe 0/0」在 3.3k 行规模可复跑。
 - 条件：接受「闭包副本 1-4 处 import 扩展名重写」（或先补工具 `--rewrite-relative-ext`）；aur-sync 先确认 LICENSE。
 
 **推荐顺序**：
 
-1. **aur-sync**：最快出结果（无 import 重写、43/43 现有测试、580 行）；先验证「fixture → harness → golden → fidelity」新链路。
-2. **parse-keypress**：4,108 行、4 处重写；覆盖终端协议输入，场景丰富。
-3. **yoga-layout**：3,303 行、1 处重写；数值最严，适合验证「批量整数黄金值」规模。
+1. **parse-keypress**：下一个规模化候选（4,108 行、4 处重写）；覆盖终端协议输入，场景丰富。
+2. **aur-sync**：最快出结果（无 import 重写、43/43 现有测试、580 行）；用于快速扩展第二个模块。
+3. **yoga-layout**：✅ 已完成，实现为 `cases/js-ts-yoga`（3,303 行、1 处重写；G1-G4 PASS、G3 136→0）。
 
 **No-Go 条件（明确）**：
 
@@ -180,6 +183,7 @@ node --input-type=module -e "const m=await import('file://<closure>/parse-keypre
 | 现有测试 | 无（本项目） | 无（本项目） | `tests/unit.mjs` 43/43 PASS |
 | 许可 | dsh-TUI MIT | dsh-TUI MIT | 未声明 |
 | 框架/DOM 依赖 | 无 | 无 | 无（Node 内置） |
+| 实现状态 | ✅ `cases/js-ts-yoga`（G1-G4 PASS；G3 136→0） | 未实现 | 未实现 |
 
 > 数字口径：LOC 为 `wc -l` 物理行；analyze-coupling 的 LOC 每文件 +1（§1 表）。token 按 3.8 B/token 估算，±20%，非账单。
 

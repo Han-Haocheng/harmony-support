@@ -14,7 +14,7 @@ Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转�
 5. 不再手工串命令：优先 port；语义转写一次一个模块，上下文只放 pack + 本 skill。
 
 ## 工具状态（2026-11-09 v2）
-✅ 已实现（17 个入口 = 15 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / docs-metrics / mcp-server + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
+✅ 已实现（18 个入口 = 16 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / device-test / docs-metrics / mcp-server + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
 所有入口 `--help` exit 0、未知参数 exit 2；port/doctor 已按 fail-closed 收口（空值/缺前置不放过）。
 
 ## 固定命令序列
@@ -45,7 +45,7 @@ node cli/extract-closure.ts --root <web> --lang js-ts --entry <entry.ts> --out .
 node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
 node cli/gen-golden.ts --lang js-ts --main <harness.mjs> --out out/gen-golden
 ```
-closure 默认解析 tsconfig/jsconfig paths 与 vite alias（`--no-alias` 可关；断链看 unresolved.alias/target）；pack-context 默认带一层成员签名（`--no-members` 可关）。golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4）。
+closure 默认解析 tsconfig/jsconfig paths 与 vite alias（`--no-alias` 可关；断链看 unresolved.alias/target）；pack-context 默认带一层成员签名（`--no-members` 可关）。golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4）；规模化案例见 `cases/js-ts-yoga`（`node cases/js-ts-yoga/run.mjs`，3,303 行 MIT，4/4 PASS，ArkTS 136→0）。
 ### 4 产 golden（agent 判断场景）
 ```bash
 node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
@@ -97,6 +97,13 @@ node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
 ```
 5 阶段硬断言：stage 22/4,925、golden sha256、replay 62/62、adapt 43/41/9/9/7、arkts-gate 两种口径（codemod 9 诊断 vs 参考 0 错误 + build）。无 SDK 自动 SKIP arkts-gate；证据变了就 FAIL。
 
+## 真机（可选）
+```bash
+node cli/device-test.ts --target <ip:port> --check [--hdc <sdk>/toolchains/hdc]
+node cli/device-test.ts --target <ip:port> --hap <signed.hap> --install --bundle <id> --ability EntryAbility --screenshot out/device.jpeg
+```
+安装失败读 errorCode：9568320 未签名 / 9568257 profile 不被信任 / 9568258 deviceType 不匹配；不绕过签名。签名后用 `--bundle --ability` 启动并抓 hilog。
+
 ## 案例复现（外部证据）
 案例依赖外部 `.refs` 的 TS 产物（GPL 派生，不入库）：`node scripts/stage-case.mjs --refs <refs> --case cases/legado`；`--check` 校验 sha256；`cases/*/ts/` 已在 `.gitignore`。
 
@@ -107,7 +114,7 @@ node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
 ## 环境与参考
 Node ≥22（实测 26.13.0）；`OHOS_BASE_SDK_HOME`、`HVIGOR_HOME` 见 HANDOFF §7；规则 `rules/arkts-restrictions.md`、`rules/pitfalls.md`、`rules/api-mapping.md`；适配器 `adapters/README.md`；案例 `cases/legado/README.md`。
 
-## 新案例落盘清单（模板：`cases/legado`、`cases/js-ts`）
+## 新案例落盘清单（模板：`cases/legado`、`cases/js-ts`、`cases/js-ts-yoga`）
 1. 分诊：`node cli/analyze-coupling.ts --root <project> --lang <id> --json`（<15% 停）。
 2. 闭包：`node cli/extract-closure.ts --root <project> --entry <entry> --lang <id> --out out/<case>/closure --report out/<case>/closure.json --json`（`--out` 必须在 `--root` 外）。
 3. 上下文：`node cli/pack-context.ts --closure out/<case>/closure --lang <id> --out out/<case>/context.md --json`。
@@ -116,4 +123,4 @@ Node ≥22（实测 26.13.0）；`OHOS_BASE_SDK_HOME`、`HVIGOR_HOME` 见 HANDOF
 6. adapt/diff：`node cli/adapt-arkts.ts --src out/<case>/closure --out out/<case>/adapt --ets --report out/<case>/adapt.json`；`node cli/diff-gate.ts --before out/<case>/closure --after out/<case>/adapt --json`。
 7. probe：`node cli/reachability-probe.ts --project <parity> --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME --json`（0 ERROR + 0 WARN）。
 8. 落盘：`cases/<case>/README.md`（范围/命令/期望数字/证据）+ `harness/` + `replay.*` + `golden.json`；外部证据用 `stage-case`/闭包副本、日志进 `out/`（gitignored）。
-9. 证据/模板：sha256、条数、错误数写进 README；JVM 模板 `cases/legado/README.md`，js-ts 模板 `cases/js-ts/README.md`。
+9. 证据/模板：sha256、条数、错误数写进 README；JVM 模板 `cases/legado/README.md`，js-ts 模板 `cases/js-ts/README.md`、`cases/js-ts-yoga/README.md`。

@@ -23,6 +23,7 @@
     "acceptance": "node scripts/acceptance.mjs",
     "mcp": "node cli/mcp-server.ts",
     "js-ts-case": "node cases/js-ts/run.mjs",
+    "device-test": "node cli/device-test.ts",
     "docs-metrics": "node cli/docs-metrics.ts",
     "test": "node --test"
   }

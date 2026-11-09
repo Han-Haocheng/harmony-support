@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,8 +41,9 @@ class McpClient {
   private strayResolvers: ((response: RpcResponse) => void)[] = [];
   private nextId = 1;
 
-  constructor(args: string[], cwd: string) {
-    this.child = spawn(process.execPath, [serverScript, ...args], { cwd: cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(args: string[], cwd: string, env?: Record<string, string>) {
+    const childEnv = env === undefined ? process.env : Object.assign({}, process.env, env);
+    this.child = spawn(process.execPath, [serverScript, ...args], { cwd: cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     const stdout = this.child.stdout;
     const stdin = this.child.stdin;
     if (stdout === null || stdin === null) throw new Error('子进程 stdio 不可用');
@@ -120,8 +121,8 @@ class McpClient {
   }
 }
 
-function withServer(t: TestHooks, args: string[] = [], cwd: string = repoRoot): McpClient {
-  const client = new McpClient(args, cwd);
+function withServer(t: TestHooks, args: string[] = [], cwd: string = repoRoot, env?: Record<string, string>): McpClient {
+  const client = new McpClient(args, cwd, env);
   t.after(() => client.close());
   return client;
 }
@@ -148,7 +149,7 @@ function isErrorOf(response: RpcResponse): boolean {
 const EXPECTED_TOOLS = [
   'doctor', 'analyze-coupling', 'extract-closure', 'pack-context', 'gen-golden',
   'verify-fidelity', 'adapt-arkts', 'diff-gate', 'explain-errors', 'lint-arkts',
-  'reachability-probe', 'build-hap', 'port', 'docs-metrics', 'stage-case', 'acceptance',
+  'reachability-probe', 'build-hap', 'device-test', 'port', 'docs-metrics', 'stage-case', 'acceptance',
 ];
 
 // ---------------------------------------------------------------------------
@@ -176,12 +177,13 @@ test('initialize：未知 protocolVersion 回落到默认版本', async (t) => {
   assert.equal((response.result as Record<string, any>).protocolVersion, '2024-11-05');
 });
 
-test('tools/list：16 个工具，name/description/inputSchema 齐全且与 --help 一致', async (t) => {
+test('tools/list：17 个工具，name/description/inputSchema 齐全且与 --help 一致', async (t) => {
   const client = withServer(t);
   await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   client.notify('notifications/initialized');
   const response = await client.request('tools/list');
   const tools = (response.result as { tools: ToolInfo[] }).tools;
+  assert.equal(tools.length, 17);
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [...EXPECTED_TOOLS].sort());
   for (const tool of tools) {
     assert.ok(tool.description.length > 0, tool.name + ' 缺 description');
@@ -203,6 +205,18 @@ test('tools/list：16 个工具，name/description/inputSchema 齐全且与 --he
     Object.keys(doctor.inputSchema.properties).sort(),
     ['case', 'help', 'hvigor', 'json', 'project', 'report', 'sdk'],
   );
+
+  const deviceTest = toolByName(tools, 'device-test');
+  assert.deepEqual([...(deviceTest.inputSchema.required ?? [])], ['target']);
+  assert.match(deviceTest.description, /真机/);
+  assert.match(deviceTest.description, /errorCode/);
+  assert.match(deviceTest.description, /不绕过签名/);
+  assert.deepEqual(
+    Object.keys(deviceTest.inputSchema.properties).sort(),
+    ['ability', 'bundle', 'check', 'hap', 'hdc', 'help', 'hilogFilter', 'install', 'json', 'log', 'report', 'screenshot', 'target', 'timeout'],
+  );
+  assert.equal(deviceTest.inputSchema.properties.check.type, 'boolean');
+  assert.equal(deviceTest.inputSchema.properties.install.type, 'boolean');
 });
 
 // ---------------------------------------------------------------------------
@@ -296,6 +310,56 @@ test('tools/call gen-golden 联动校验：jvm 缺 src / js-ts 传 src / 未知 
   });
   assert.equal(isErrorOf(badLang), true);
   assert.match(textOf(badLang), /不支持的 lang/);
+});
+
+test('tools/call device-test help=true 透传 --help（不需要 target）', async (t) => {
+  const client = withServer(t);
+  const response = await client.request('tools/call', {
+    name: 'device-test',
+    arguments: { help: true },
+  });
+  assert.equal(isErrorOf(response), false);
+  const text = textOf(response);
+  assert.match(text, /--target/);
+  assert.match(text, /--check/);
+  assert.match(text, /不绕过签名/);
+});
+
+test('tools/call device-test 缺 target：isError 且不碰设备', async (t) => {
+  const client = withServer(t);
+  const response = await client.request('tools/call', {
+    name: 'device-test',
+    arguments: { check: true },
+  });
+  assert.equal(isErrorOf(response), true);
+  const text = textOf(response);
+  assert.match(text, /缺少必填参数/);
+  assert.match(text, /target/);
+});
+
+test('tools/call device-test check：参数拼装正确（fake hdc；无设备时 isError 带 [exit 1] 不崩）', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-device-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fakeHdc = join(dir, 'fake-hdc.sh');
+  writeFileSync(fakeHdc, '#!/bin/sh\necho "fake hdc: no device (10.42.0.48:40135)" >&2\nexit 1\n', 'utf8');
+  chmodSync(fakeHdc, 0o755);
+  const logPath = join(dir, 'device-test.log');
+  const client = withServer(t, [], repoRoot, { HDC: fakeHdc });
+  const response = await client.request('tools/call', {
+    name: 'device-test',
+    arguments: { target: '10.42.0.48:40135', check: true, log: logPath, timeout: 5000 },
+  });
+  assert.equal(isErrorOf(response), true, '无设备时应 isError=true');
+  const text = textOf(response);
+  assert.match(text, /\[exit 1\]/);
+  assert.doesNotMatch(text, /Cannot find module|未捕获/);
+
+  // 参数拼装：确实执行了 hdc tconn <target>，且 --check 模式不产生 install
+  const logText = readFileSync(logPath, 'utf8');
+  assert.match(logText, /tconn 10\.42\.0\.48:40135/);
+  assert.doesNotMatch(logText, /## install/);
+  assert.match(logText, /# hdc: /);
+  assert.match(logText, /# target: 10\.42\.0\.48:40135/);
 });
 
 // ---------------------------------------------------------------------------

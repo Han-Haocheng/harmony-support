@@ -35,3 +35,10 @@ ArkTS 的语义检查是**从 entry 出发的可达图**驱动的。没人 impor
 | `java.util.zip` | `zlib` | **没有 zip 归档模块**；`decompressFile` 要求输入后缀 `.zip` 且输出目录必须已存在。EPUB 要先改名 `.zip` |
 | `XmlPullParser` | `@kit.ArkTS` 的 `xml` | 只接受 ArrayBuffer；`ParseInfo` **没有** `getAttributeValue`，属性值要走 `attributeWithTagCallbackFunction` |
 | Rhino（JS 引擎） | QuickJS / ArkWeb | ArkTS 禁止反射和动态加载，Rhino 路径直接断 |
+## 真机安装错误码（hdc install）
+
+| code | 含义 | 处理 |
+|---|---|---|
+| `9568320` | no signature file | HAP 未签名；用 Huawei AGC 调试证书 + provisioning profile 签名后再装 |
+| `9568257` | fail to verify pkcs7 | profile/签名链不被真机信任；OpenHarmony 调试签名 ≠ Huawei AGC 调试签名（本地 verify-app 通过也会被拒） |
+| `9568258` | deviceType 不匹配 | module.json5 的 deviceTypes 加 `phone`/`default` 后重建 |

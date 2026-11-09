@@ -1529,6 +1529,110 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json
     node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json
 
+---
+
+# 阶段 B-6：yoga 规模化案例 / device-test / MCP / 文档
+
+- 复核时间：2026-11-10 00:30–00:50 +08:00；树已冻结。
+- 被复核版本（sha256 前 12 位）：device-test.ts 4b904023c2fe；tests/device-test.test.ts dc148ce67b28；mcp-server.ts 61b3413dfcaf；tests/mcp-server.test.ts edf394920c09。
+- 全仓 node --test：263 tests / 261 pass / 2 skip / 0 fail；device-test 13 pass + 1 skip；MCP 22/22；yoga run 4/4。
+- 真机 10.42.0.48:40135 签名阻塞按卡不计入本卡代码门禁。
+
+## B6.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| cases/js-ts-yoga | **PASS** | run.mjs 4/4；golden sha 5a6d67ac…/44 items；G2 44/44；G3 47 模块 0/0；--no-fix 136 基线；arkts-fix 两次输出逐字节一致；案例无 .ts/.ets/.kt；README 248 行；--help 默认 0/0、--no-fix 只记录基线。 |
+| cli/device-test.ts | **PASS** | 单测 13 pass+1 skip；真实 --check CMM-AL10/7.0.0/API26；未签名 install code 9568320 + AGC hint；截图 283,456 B 落盘；hint 与 pitfalls 的 9568320/9568257/9568258 一致；不绕过签名。 |
+| MCP 17 工具 | **PASS** | 22/22 单测；tools/list 17 个含 device-test；device-test help=true 返回用法且不要求 target；缺 target 非 help → isError；help 只跳过 help 自身必填，不改变其它调用 fail-closed。 |
+| 文档一致性 | **PASS** | B-6 复核后已修：HANDOFF.md:87 → 22 单测；docs/tooling-backlog.md:83 → 17 工具、22 单测；docs-metrics 三文档 17 claims/0 mismatch；18 入口/17 工具/device-test/yoga MIT 无源码均一致。 |
+| package / 全仓 | **PASS** | 20 scripts；263/261/2 与期望一致。 |
+
+总判定：**PASS**。代码/真机/MCP/yoga/文档均通过；B-6 原 2 处文档旧计数已修复并复核。
+
+## B6.1 cases/js-ts-yoga（PASS）
+
+    node cases/js-ts-yoga/run.mjs
+    # exit 0；结果 PASS（4/4）
+    # G1 stage 2 文件（index.ts 100293 B / enums.ts 4486 B，1 处 import 重写）；
+    #    closure 2 文件/3303 行；context 7443 B/203 签名；gen stable runs=2，4 scenarios/44 items，
+    #    golden sha256 5a6d67ac7364…；提交 golden 与本次一致
+    # G2 verify-fidelity 100%（44/44 items，4/4 scenarios）；actual 与 golden 逐字节同
+    # G3 arkts-fix 后 probe 47 模块 / 0 ERROR / 0 WARN（基线 136 ERROR / 0 WARN）
+    # G4 adapt --ets：changes 1，residual 19；diff-gate exit 0，needs-review 0（type-only 0 / import-path 1）
+
+- sha256sum cases/js-ts-yoga/golden.json cases/js-ts-yoga/actual.json 均为 5a6d67ac…，各 1662 B / 4 scenarios / 44 items。
+- node cases/js-ts-yoga/run.mjs --no-fix → INFO G3 47 模块 / 136 ERROR / 0 WARN（规则 32/32/28/16/16/11/1），基线可复现；默认 G3 为 0/0 门禁。
+- arkts-fix 两次（--in out/js-ts-yoga/adapt，--out 两个临时目录）exit 0，diff -rq 无输出（逐字节一致）。
+- find cases/js-ts-yoga 无 .ts/.ets/.kt；README 248 行，明确 MIT（dsh-TUI/yoga 上游）、源码不入库、stage 外部复制、G3 136→0、G5 证据可审计；与实测一致。
+- run.mjs --help 已写默认 0/0、--no-fix/--g3-record 只记录基线；文案与行为一致。
+
+## B6.2 cli/device-test.ts（PASS）
+
+    node cli/device-test.ts --target 10.42.0.48:40135       --hdc .ohos-sdk/linux/26.0.0/toolchains/hdc --check --json
+    # exit 0；hdc 3.2.0f；connected true；
+    # model CMM-AL10 / manufacturer HUAWEI / osVersion 7.0.0 / apiVersion 26
+    # install/launch/hilog/screenshot 全 skipped（--check 不执行）
+
+    --hap <unsigned.hap> --install --json
+    # exit 1；errorCode 9568320；message HAP 未签名/签名缺失；
+    # hint 用 Huawei AGC 调试证书 + provisioning profile 签名后再装；不绕过签名
+    # 与 rules/pitfalls.md:42-44 的 9568320/9568257/9568258 表一致
+
+    --screenshot out/review/b6-shot.png --json
+    # exit 0；status captured；bytes 283456；文件已落盘
+
+- device-test 单测 13 pass + 1 skip（真实 --check 测试按设备在线条件 skip；我手工真实 check 已 PASS），覆盖缺 hdc exit2、参数错误、安装失败解析、安装成功 fixture、hilog、launch、超时、截图。
+- 安装成功路径未用真实签名验证（任务明确不计入）；未签名失败路径、错误码/hint、不绕过签名均实测。
+- 截图任务卡写 298KB，本次实测 283,456 B；截图字节随屏幕内容变化，落盘与 JSON bytes 一致，非代码问题。
+
+## B6.3 MCP 17 工具（PASS）
+
+    tools/list → 17 个工具：
+    doctor, analyze-coupling, extract-closure, pack-context, gen-golden, verify-fidelity,
+    adapt-arkts, diff-gate, explain-errors, lint-arkts, reachability-probe, build-hap,
+    device-test, port, docs-metrics, stage-case, acceptance
+
+- tools/call device-test {help:true} → isError=false，返回完整 help，且不要求 target；
+- tools/call device-test {} → isError=true「缺少必填参数：target（--target）」；
+- 这证明 help=true 只对“查看帮助”跳过必填；普通调用仍 fail-closed，未放宽门禁。
+- tests/mcp-server.test.ts 22/22；未发现白名单/未知工具/缺参回归。
+
+## B6.4 文档一致性（PASS）
+
+- docs-metrics --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md：17 claims / 0 mismatch / groupsHit 6 / exit 0；SKILL 126 行。
+- 一致项：README/HANDOFF/SKILL/backlog 均写 18 入口；README/HANDOFF 写 17 工具；README 的 device-test 示例含 --target/--check/--hdc 与安装 errorCode 9568320/9568257/9568258；HANDOFF:36 的 device-test 说明含 check/screenshot/install 9568320；rules/pitfalls.md 的 9568320/9568257/9568258 与工具 hint 一致；yoga 案例 MIT/源外部/无源码一致。
+- **原 2 处旧 MCP 计数已于 2026-11-10 00:55 修复（P2 resolved）**：
+  1. **HANDOFF.md:87**：「MCP server … 17 单测」——实际 22/22；应改 22。
+  2. **docs/tooling-backlog.md:83**：「16 工具、17 单测」——实际 17 工具/22 单测；应改 17/22。
+- 其余“未实现”仅 X4 新语言脚手架（未来项），不指 device/MCP；无 15 入口/76 B 旧句。
+
+## B6.5 最终发布建议
+
+- **代码/真机/MCP/yoga PASS**：yoga 4/4、44 items、G3 47/0、基线 136 可复现、fix 确定性；device-test 真实 check CMM-AL10/7.0.0/API26、未签名 install 9568320+hint、screenshot 落盘；MCP 17 工具/22 单测/help 与缺参语义正确；全仓 263/261/2；package 20 scripts。
+- **最终：PASS**。HANDOFF:87 已改 22 单测、docs/tooling-backlog:83 已改 17 工具/22 单测；docs-metrics 17/0、grep 无旧句；无需改代码/重跑设备。
+- 真机签名阻塞（Huawei AGC profile）与 install 成功路径按卡不计入门禁。
+
+## B6.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test
+    node --test tests/device-test.test.ts tests/mcp-server.test.ts
+    node cases/js-ts-yoga/run.mjs
+    node cases/js-ts-yoga/run.mjs --no-fix
+    node cases/js-ts-yoga/arkts-fix.mjs --in out/js-ts-yoga/adapt --out out/review/b6-fix1 --json
+    node cli/device-test.ts --target 10.42.0.48:40135 --hdc /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux/26.0.0/toolchains/hdc --check --json
+    # MCP: tools/list + device-test help=true / {} 缺 target 见 B6.3
+    node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-MD3/.refs --coverage out/review/b6-coverage.json --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md --json
+
+## B6.7 Lead 修复后的最终确认（2026-11-10 00:55）
+
+- HANDOFF.md:87 已改为「cli/mcp-server.ts，22 单测」；docs/tooling-backlog.md:83 已改为「17 工具、22 单测」；grep 无「17 单测/16 工具」旧句。
+- docs-metrics --check README/HANDOFF/SKILL：17 claims / 0 mismatch / exit 0。
+- B-6 全部条件关闭，最终结论：**PASS**。可提交（不推送）。
+
+
+
 
 
 
