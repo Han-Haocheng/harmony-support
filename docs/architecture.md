@@ -1,5 +1,7 @@
 # Architecture
 
+[Documentation index](README.md) · [简体中文](architecture.zh-CN.md)
+
 ## 1. Scope and invariant
 
 arkts-port migrates source modules to HarmonyOS ArkTS. It is built around one invariant:
@@ -99,7 +101,7 @@ The toolchain is designed so that evidence can be diffed, archived, and re-check
 - Reports are JSON with stable key and array ordering. They contain no timestamps and no absolute paths, so equal inputs produce byte-identical reports.
 - `gen-golden` proves stability by running the original twice before writing anything.
 - Staged case evidence is copied with sha256 verification and a deterministic provenance file.
-- `docs-metrics` recomputes canonical numbers from the case truth files (golden, actual, baseline sources, adapted sources, error JSON, coverage JSON). Its `--check` mode scans documentation for contradicting claims; the current snapshot covers 17 claims with 0 mismatches.
+- `docs-metrics` recomputes canonical numbers from the case truth files (golden, actual, baseline sources, adapted sources, error JSON, coverage JSON). Its `--check` mode scans documentation for contradicting claims and reports 0 mismatches in the current snapshot.
 - The CLIs use Node's native TypeScript type stripping, so there is no build artifact that can drift from the sources. There are no runtime dependencies.
 
 ## 7. Reports, logs, and exit codes
@@ -163,4 +165,4 @@ Adding a language means filling those hooks, not editing the gate sequence. The 
 - **UI is out of scope.** Compose-to-ArkUI and general rendering, layout, and gesture work are manual rewrites. The pipeline covers logic that can produce a deterministic golden.
 - **hvigor log parsing is a compatibility surface.** WARN-level `arkts-*` extraction depends on hvigor's log format; upgrades require re-validating `lint-arkts`, `reachability-probe`, and `explain-errors` together.
 - **Signing is external.** `build-hap` produces an unsigned HAP unless the project configures signing. Device installation was verified with a debug-profile signed HAP from Huawei AGC; the tool does not bypass signing.
-- **Case sources carry their own licenses.** The repository has no LICENSE file. GPL-derived and MIT-licensed third-party sources are kept outside the repository and are never committed.
+- **Case sources carry their own licenses.** The repository is MIT-licensed (see [LICENSE](../LICENSE) and [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES)). GPL-derived and MIT-licensed third-party sources are kept outside the repository and are never committed.

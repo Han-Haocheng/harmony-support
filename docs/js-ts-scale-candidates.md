@@ -1,5 +1,7 @@
 # js-ts 规模化候选 + Go/No-Go（task-35）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-09。扫描根：`/mnt/d/Project`（排除 `node_modules`/`dist`/`build`/`.git` 等）。
 > 方法：先按项目统计 TS/JS 文件 → `analyze-coupling --lang js-ts` → 只读 top 候选的闭包与入口 → Node 26 实测 import/harness 可行性。
 > 结论：**GO**。本地找到 3 个可规模化验证的纯逻辑模块（闭包 3,303 / 4,108 / 580 行），不依赖 legado modules/web。

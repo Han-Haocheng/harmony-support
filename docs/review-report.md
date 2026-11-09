@@ -1,5 +1,7 @@
 # 独立复核报告（阶段 A：证据复跑与数字口径）
 
+[文档索引](README.md)
+
 - 复核人：reviewer-gate（task-5）
 - 时间：2026-11-09 18:05–18:30 +08:00
 - 仓库：`/mnt/d/Project/arkts-port`，HEAD `133e777`（被复核的 5 个 CLI 均为 HEAD 版本，无本地改动）

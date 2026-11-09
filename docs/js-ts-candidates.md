@@ -1,5 +1,7 @@
 # js-ts 适配器候选模块与工具缺口分析（task-23）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-09。输入：`/mnt/d/Project/legado-with-MD3/modules/web`。
 > 方法：先跑 `analyze-coupling`，再按 import/export 扫描逐文件分类，只读候选文件与 `utils/config/api` 的局部；未读整棵 monorepo。
 > 结论先行：**conditional GO**——3 个候选都可写 Node harness，但 modules/web 的「83.1% 可自动转写」不能当作 js-ts 适配器的验证规模：真正可跑 golden 的纯逻辑只有 **139 行（4.6%）**。详见 §5。

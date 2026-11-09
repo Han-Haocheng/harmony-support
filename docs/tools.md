@@ -1,6 +1,8 @@
 # Tools
 
-The repository exposes **18 entrypoints**: 16 TypeScript CLIs in `cli/` plus 2 Node scripts in `scripts/`. All of them run on Node >= 22 with no runtime dependencies and no build step. Every entrypoint supports `--help`; unknown or malformed options exit 2.
+[Documentation index](README.md) · [简体中文](tools.zh-CN.md)
+
+The repository exposes **19 entrypoints**: 17 TypeScript CLIs in `cli/` plus 2 Node scripts in `scripts/`. All of them run on Node >= 22 with no runtime dependencies and no build step. Every entrypoint supports `--help`; unknown or malformed options exit 2.
 
 Reports are deterministic JSON. Unless stated otherwise, `--json` writes the report to stdout and `--report <path>` writes the same report to a file. Paths below use placeholders: `<project>` for a HarmonyOS project, `<sdk>` for the OpenHarmony SDK, `<hvigor>` for the hvigor `node_modules` directory, `<refs>` for external case evidence, and `<case>` for a case directory.
 
@@ -39,6 +41,7 @@ The codemod's two rename-related rules are deliberately narrow: rule 3 only rewr
 |---|---|---|---|
 | `cli/build-hap.ts` | Build a HAP through hvigor, keep the full log on disk, and print a short summary. The reference project produces an unsigned HAP because it has no signing configuration. | `--project`, `--mode` (`debug` or `release`), `--sdk`, `--hvigor`, `--log` | 0 `BUILD SUCCESSFUL`; 1 build failure; 2 usage or missing prerequisite |
 | `cli/port.ts` | Run the eight-stage gate machine: `analyze → adapt → diff → fidelity → lint → reach → build → device`. Fixed order, per-stage summary, logs, JSON report. Stops on FAIL unless `--continue`. | `--project`, `--case`, `--src`, `--adapted`, `--actual`, `--sdk`, `--hvigor`, `--stages`, `--report`, `--device`, `--signed-hap`, `--bundle`, `--ability`, `--hdc`, `--json`, `--continue`, `--strict-diff` | 0 no FAIL and no SKIP; 1 any FAIL or SKIP; 2 usage |
+| `cli/case.ts` | Manifest-driven case runner: discovers `cases/*/case.json`, runs the declared stages or the case's own runner, and aggregates the existing gate results. | `--case`, `--stage`, `--list`, `--json`, `--report`, `--update`, `--refs`, `--sdk`, `--hvigor`, `--device`, `--continue`, `--timeout`, `--case-arg` | 0 all PASS/WARN (optional SKIP allowed); 1 FAIL; 2 usage; 3 required stage SKIP without FAIL |
 | `cli/device-test.ts` | Check a device, install and launch a signed HAP, collect hilog, and take a screenshot. Installation failures are mapped to documented error codes and AGC fixes; signing is never bypassed. | `--target`, `--check`, `--hap`, `--install`, `--bundle`, `--ability`, `--screenshot`, `--hilog-filter`, `--json`, `--report`, `--log`, `--timeout`, `--hdc` | 0 all requested steps succeed; 1 any failure or timeout; 2 usage or missing `hdc` |
 
 `port` also accepts these extension flags: `--allow-residuals`, `--no-ets`, `--no-replay`, `--no-explain`, `--explain-max`, `--logs`, `--mode`, `--ets-src`, `--entry`, `--lang`, `--timeout`, `--adapt-src`, and `--device-timeout`. See `node cli/port.ts --help` for their exact semantics.
@@ -94,7 +97,7 @@ reach         build         port          stage         acceptance
 mcp           js-ts-case    device-test   docs-metrics  test
 ```
 
-`js-ts-case` runs `cases/js-ts/run.mjs`. `stage` and `acceptance` map to the two scripts above. `test` runs the Node test suite. The rest map one-to-one to `cli/<name>.ts`.
+`js-ts-case` runs `cases/js-ts/run.mjs`. `stage` and `acceptance` map to the two scripts above. `test` runs the Node test suite. The rest map one-to-one to `cli/<name>.ts`. `cli/case.ts` has no npm alias; invoke it directly.
 
 ## 7. Conventions
 

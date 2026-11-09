@@ -1,5 +1,7 @@
 # 其它语言适配器可行性：dart / c-cpp（task-48）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-10。方法：先查工具链与本地源码，再逐候选读入口/测试/许可，最后映射到现有 js-ts/JVM 流水线。
 > 结论：**dart = NO-GO**（无工具链、0 个本地 Dart 模块）；**c-cpp = CONDITIONAL GO**（工具链齐全，唯一可用上游是 Myai，但缺 LICENSE、需先做小模块验证）。
 > 依赖前置：task-46 的 case manifest 设计（`docs/case-runner.md`）——新语言落地只需新增 `cases/<lang>-<case>/case.json` + runner/stages，不改 `cli/case.ts`。

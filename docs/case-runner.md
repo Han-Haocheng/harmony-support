@@ -1,5 +1,7 @@
 # 通用 case runner 契约与迁移设计（task-46）
 
+[文档索引](README.md)
+
 > **状态：契约已实现（task-49：cli/case.ts + 3 个 case.json + tests/case.test.ts 14/14）。** 本文档保留 task-46 的设计决策与迁移表；实现差异见 task-49 回报。
 > 目标：用统一入口 `cli/case.ts` + 每个 case 一份 `case.json` 清单，把 `cases/legado`、`cases/js-ts`、`cases/js-ts-yoga` 的「怎么跑、跑什么、期望什么」收敛到一处；**断言不复制**——门禁结论仍由现有 CLI / case 自带 run 脚本给出。
 > 现状：`cli/case.ts` 已落盘（task-49）；三个 case 由 `case.json` 统一（见 §4）；§1 的早期三种复跑方式仅作背景。

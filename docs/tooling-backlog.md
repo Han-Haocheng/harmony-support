@@ -1,5 +1,7 @@
 # 工具化 backlog（v2：状态更新）
 
+[文档索引](README.md)
+
 > 审计日期：2026-11-09；v2 更新：2026-11-09（task-15）。作者：analyst-tooling。
 > 口径：只引用可复跑的文件证据；token 是**估算**（公式见 §1），不是账单。
 > 状态以 `node <tool> --help` 实测 + `git status` 实际文件为准（本轮共 18 个入口：16 个 `cli/*.ts` + `scripts/stage-case.mjs`、`scripts/acceptance.mjs`）。

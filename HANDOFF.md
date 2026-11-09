@@ -1,5 +1,7 @@
 # 交接文档
 
+[文档索引](docs/README.md)
+
 > 给下一个会话（人或 agent）接手用。先读这份，再读 `README.md` 和 `skills/arkts-port/SKILL.md`。
 
 ## 1. 这个项目要解决什么
@@ -13,7 +15,7 @@
 
 **方向（用户 2026-11-09 定）**：尽可能把流程变成确定性工具 + 少量固定 SKILL；token 花在一次性工具上，不花在每次 APK 移植的重复重写上。agent 只做判断与例外，机械动作交给 CLI。
 
-### 工具（全部实测可用，18 个入口 = 16 个 cli/*.ts + 2 个脚本）
+### 工具（全部实测可用，19 个入口 = 17 个 cli/*.ts + 2 个脚本）
 
 | 工具 | 作用 | 实测证据 |
 |---|---|---|
@@ -30,6 +32,7 @@
 | `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL；unsigned HAP（未配置签名） |
 | `cli/port.ts` | 一条命令编排 8 阶段门禁（device 可选） | 全链 7/7 PASS（已适配产物）；device 阶段真机 check PASS、install+launch+截图 PASS（10.42.0.48:40135，AGC 签名 HAP）；diff WARN；lint/reach FAIL 自动 explain-errors；日志/JSON 报告 |
+| `cli/case.ts` | 统一 case runner（stages/runner 双模式，读 `cases/<case>/case.json`） | 3 个 case 统一清单；tests/case.test.ts 14/14；退出码 0/1/2/3 |
 | `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
 | `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
 | `scripts/acceptance.mjs` | 端到端发布回归 | 5 阶段：stage→golden→replay→adapt→arkts-gate；无 SDK 4 PASS+1 SKIP；带 SDK 5/5 PASS（~31s） |

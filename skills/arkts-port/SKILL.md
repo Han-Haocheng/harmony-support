@@ -1,4 +1,7 @@
 # arkts-port
+
+[文档索引](../../docs/README.md) · [English](SKILL.en.md)
+
 Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
 
 ## 何时用 / 不用
@@ -14,7 +17,7 @@ Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转�
 5. 不再手工串命令：优先 port；语义转写一次一个模块，上下文只放 pack + 本 skill。
 
 ## 工具状态（2026-11-09 v2）
-✅ 已实现（18 个入口 = 16 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / device-test / docs-metrics / mcp-server + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
+✅ 已实现（19 个入口 = 17 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / device-test / docs-metrics / mcp-server / case + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
 所有入口 `--help` exit 0、未知参数 exit 2；port/doctor 已按 fail-closed 收口（空值/缺前置不放过）。
 
 ## 固定命令序列
