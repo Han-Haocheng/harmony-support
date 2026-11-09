@@ -1,5 +1,0 @@
-{"record":"open","sessionId":"session-64935027-b77e-4120-9b7e-581832139d5d","cwd":"/mnt/d/Project/arkts-port","at":"2026-11-09T09:39:01.876Z"}
-{"record":"event","seq":0,"time":1794217141555,"type":"permission/preset"}
-{"record":"event","seq":1,"time":1794217141556,"type":"sandbox/mode"}
-{"record":"event","seq":2,"time":1794217141556,"type":"approval/policy"}
-{"record":"event","seq":3,"time":1794217141556,"type":"subagent/model-selection-policy"}
