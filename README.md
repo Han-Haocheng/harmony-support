@@ -68,7 +68,7 @@ HAP
 
 **门禁（fail-closed）**：④ 保真度必须 100%（缺场景算 FAIL）；⑦/⑧ 必须 0 错误，**ERROR 与 WARN 级 arkts-* 规则都计入**；⑨ BUILD SUCCESSFUL。否则停下修，不允许"大概对"。
 
-`--lang js-ts` 时 ②/②'/③ 已支持：相对 import 解析（ESM/CJS/动态 import/目录 index/扩展名互换）、非相对 import（含 `@/` 别名）记 external、命中 platformPatterns 记 coupled boundary；`node_modules/dist/build` 自动跳过。
+`--lang js-ts` 时 ②/②'/③ 已支持：相对 import 解析（ESM/CJS/动态 import/目录 index/扩展名互换）；非相对 import 先按 `tsconfig/jsconfig` 的 `baseUrl+paths`、再按 `vite.config` 的 `resolve.alias` 解析（静态读配置，不 eval），解析不到才记 external；`--no-alias` 可关；`node_modules/dist/build` 自动跳过。
 
 ## 目录
 
@@ -154,8 +154,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 |---|---|---|
 | `analyze-coupling` | ✅ 可用 | legado：2,108 文件 / 404,343 行 / 13.1%；JSON 输出确定性 |
 | `doctor` | ✅ 可用 | 13 项预检（SDK 五子目录、hvigor、版本号字符串、runtimeOS、deviceTypes、NODE_HOME、case 文件）；空值/缺 module.json5 fail-closed |
-| `extract-closure` | ✅ 可用 | legado：21 include / 2,880 行 + 1 boundary（ReaderChapterBlockMeasurer.kt）；internal unresolved 0；--out 必须在 --root 外，受管清单自动清理旧产物；--lang js-ts：modules/web souce.ts 3 include / 295 行（@vueuse/shared external，internal 0） |
-| `pack-context` | ✅ 可用 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens（源码 138,222 B）；确定性、可分片；--lang js-ts：modules/web/src 29 文件 / 2,859 行 / 51 签名 / 5,137 B |
+| `extract-closure` | ✅ 可用 | legado：21 include / 2,880 行 + 1 boundary（ReaderChapterBlockMeasurer.kt）；internal unresolved 0；--out 必须在 --root 外，受管清单自动清理旧产物；--lang js-ts：modules/web souce.ts 3 include / 295 行（@vueuse/shared external，internal 0）；alias 开启后 src/api/index.ts include 1→2、external 5→4、internal 0、aliases 2 |
+| `pack-context` | ✅ 可用 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens（源码 138,222 B）；确定性、可分片；--lang js-ts：modules/web/src 29 文件 / 2,859 行 / 135 签名（51 顶层 + 84 成员）/ 7,037 B；--no-members 可关 |
 | `gen-golden` | ✅ 可用（jvm + js-ts） | jvm：编译 + 跑两次稳定性门禁；legado golden 与案例 sha256 一致；js-ts：node 跑 harness 两次逐字节比较（chapterProgress 297 B golden） |
 | `verify-fidelity` | ✅ 可用 | 62/62 页、16/16 场景；缺失场景 MISSING 算 FAIL |
 | `adapt-arkts` | ✅ 可用 | 4 类机械变换：43 Options / 41 Patch / 9 as const / 9 对改名；legado 全量可达只剩 8 条硬错误（4 个人工点）；规则 3 只改类型位置，跨文件只认 import type，其余报 residual |
@@ -164,7 +164,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 | `lint-arkts` | ✅ 可用 | 工程内构建；0 错误；WARN 级 arkts-* 计入；只覆盖 entry 可达；每次默认干净构建（清 .hvigor/cache 与模块 build，约 6-7s，防 UP-TO-DATE 假 PASS；--no-clean 仅调试用） |
 | `reachability-probe` | ✅ 可用 | 临时副本全量可达；参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `build-hap` | ✅ 可用 | Linux 无 DevEco；OpenHarmony SDK 26 + hvigor；产出 unsigned HAP（未配置签名）；摘要 + 日志 |
-| `port` | ✅ 可用 | 7 阶段编排（analyze→adapt→diff→fidelity→lint→reach→build）：每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；adapt 默认 strict；diff 为 WARN（needs-review>0 只告警，--strict-diff 才失败），报告 counts 含 warn |
+| `port` | ✅ 可用 | 7 阶段编排（analyze→adapt→diff→fidelity→lint→reach→build）：每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；adapt 默认 strict；diff 为 WARN（needs-review>0 只告警，--strict-diff 才失败），报告 counts 含 warn；lint/reach FAIL 自动 explain-errors（--no-explain 关闭，--explain-max 默认 5） |
 | `stage-case` | ✅ 可用 | 从外部 .refs 一键就位 22 文件 / 4,925 行；sha256 校验；GPL 派生代码不入库 |
 | `scripts/acceptance.mjs` | ✅ 可用 | 一条命令重跑整条证据链：stage→golden→replay→adapt→arkts-gate；无 SDK 自动 SKIP；带 SDK 全链 5/5 PASS（~31s），codemod 残留口径与参考适配 0 错误口径分开报告 |
 | `docs-metrics` | ✅ 可用 | 从真值文件重算 canonical metrics；--check 检查 README/HANDOFF 数字漂移 |

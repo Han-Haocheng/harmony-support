@@ -28,7 +28,9 @@ node cli/extract-closure.ts --root <project> --lang js-ts --entry src/foo.ts --o
 node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
 ```
 
-相对 import 解析 ESM/CJS/动态 import/目录 index/扩展名互换；非相对 import（`@/` 别名、tsconfig paths）记 external，命中 platformPatterns 记 coupled boundary；`node_modules` 等自动跳过。
+相对 import 解析 ESM/CJS/动态 import/目录 index/扩展名互换；非相对 import 先按 `tsconfig/jsconfig` 的 `baseUrl+paths`、再按 `vite.config` 的 `resolve.alias` 解析（静态读，不 eval），解析不到才记 external（带 alias/target 标注）；`--no-alias` 可关；命中 platformPatterns 记 coupled boundary；`node_modules` 等自动跳过。
+
+`pack-context --lang js-ts` 现在索引顶层导出 + class/interface/对象类型别名的一层成员（方法/属性/constructor，不带函数体）；`--no-members` 可关。
 
 ## 产 golden
 
@@ -49,7 +51,7 @@ node cli/gen-golden.ts --lang js-ts --main harness.mjs --out out/gen-golden
 
 ## 限制
 
-- 非相对 import（`@/` 别名、tsconfig paths、monorepo 包）目前一律记 external，真实闭包会偏小；要支持别名需读 tsconfig/vite 配置（下一轮）。
+- 别名只覆盖 `--root` 下的 tsconfig/jsconfig（含 references/相对 extends）与 vite `resolve.alias` 字面量；子目录独立 tsconfig、monorepo 多包、`package.json imports`、非字面量 alias 值仍记 external（不猜）。
 - 不做 TS 语义解析：`export =`、非字面量 `import()`、`import x = require()` 只按 `require` 抓。
 - 签名索引是启发式：跨行 `= {` 会截断，超 2000 字符截断；模板字符串/JSX 极端写法可能被掩码误判。
 - UI（Vue/React 组件）仍要重写成 ArkUI；js-ts 只覆盖纯逻辑与数据层。

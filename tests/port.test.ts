@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -408,6 +408,9 @@ test('全链 all：7 个阶段全 PASS，子工具参数与环境变量映射正
     assert.equal(call.env.NODE_HOME, '/usr/bin', name + ' 应收到 NODE_HOME');
   }
 
+  // 干净工程（全 PASS）不应触发自动 explain
+  assert.equal(existsSync(join(sandbox, 'calls', 'explain-errors.json')), false);
+
   // 摘要数字来自子工具报告/输出
   assert.equal((stageByName(report, 'analyze').metrics as Record<string, unknown>).autoConvertiblePct, 50);
   assert.match(String(stageByName(report, 'diff').summary), /0 needs-review/);
@@ -670,6 +673,192 @@ test('lint：以子工具 --json 的 pass 为准（WARN 级违规 → FAIL），
   stage = stageByName(readJson(join(sandbox, 'r3.json')), 'lint');
   assert.equal(stage.status, 'PASS');
   assert.match(String(stage.summary), /ArkTS 错误 0/);
+});
+
+test('lint FAIL：默认自动 explain-errors，摘要带规则+file:line，metrics.explain 非空', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  const logsDir = join(sandbox, 'logs');
+  const rawErrors = [
+    { rule: 'arkts-no-globalthis', file: 'entry/src/main/ets/parity/layout/ReaderPaginator.ets', line: 1624, col: 5, level: 'WARN', message: '"globalThis" is not supported (arkts-no-globalthis)' },
+    { rule: 'arkts-no-obj-literals-as-types', file: 'entry/src/main/ets/parity/model/ReaderPage.ets', line: 12, col: 3, level: 'ERROR', message: 'Object literal must correspond to some explicitly declared class or interface' },
+  ];
+  writeFakeTool(cliDir, 'lint-arkts', {
+    exit: 1,
+    stdout: JSON.stringify({ pass: false, arktsErrors: 2, warnArktsErrors: 1, errors: rawErrors }),
+  });
+  writeFakeTool(cliDir, 'explain-errors', {
+    stdout: JSON.stringify({
+      total: 2,
+      rules: [{ rule: 'arkts-no-globalthis', count: 1 }, { rule: 'arkts-no-obj-literals-as-types', count: 1 }],
+      errors: [
+        { rule: 'arkts-no-globalthis', sourcePath: 'parity/layout/ReaderPaginator.ets', line: 1624, col: 5, level: 'WARN', message: '"globalThis" is not supported (arkts-no-globalthis)' },
+        { rule: 'arkts-no-obj-literals-as-types', sourcePath: 'parity/model/ReaderPage.ets', line: 12, col: 3, level: 'ERROR', message: 'Object literal must correspond to some explicitly declared class or interface' },
+      ],
+    }),
+  });
+
+  const res = runPort(
+    ['--project', 'project', '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'lint',
+      '--logs', logsDir, '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  // 人类摘要：规则 + file:line，且 explain 行 ≤3
+  assert.match(res.stdout, /arkts-no-globalthis/);
+  assert.match(res.stdout, /ReaderPaginator\.ets:1624/);
+  assert.ok(res.stdout.split('\n').filter((line) => line.includes('↳')).length <= 3);
+  assert.match(res.stdout, /FAIL\s+lint/);
+
+  const report = readJson(join(sandbox, 'r.json'));
+  const stage = stageByName(report, 'lint');
+  assert.equal(stage.status, 'FAIL');
+  assert.equal(typeof stage.logPath, 'string');
+  const explain = (stage.metrics as Record<string, unknown>).explain as Record<string, unknown>;
+  assert.equal(explain.ok, true);
+  assert.equal(explain.total, 2);
+  assert.equal(explain.max, 5);
+  assert.ok(String(explain.log).endsWith('lint-errors.json'));
+  const top = explain.top as Array<Record<string, unknown>>;
+  assert.equal(top.length, 2);
+  assert.equal(top[0].rule, 'arkts-no-globalthis');
+  assert.equal(top[0].line, 1624);
+  assert.equal((stage.extraLines as string[]).length, 2);
+
+  // explain 的输入是子工具 JSON 里的 errors 数组（落成 lint-errors.json）
+  const explainCall = callOf(sandbox, 'explain-errors');
+  const logIndex = explainCall.argv.indexOf('--log');
+  assert.ok(logIndex >= 0);
+  assert.ok(explainCall.argv[logIndex + 1].endsWith('lint-errors.json'));
+  assert.equal(explainCall.argv[explainCall.argv.indexOf('--max') + 1], '5');
+  assert.ok(explainCall.argv.includes('--json'));
+  assert.equal(explainCall.argv[explainCall.argv.indexOf('--root') + 1], join(sandbox, 'project', 'entry', 'src', 'main', 'ets'));
+  const written = readJson(join(logsDir, 'lint-errors.json'));
+  assert.equal(Array.isArray(written), true);
+});
+
+test('--no-explain：lint FAIL 不跑 explain，摘要无 explain 行，metrics 无 explain', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  writeFakeTool(cliDir, 'lint-arkts', {
+    exit: 1,
+    stdout: JSON.stringify({
+      pass: false, arktsErrors: 1, warnArktsErrors: 0,
+      errors: [{ rule: 'arkts-no-any-unknown', file: 'entry/src/main/ets/x.ets', line: 7, col: 1, message: 'any' }],
+    }),
+  });
+  writeFakeTool(cliDir, 'explain-errors', { stdout: JSON.stringify({ total: 1, errors: [] }) });
+  const res = runPort(
+    ['--project', 'project', '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'lint',
+      '--logs', join(sandbox, 'logs'), '--no-explain', '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  assert.equal(res.stdout.includes('↳'), false);
+  assert.equal(existsSync(join(sandbox, 'calls', 'explain-errors.json')), false);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'lint');
+  assert.equal(stage.status, 'FAIL');
+  assert.equal((stage.metrics as Record<string, unknown>).explain, undefined);
+});
+
+test('--explain-max：限制条数并透传，人类摘要仍 ≤3 行', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  const errors = [];
+  for (let i = 0; i < 4; i++) {
+    errors.push({ rule: 'arkts-rule-' + i, sourcePath: 'parity/x' + i + '.ets', line: i + 1, message: 'm' + i });
+  }
+  writeFakeTool(cliDir, 'lint-arkts', {
+    exit: 1,
+    stdout: JSON.stringify({ pass: false, arktsErrors: 4, warnArktsErrors: 0, errors }),
+  });
+  writeFakeTool(cliDir, 'explain-errors', { stdout: JSON.stringify({ total: 4, errors }) });
+  const res = runPort(
+    ['--project', 'project', '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'lint',
+      '--logs', join(sandbox, 'logs'), '--explain-max', '2', '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  const explain = (stageByName(readJson(join(sandbox, 'r.json')), 'lint').metrics as Record<string, unknown>)
+    .explain as Record<string, unknown>;
+  assert.equal(explain.max, 2);
+  assert.equal((explain.top as unknown[]).length, 2);
+  assert.ok(res.stdout.split('\n').filter((line) => line.includes('↳')).length <= 3);
+  assert.equal(callOf(sandbox, 'explain-errors').argv[callOf(sandbox, 'explain-errors').argv.indexOf('--max') + 1], '2');
+});
+
+test(' explain 自身失败只记 WARN，阶段仍 FAIL、结论不变', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  writeFakeTool(cliDir, 'lint-arkts', {
+    exit: 1,
+    stdout: JSON.stringify({
+      pass: false, arktsErrors: 1, warnArktsErrors: 0,
+      errors: [{ rule: 'arkts-no-any-unknown', file: 'entry/src/main/ets/x.ets', line: 7, col: 1, message: 'any' }],
+    }),
+  });
+  writeFakeTool(cliDir, 'explain-errors', { exit: 2, stderr: 'boom: cannot parse log\n' });
+  const res = runPort(
+    ['--project', 'project', '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'lint',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  assert.match(res.stdout, /explain WARN/);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'lint');
+  assert.equal(stage.status, 'FAIL');
+  const explain = (stage.metrics as Record<string, unknown>).explain as Record<string, unknown>;
+  assert.equal(explain.ok, false);
+});
+
+test('reach FAIL：同样自动 explain（用 reach JSON 的 errors），摘要带规则+file:line', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  const reachErrors = [
+    { rule: 'arkts-no-globalthis', file: 'entry/src/main/ets/parity/layout/ReaderPaginator.ets', line: 1624, col: 5, level: 'WARN', message: 'globalThis' },
+  ];
+  writeFakeTool(cliDir, 'reachability-probe', {
+    exit: 1,
+    stdout: JSON.stringify({ pass: false, probeModules: 45, arktsErrors: 9, warnArktsErrors: 1, errors: reachErrors }),
+  });
+  writeFakeTool(cliDir, 'explain-errors', {
+    stdout: JSON.stringify({
+      total: 9,
+      errors: [{ rule: 'arkts-no-globalthis', sourcePath: 'parity/layout/ReaderPaginator.ets', line: 1624, level: 'WARN', message: 'globalThis' }],
+    }),
+  });
+  const res = runPort(
+    ['--project', 'project', '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'reach',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  assert.match(res.stdout, /arkts-no-globalthis/);
+  assert.match(res.stdout, /ReaderPaginator\.ets:1624/);
+  const explain = (stageByName(readJson(join(sandbox, 'r.json')), 'reach').metrics as Record<string, unknown>)
+    .explain as Record<string, unknown>;
+  assert.equal(explain.ok, true);
+  assert.ok(String(explain.log).endsWith('reach-errors.json'));
+  const explainCall = callOf(sandbox, 'explain-errors');
+  assert.ok(explainCall.argv[explainCall.argv.indexOf('--log') + 1].endsWith('reach-errors.json'));
+});
+
+test('--explain-max 非法值 → exit 2', () => {
+  for (const value of ['0', 'abc', '-1']) {
+    const res = runPort(['--explain-max', value, '--stages', 'lint'], repoRoot);
+    assert.equal(res.code, 2, '应 exit 2：' + value);
+    assert.match(res.stderr, /explain-max/);
+  }
 });
 
 test('--no-ets：adapt 不传 --ets；--mode release 透传给 build-hap', (t) => {

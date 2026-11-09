@@ -46,6 +46,16 @@ interface Unresolved {
   fromFile: string;
   reason: string;
   kind: string;
+  alias?: string;
+  target?: string;
+}
+
+interface AliasHit {
+  specifier: string;
+  alias: string;
+  target: string;
+  fromFile: string;
+  source: string;
 }
 
 interface ManualExtraction {
@@ -77,6 +87,9 @@ interface Report {
   unresolved: Unresolved[];
   removableImports: { symbol: string; fromFile: string; usage: string }[];
   manualExtractions: ManualExtraction[];
+  aliasesEnabled: boolean;
+  aliases: AliasHit[];
+  aliasConfigs: string[];
 }
 
 function runCli(args: string[]): CliResult {
@@ -583,5 +596,231 @@ test('js-ts smoke：modules/web 真实入口（缺目录时跳过）', { skip: !
   assert.equal(report.unresolved.filter((row) => row.kind === 'internal').length, 0);
   assert.ok(report.unresolved.some((row) => row.kind === 'external'));
   for (const rel of include) assert.ok(existsSync(join(WEB_ROOT, rel)), '报告路径应真实存在：' + rel);
+});
+
+// ---------------------------------------------------------------- js-ts 别名（tsconfig paths / vite alias）
+
+function withJsProject(files: { path: string; content: string }[], fn: (root: string, workDir: string) => void): void {
+  const root = mkdtempSync(join(tmpdir(), 'arkts-jsalias-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'arkts-jsalias-work-'));
+  for (const file of files) {
+    const target = join(root, file.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.content, 'utf8');
+  }
+  try {
+    fn(root, workDir);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+const TSCONFIG_FILES: { path: string; content: string }[] = [
+  {
+    path: 'tsconfig.json',
+    content: [
+      '{',
+      '  // solution 风格：真正的 paths 在 tsconfig.app.json（顺带验证 JSONC 注释/尾逗号）',
+      '  "files": [],',
+      '  "references": [',
+      '    { "path": "./tsconfig.app.json" },',
+      '  ],',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'tsconfig.app.json',
+    content: [
+      '{',
+      '  "compilerOptions": {',
+      '    "baseUrl": ".",',
+      '    "paths": {',
+      '      "@/*": ["./src/*"],',
+      '      "@api": ["./src/api"],',
+      '      "@utils/*": ["./src/utils/*"],',
+      '    },',
+      '  },',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'src/main.ts',
+    content: [
+      "import { add } from '@/utils/math'",
+      "import { api } from '@api'",
+      "import { nope } from '@/missing/thing'",
+      '',
+      'export const total = add(1, 2) + api.length + (nope ? 1 : 0)',
+      '',
+    ].join('\n'),
+  },
+  { path: 'src/utils/math.ts', content: 'export function add(a: number, b: number): number { return a + b }\n' },
+  { path: 'src/api/index.ts', content: 'export const api = [1, 2, 3]\n' },
+];
+
+test('js-ts 别名：tsconfig.json references + JSONC + baseUrl/paths 解析 @/ 与 @api', () => {
+  withJsProject(TSCONFIG_FILES, (root) => {
+    const report = jsReport(root, 'src/main.ts');
+    assert.deepEqual(pathsOf(report, 'include'), ['src/api/index.ts', 'src/main.ts', 'src/utils/math.ts']);
+    assert.equal(report.aliasesEnabled, true);
+    assert.equal(report.totals.include, 3);
+    assert.ok(report.aliasConfigs.includes('tsconfig.json'));
+    assert.ok(report.aliasConfigs.includes('tsconfig.app.json'));
+    assert.deepEqual(report.aliases, [
+      { specifier: '@/utils/math', alias: '@/*', target: 'src/utils/math', fromFile: 'src/main.ts', source: 'tsconfig' },
+      { specifier: '@api', alias: '@api', target: 'src/api', fromFile: 'src/main.ts', source: 'tsconfig' },
+    ]);
+    // alias 断链：kind=external，但带 alias/target 并单独说明
+    const broken = report.unresolved.filter((row) => row.alias !== undefined);
+    assert.equal(broken.length, 1);
+    assert.equal(broken[0].symbol, '@/missing/thing');
+    assert.equal(broken[0].kind, 'external');
+    assert.equal(broken[0].alias, '@/*');
+    assert.equal(broken[0].target, 'src/missing/thing');
+    assert.ok(broken[0].reason.includes('alias 断链'));
+    assert.equal(report.unresolved.filter((row) => row.kind === 'internal').length, 0);
+  });
+});
+
+test('js-ts 别名：vite resolve.alias 对象写法（fileURLToPath / path.resolve / 根相对）', () => {
+  const files: { path: string; content: string }[] = [
+    {
+      path: 'vite.config.ts',
+      content: [
+        "import { fileURLToPath, URL } from 'node:url'",
+        "import path from 'node:path'",
+        '',
+        'export default {',
+        '  resolve: {',
+        '    alias: {',
+        "      '@': fileURLToPath(new URL('./app', import.meta.url)),",
+        "      '~': path.resolve(__dirname, 'legacy'),",
+        "      '@css': '/styles',",
+        '      ignored: someExpression,',
+        '    },',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+    },
+    {
+      path: 'app/main.js',
+      content: [
+        "import { helper } from '@/lib/helper'",
+        "import { old } from '~/old'",
+        "import { theme } from '@css/theme'",
+        "import { x } from 'ignored/x'",
+        '',
+        'export const value = helper + old + theme + (x ? 1 : 0)',
+        '',
+      ].join('\n'),
+    },
+    { path: 'app/lib/helper.js', content: 'export const helper = 1\n' },
+    { path: 'legacy/old.js', content: 'export const old = 2\n' },
+    { path: 'styles/theme.js', content: 'export const theme = 3\n' },
+  ];
+  withJsProject(files, (root) => {
+    const report = jsReport(root, 'app/main.js');
+    assert.deepEqual(pathsOf(report, 'include'), ['app/lib/helper.js', 'app/main.js', 'legacy/old.js', 'styles/theme.js']);
+    assert.equal(report.aliases.length, 3);
+    const bySpecifier = new Map(report.aliases.map((hit) => [hit.specifier, hit]));
+    assert.deepEqual(bySpecifier.get('@/lib/helper'), { specifier: '@/lib/helper', alias: '@', target: 'app/lib/helper', fromFile: 'app/main.js', source: 'vite' });
+    assert.deepEqual(bySpecifier.get('~/old'), { specifier: '~/old', alias: '~', target: 'legacy/old', fromFile: 'app/main.js', source: 'vite' });
+    assert.deepEqual(bySpecifier.get('@css/theme'), { specifier: '@css/theme', alias: '@css', target: 'styles/theme', fromFile: 'app/main.js', source: 'vite' });
+    assert.ok(report.aliasConfigs.includes('vite.config.ts'));
+    // 解析不了的 alias 值不猜：ignored/x 仍记 external（无 alias 信息）
+    const ignored = report.unresolved.find((row) => row.symbol === 'ignored/x');
+    assert.ok(ignored);
+    assert.equal(ignored!.kind, 'external');
+    assert.equal(ignored!.alias, undefined);
+  });
+});
+
+test('js-ts 别名：--no-alias 关闭解析；确定性', () => {
+  withJsProject(TSCONFIG_FILES, (root) => {
+    const off = jsReport(root, 'src/main.ts', ['--no-alias']);
+    assert.equal(off.aliasesEnabled, false);
+    assert.deepEqual(off.aliases, []);
+    assert.deepEqual(off.aliasConfigs, []);
+    assert.deepEqual(pathsOf(off, 'include'), ['src/main.ts']);
+    const external = off.unresolved.filter((row) => row.kind === 'external');
+    assert.deepEqual(external.map((row) => row.symbol).sort(), ['@/missing/thing', '@/utils/math', '@api']);
+    for (const row of external) assert.equal(row.alias, undefined);
+
+    const first = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/main.ts', '--json']);
+    const second = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/main.ts', '--json']);
+    assert.equal(first.status, 0);
+    assert.equal(first.stdout, second.stdout);
+  });
+});
+
+test('js-ts 别名：vite alias 数组写法（find/replacement）', () => {
+  const files: { path: string; content: string }[] = [
+    {
+      path: 'vite.config.js',
+      content: [
+        'export default {',
+        '  resolve: {',
+        '    alias: [',
+        "      { find: '@lib', replacement: '/lib' },",
+        '    ],',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+    },
+    { path: 'app.ts', content: ["import { util } from '@lib/util'", '', 'export const v = util', ''].join('\n') },
+    { path: 'lib/util.js', content: 'export const util = 1\n' },
+  ];
+  withJsProject(files, (root) => {
+    const report = jsReport(root, 'app.ts');
+    assert.deepEqual(pathsOf(report, 'include'), ['app.ts', 'lib/util.js']);
+    assert.deepEqual(report.aliases, [
+      { specifier: '@lib/util', alias: '@lib', target: 'lib/util', fromFile: 'app.ts', source: 'vite' },
+    ]);
+  });
+});
+
+test('js-ts 别名：配置解析失败不猜（坏 JSON）→ alias 关掉、记 external', () => {
+  const files: { path: string; content: string }[] = [
+    { path: 'tsconfig.json', content: '{ 这不是合法 JSON ' },
+    { path: 'src/main.ts', content: ["import { a } from '@/a'", '', 'export const v = a', ''].join('\n') },
+    { path: 'src/a.ts', content: 'export const a = 1\n' },
+  ];
+  withJsProject(files, (root) => {
+    const report = jsReport(root, 'src/main.ts');
+    assert.deepEqual(pathsOf(report, 'include'), ['src/main.ts']);
+    assert.deepEqual(report.aliasConfigs, []);
+    assert.deepEqual(report.aliases, []);
+    assert.equal(report.aliasesEnabled, true);
+    assert.equal(report.unresolved.length, 1);
+    assert.equal(report.unresolved[0].kind, 'external');
+    assert.equal(report.unresolved[0].symbol, '@/a');
+    assert.equal(report.unresolved[0].alias, undefined);
+  });
+});
+
+test('js-ts 别名 smoke：modules/web 真实入口（@/ 命中、alias 断链标注、external 减少）', { skip: !existsSync(WEB_ROOT) }, () => {
+  const withAlias = runCli(['--root', WEB_ROOT, '--lang', 'js-ts', '--entry', 'src/api/index.ts', '--json']);
+  assert.equal(withAlias.status, 0, withAlias.stderr);
+  const report = JSON.parse(withAlias.stdout) as Report;
+  assert.ok(report.aliases.length >= 2, '真实入口应命中 @/ 与 @ 等 alias');
+  assert.ok(report.aliasConfigs.includes('vite.config.ts'));
+  assert.ok(report.aliasConfigs.some((config) => config.startsWith('tsconfig')));
+  assert.ok(pathsOf(report, 'include').includes('src/utils/utils.ts'), '@/utils/utils 应解析到 src/utils/utils.ts');
+  assert.equal(report.unresolved.filter((row) => row.kind === 'internal').length, 0);
+  const broken = report.unresolved.filter((row) => row.alias !== undefined);
+  assert.ok(broken.some((row) => row.symbol === '@/App.vue' && row.reason.includes('alias 断链')));
+
+  const withoutAlias = runCli(['--root', WEB_ROOT, '--lang', 'js-ts', '--entry', 'src/api/index.ts', '--no-alias', '--json']);
+  assert.equal(withoutAlias.status, 0, withoutAlias.stderr);
+  const plain = JSON.parse(withoutAlias.stdout) as Report;
+  const externalWith = report.unresolved.filter((row) => row.kind === 'external').length;
+  const externalWithout = plain.unresolved.filter((row) => row.kind === 'external').length;
+  assert.ok(externalWith < externalWithout, 'alias 打开后 external 应减少：' + externalWith + ' vs ' + externalWithout);
+  assert.ok(plain.totals.include <= report.totals.include);
 });
 

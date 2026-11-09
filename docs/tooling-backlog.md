@@ -9,7 +9,7 @@
 1. 工具链从 5 个扩到 17 个入口，**全部已验收**：adapt-arkts、extract-closure、port、doctor、explain-errors、gen-golden、pack-context、stage-case、diff-gate、docs-metrics、acceptance、mcp-server。2026-11-09 终审修复了 adapt 规则 3 P0 与 lint 缓存 P1，修复后全仓测试与 docs-metrics --check 均通过。
 2. 单次 legado 规模移植的估算 token 从 **20-30 万降到约 8-12 万**；下界仍由语义转写决定（读上下文包 5,591 token + 写 TS 约 5.0 万）。
 3. **门禁口径变严（本轮最重要的行为变化）**：WARN 级 `arkts-*` 计入 0 错误门禁（globalThis 实测 WARN）；`port` 默认 strict（adapt 残留 → FAIL，`--allow-residuals` 显式放行）；`verify-fidelity` 场景缺失（MISSING）也算 FAIL。
-4. 剩余工程：js-ts 规模化案例（换纯 TS 库，modules/web 仅 6.9%）或 dart/c-cpp；真机/ArkUI 渲染验证。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
+4. 剩余工程：js-ts 规模化案例（候选见 `docs/js-ts-scale-candidates.md`：dsh-TUI yoga/parse-keypress、aur-sync）或 dart/c-cpp；真机/ArkUI 渲染验证（真机已连 10.42.0.48:40135，签名受阻）。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
 
 ## 1. 方法与 v2 实测基准
 

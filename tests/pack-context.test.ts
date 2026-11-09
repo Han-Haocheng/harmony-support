@@ -534,11 +534,15 @@ test('js-ts 上下文包：export function/class/interface/type/const、默认�
     assert.deepEqual(report.files.map((file) => file.path), ['src/lib/a.ts', 'src/plain.js']);
     assert.equal(report.files.some((file) => file.path.includes('node_modules')), false, 'node_modules 不应被扫描');
     assert.equal(markdown.includes('node_modules'), false);
-    // a.ts：7 条导出签名；plain.js：2 条；非导出声明不计
-    assert.equal(report.totals.signatures, 9);
-    assert.equal(report.totals.memberSignatures, 0);
-    assert.equal(report.files[0].signatures, 7);
+    // a.ts：7 条顶层 + 2 条成员（Shape.area / Widget.constructor）；plain.js：2 条；非导出声明不计
+    assert.equal(report.totals.signatures, 11);
+    assert.equal(report.totals.topLevelSignatures, 9);
+    assert.equal(report.totals.memberSignatures, 2);
+    assert.equal(report.files[0].signatures, 9);
     assert.equal(report.files[1].signatures, 2);
+    // 成员签名缩进 2 空格出现在 context.md
+    assert.ok(markdown.includes('\n  area(): number'), 'interface 成员应出现在 context.md');
+    assert.ok(markdown.includes('\n  constructor(public size: number)'), 'constructor 成员应出现在 context.md');
 
     // 各类导出形态
     assert.ok(markdown.includes('export const ratio'));
@@ -566,6 +570,118 @@ test('js-ts 上下文包：export function/class/interface/type/const、默认�
     assert.ok(markdown.includes('rules/arkts-restrictions.md'));
     assert.ok(markdown.includes('adapters/jvm.md'));
     assert.ok(markdown.includes('bytes / 3.8'));
+  });
+});
+
+const JS_MEMBERS_FILE = 'src/lib/members.ts';
+
+const JS_MEMBERS_SRC = [
+  'export interface Service {',
+  '  name: string',
+  '  retries?: number',
+  '  run(input: string, options?: { deep: boolean }): Promise<string>',
+  '  get status(): string',
+  '}',
+  '',
+  'export type ServiceOptions = {',
+  '  host: string',
+  '  port?: number',
+  '  retries: number',
+  '}',
+  '',
+  'export class HttpService implements Service {',
+  '  static readonly version = 2',
+  '  private token: string',
+  '  #secret = 1',
+  '  readonly name: string',
+  '  retries = 3',
+  '  constructor(name: string, token: string, public timeout = 1000) {',
+  '    this.name = name',
+  '    this.token = token',
+  '  }',
+  '  async run(',
+  '    input: string,',
+  '    options?: { deep: boolean },',
+  '  ): Promise<string> {',
+  '    const value = this.token',
+  '    return value + input',
+  '  }',
+  '  private reset(): void {}',
+  '  protected helper(): number { return 1 }',
+  '}',
+  '',
+  'export default class Panel {',
+  '  render(): void {}',
+  '}',
+  '',
+].join('\n');
+
+function withJsMembersFixture(fn: (closureDir: string, workDir: string) => void): void {
+  const root = mkdtempSync(join(tmpdir(), 'arkts-jspack-members-'));
+  const closureDir = join(root, 'closure');
+  const workDir = mkdtempSync(join(tmpdir(), 'arkts-jspack-members-work-'));
+  mkdirSync(join(closureDir, 'src/lib'), { recursive: true });
+  writeFileSync(join(closureDir, JS_MEMBERS_FILE), JS_MEMBERS_SRC, 'utf8');
+  try {
+    fn(closureDir, workDir);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+test('js-ts 成员签名：class/interface/type 别名的方法、属性、constructor（不带函数体，private 排除）', () => {
+  withJsMembersFixture((closureDir, workDir) => {
+    const outPath = join(workDir, 'context.md');
+    const result = runCli(['--closure', closureDir, '--lang', 'js-ts', '--out', outPath, '--json']);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout) as PackReport;
+    const markdown = readFileSync(outPath, 'utf8');
+
+    // 顶层 4 条（interface / type / class / default class），成员 14 条
+    assert.equal(report.totals.topLevelSignatures, 4);
+    assert.equal(report.totals.memberSignatures, 14);
+    assert.equal(report.totals.signatures, 18);
+    assert.equal(report.files[0].signatures, 18, '--json files[].signatures 必须包含成员');
+
+    // 方法签名（参数/返回）与多行折叠
+    assert.ok(markdown.includes('export interface Service'));
+    assert.ok(markdown.includes('\n  name: string'));
+    assert.ok(markdown.includes('\n  retries?: number'));
+    assert.ok(markdown.includes('\n  run(input: string, options?: { deep: boolean }): Promise<string>'));
+    assert.ok(markdown.includes('\n  get status(): string'));
+    // 对象类型别名的一层成员
+    assert.ok(markdown.includes('export type ServiceOptions ='));
+    assert.ok(markdown.includes('\n  host: string'));
+    assert.ok(markdown.includes('\n  port?: number'));
+    // class：属性 / 可选 / constructor 参数 / 多行方法折叠
+    assert.ok(markdown.includes('\n  static readonly version'));
+    assert.ok(markdown.includes('\n  readonly name: string'));
+    assert.ok(markdown.includes('\n  retries'));
+    assert.ok(markdown.includes('\n  constructor(name: string, token: string, public timeout = 1000)'));
+    assert.ok(markdown.includes('\n  async run(input: string, options?: { deep: boolean }): Promise<string>'));
+    assert.ok(markdown.includes('\n  protected helper(): number'));
+    assert.ok(markdown.includes('\n  render(): void'));
+
+    // 不带函数体 / 不索引初始化表达式
+    assert.equal(markdown.includes('this.token'), false, '实现体不能出现在上下文包');
+    assert.equal(markdown.includes('return value + input'), false, '实现体不能出现在上下文包');
+    assert.equal(markdown.includes('return 1'), false, '成员函数体不能出现在上下文包');
+    // private / # 成员排除
+    assert.equal(markdown.includes('private token'), false);
+    assert.equal(markdown.includes('#secret'), false);
+    assert.equal(markdown.includes('private reset'), false);
+    // 初始化表达式不漏成成员
+    assert.equal(/\n  2\n/.test(markdown), false);
+    assert.equal(/\n  3\n/.test(markdown), false);
+
+    // --no-members：只出顶层
+    const noMembers = runCli(['--closure', closureDir, '--lang', 'js-ts', '--no-members', '--json']);
+    assert.equal(noMembers.status, 0, noMembers.stderr);
+    const noMembersReport = JSON.parse(noMembers.stdout) as PackReport;
+    assert.equal(noMembersReport.totals.signatures, 4);
+    assert.equal(noMembersReport.totals.memberSignatures, 0);
+    assert.equal(noMembersReport.files[0].signatures, 4);
   });
 });
 
@@ -603,8 +719,15 @@ test('js-ts smoke：modules/web/src 真实上下文包（缺目录时跳过）',
   // utils.ts 里是 export const 箭头函数（多行参数）——签名必须抽到参数
   const utils = report.files.find((file) => file.path === 'utils/utils.ts');
   assert.ok((utils?.signatures ?? 0) >= 4);
+  // 成员签名：真实模块里的对象类型别名（book.d.ts）与 interface（xboxGamepad.ts）
+  assert.ok(report.totals.memberSignatures >= 20, '真实模块应索引出成员签名，实际 ' + report.totals.memberSignatures);
+  assert.ok(report.totals.topLevelSignatures < report.totals.signatures);
+  const book = report.files.find((file) => file.path === 'book.d.ts');
+  assert.ok((book?.signatures ?? 0) >= 30, 'book.d.ts 的对象类型别名应带一层成员');
   const markdown = runCli(['--closure', WEB_SRC, '--lang', 'js-ts']).stdout;
   assert.ok(markdown.includes('export const paragraphAtPosition = (paragraphs: ReadonlyArray<'));
   assert.ok(markdown.includes('export const isNullOrBlank = (string: string | null | undefined | number)'));
+  assert.ok(markdown.includes('\n  customCoverUrl?: string'), 'book.d.ts 的属性成员应缩进出现在 context.md');
+  assert.ok(markdown.includes('\n  onToggleCatalog?: () => void'), 'xboxGamepad.ts interface 的成员应出现在 context.md');
   assert.equal(markdown.includes('node_modules'), false);
 });

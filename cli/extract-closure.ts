@@ -145,6 +145,10 @@ export interface UnresolvedRow {
   fromFile: string;
   reason: string;
   kind: 'external' | 'internal';
+  /** 命中但断链的 alias 模式（js-ts） */
+  alias?: string;
+  /** alias 展开出的 root 相对目标（js-ts） */
+  target?: string;
 }
 
 export interface ManualExtractionRow {
@@ -175,6 +179,12 @@ export interface ClosureReport {
   unresolved: UnresolvedRow[];
   removableImports: { symbol: string; fromFile: string; usage: 'annotation-only' | 'unused' }[];
   manualExtractions: ManualExtractionRow[];
+  /** js-ts：是否启用 alias 解析（jvm 恒 false） */
+  aliasesEnabled: boolean;
+  /** js-ts：命中的 alias 与展开目标（按 fromFile + specifier 排序） */
+  aliases: AliasHit[];
+  /** js-ts：实际读过的 alias 配置文件（root 相对） */
+  aliasConfigs: string[];
   scannedFiles: number;
 }
 
@@ -183,6 +193,8 @@ export interface ExtractOptions {
   entry: string;
   lang?: string;
   packageComplete?: boolean;
+  /** js-ts：是否解析 tsconfig paths / vite alias（默认开；--no-alias 关闭）。 */
+  aliases?: boolean;
 }
 
 // ---------------------------------------------------------------- 常量
@@ -670,22 +682,396 @@ function normalizeRelPath(parts: string[]): string | null {
   return out.join('/');
 }
 
+/** 把一个「root 相对、无扩展名」的候选路径解析成工程内文件：精确 → 补扩展名 → .js/.ts 互换 → index.*。 */
+function resolveCandidateFile(index: ProjectIndex, baseRel: string): string | null {
+  if (baseRel.length === 0) return null;
+  if (index.files.has(baseRel)) return baseRel;
+  for (const ext of JS_RESOLVE_EXTS) if (index.files.has(baseRel + ext)) return baseRel + ext;
+  if (/\.(js|jsx|mjs|cjs)$/.test(baseRel)) {
+    const stem = baseRel.replace(/\.(js|jsx|mjs|cjs)$/, '');
+    for (const ext of JS_RESOLVE_EXTS) if (index.files.has(stem + ext)) return stem + ext;
+  }
+  for (const ext of JS_RESOLVE_EXTS) if (index.files.has(baseRel + '/index' + ext)) return baseRel + '/index' + ext;
+  return null;
+}
+
 /** 相对路径解析：精确文件 → 补扩展名 → .js→.ts 互换 → index.*（按 TS/Node 习惯排序）。 */
 export function resolveJsRelative(index: ProjectIndex, fromRel: string, specifier: string): string | null {
   const clean = rawSpecifier(specifier);
   if (!clean.startsWith('./') && !clean.startsWith('../')) return null;
   const base = normalizeRelPath([...posixDirname(fromRel).split('/'), ...clean.split('/')]);
   if (base === null) return null;
-  if (index.files.has(base)) return base;
-  const candidates: string[] = [];
-  for (const ext of JS_RESOLVE_EXTS) candidates.push(base + ext);
-  if (/\.(js|jsx|mjs|cjs)$/.test(base)) {
-    const stem = base.replace(/\.(js|jsx|mjs|cjs)$/, '');
-    for (const ext of JS_RESOLVE_EXTS) candidates.push(stem + ext);
+  return resolveCandidateFile(index, base);
+}
+
+// ---------------------------------------------------------------- js-ts 别名（tsconfig paths / vite resolve.alias）
+
+export interface AliasMapping {
+  /** 配置里的 alias 模式：'@'、'@/'、'@/*'、'@utils/*' 等 */
+  alias: string;
+  /** root 相对目标模板（可能含 '*'） */
+  target: string;
+  source: 'tsconfig' | 'vite';
+  /** 配置文件名（root 相对） */
+  config: string;
+}
+
+export interface AliasConfig {
+  mappings: AliasMapping[];
+  /** 实际读过的配置文件（root 相对，按读取顺序） */
+  configs: string[];
+}
+
+export interface AliasHit {
+  specifier: string;
+  alias: string;
+  /** alias 展开出的 root 相对候选路径 */
+  target: string;
+  fromFile: string;
+  source: 'tsconfig' | 'vite';
+}
+
+const MAX_ALIAS_CONFIG_FILES = 16;
+
+/** JSONC（tsconfig 常见注释 + 尾逗号）→ 可 JSON.parse 文本；字符串内容不动。 */
+export function stripJsonc(text: string): string {
+  const chars = [...text];
+  let i = 0;
+  const n = chars.length;
+  while (i < n) {
+    if (chars[i] === '"') {
+      i++;
+      while (i < n) {
+        if (chars[i] === '\\') { i += 2; continue; }
+        if (chars[i] === '"') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (chars[i] === '/' && chars[i + 1] === '/') {
+      while (i < n && chars[i] !== '\n') { chars[i] = ' '; i++; }
+      continue;
+    }
+    if (chars[i] === '/' && chars[i + 1] === '*') {
+      chars[i] = ' '; chars[i + 1] = ' ';
+      i += 2;
+      while (i < n) {
+        if (chars[i] === '*' && chars[i + 1] === '/') { chars[i] = ' '; chars[i + 1] = ' '; i += 2; break; }
+        if (chars[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    i++;
   }
-  for (const ext of JS_RESOLVE_EXTS) candidates.push(base + '/index' + ext);
-  for (const candidate of candidates) if (index.files.has(candidate)) return candidate;
+  // 去尾逗号（字符串外）
+  i = 0;
+  while (i < n) {
+    if (chars[i] === '"') {
+      i++;
+      while (i < n) {
+        if (chars[i] === '\\') { i += 2; continue; }
+        if (chars[i] === '"') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (chars[i] === ',') {
+      let j = i + 1;
+      while (j < n && /\s/.test(chars[j])) j++;
+      if (j < n && (chars[j] === '}' || chars[j] === ']')) chars[i] = ' ';
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
+function readJsoncFile(absPath: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(stripJsonc(readFileSync(absPath, 'utf8'))) as unknown;
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 把配置里的相对/根相对目标归一到 root 相对路径；越界返回 null。 */
+function toRootRel(baseDirRel: string, candidate: string): string | null {
+  const cleaned = candidate.replace(/\\/g, '/');
+  if (cleaned.startsWith('/')) return normalizeRelPath(cleaned.split('/').filter((part) => part.length > 0));
+  return normalizeRelPath([...baseDirRel.split('/').filter((part) => part.length > 0), ...cleaned.split('/')]);
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+/** 从 vite 配置里静态解析 alias 值（不 eval）：字符串 / fileURLToPath(new URL(...)) / path.resolve(__dirname, ...)。 */
+function parseAliasTarget(raw: string): string | null {
+  const text = raw.trim();
+  const quoted = /^(['"])([^'"]*)\1$/.exec(text);
+  if (quoted) return quoted[2];
+  const fileUrl = /fileURLToPath\(\s*new\s+URL\(\s*(['"])([^'"]+)\1/.exec(text);
+  if (fileUrl) return fileUrl[2];
+  const newUrl = /new\s+URL\(\s*(['"])([^'"]+)\1/.exec(text);
+  if (newUrl) return newUrl[2];
+  const resolveCall = /\b(?:path\.)?resolve\(\s*__dirname\s*,\s*(['"])([^'"]+)\1/.exec(text);
+  if (resolveCall) return resolveCall[2];
+  return null; // 不猜
+}
+
+/** 取 openIndex 处 { 或 [ 的配对内容（跳过字符串）。 */
+function balancedBody(text: string, openIndex: number): string | null {
+  const open = text[openIndex];
+  const close = open === '{' ? '}' : ']';
+  let depth = 0;
+  let quote = '';
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote !== '') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === String.fromCharCode(96)) { quote = ch; continue; }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return text.slice(openIndex + 1, i);
+    }
+  }
   return null;
+}
+
+/** 按顶层逗号切分（括号/引号里的逗号不算）。 */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote !== '') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === String.fromCharCode(96)) { quote = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (ch === ',' && depth === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function splitEntry(entry: string): { key: string; value: string } | null {
+  let quote = '';
+  for (let i = 0; i < entry.length; i++) {
+    const ch = entry[i];
+    if (quote !== '') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === String.fromCharCode(96)) { quote = ch; continue; }
+    if (ch === ':') {
+      let key = entry.slice(0, i).trim();
+      const keyQuote = /^(['"])([^'"]*)\1$/.exec(key);
+      if (keyQuote) key = keyQuote[2];
+      return { key, value: entry.slice(i + 1).trim() };
+    }
+  }
+  return null;
+}
+
+function unquote(value: string): string {
+  const text = value.trim();
+  const quoted = /^(['"])([^'"]*)\1$/.exec(text);
+  return quoted ? quoted[2] : text;
+}
+
+/** 静态解析 vite.config 的 resolve.alias（对象或数组写法）；解析不了的条目跳过，不猜。 */
+function loadViteAliases(root: string): { aliases: { alias: string; target: string }[]; config: string | null } {
+  for (const name of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts', 'vite.config.cjs']) {
+    const abs = join(root, name);
+    if (!existsSync(abs)) continue;
+    let raw = '';
+    try { raw = readFileSync(abs, 'utf8'); } catch { return { aliases: [], config: null }; }
+    const code = maskJsSource(raw, 'statements');
+    const objectMatch = /\balias\s*:\s*\{/.exec(code);
+    const arrayMatch = /\balias\s*:\s*\[/.exec(code);
+    const aliases: { alias: string; target: string }[] = [];
+    const configDir = posixDirname(name);
+    if (objectMatch) {
+      const openIndex = code.indexOf('{', objectMatch.index);
+      const body = balancedBody(code, openIndex);
+      if (body !== null) {
+        for (const entry of splitTopLevel(body)) {
+          const pair = splitEntry(entry);
+          if (pair === null) continue;
+          const target = parseAliasTarget(pair.value);
+          if (target === null) continue;
+          const targetRel = toRootRel(configDir, target);
+          if (targetRel === null) continue;
+          aliases.push({ alias: pair.key, target: targetRel });
+        }
+      }
+    } else if (arrayMatch) {
+      const openIndex = code.indexOf('[', arrayMatch.index);
+      const body = balancedBody(code, openIndex);
+      if (body !== null) {
+        for (const entry of splitTopLevel(body)) {
+          const objectOpen = entry.indexOf('{');
+          if (objectOpen === -1) continue;
+          const objectBody = balancedBody(entry, objectOpen);
+          if (objectBody === null) continue;
+          const findMatch = /\bfind\s*:\s*(['"])([^'"]+)\1/.exec(objectBody);
+          const replacementMatch = /\breplacement\s*:\s*([\s\S]+)$/.exec(objectBody);
+          if (!findMatch || !replacementMatch) continue;
+          const target = parseAliasTarget(replacementMatch[1]);
+          if (target === null) continue;
+          const targetRel = toRootRel(configDir, target);
+          if (targetRel === null) continue;
+          aliases.push({ alias: findMatch[2], target: targetRel });
+        }
+      }
+    }
+    return { aliases, config: name };
+  }
+  return { aliases: [], config: null };
+}
+
+/** 读 --root 下的 tsconfig/jsconfig（含 references 与相对 extends）与 vite 配置，得到 alias 映射。 */
+export function loadAliasConfig(root: string): AliasConfig {
+  const mappings: AliasMapping[] = [];
+  const configs: string[] = [];
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  for (const name of ['tsconfig.json', 'jsconfig.json']) if (existsSync(join(root, name))) queue.push(name);
+  while (queue.length > 0 && configs.length < MAX_ALIAS_CONFIG_FILES) {
+    const rel = queue.shift() as string;
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    const json = readJsoncFile(join(root, rel));
+    if (json === null) continue;
+    configs.push(rel);
+    const dir = posixDirname(rel);
+    // extends：只跟相对路径（包名在 node_modules 里，不猜）
+    const extendsValue = json.extends;
+    const extendsList = Array.isArray(extendsValue) ? extendsValue : [extendsValue];
+    for (const item of extendsList) {
+      if (typeof item !== 'string') continue;
+      if (!item.startsWith('./') && !item.startsWith('../')) continue;
+      const target = item.endsWith('.json') ? item : item + '.json';
+      const norm = toRootRel(dir, target);
+      if (norm !== null) queue.push(norm);
+    }
+    // references（solution 风格：实际 paths 在子 config 里）
+    const references = json.references;
+    if (Array.isArray(references)) {
+      for (const ref of references) {
+        if (ref === null || typeof ref !== 'object') continue;
+        const pathValue = asString((ref as Record<string, unknown>).path);
+        if (pathValue === null) continue;
+        const target = pathValue.endsWith('.json') ? pathValue : pathValue + '/tsconfig.json';
+        const norm = toRootRel(dir, target);
+        if (norm !== null) queue.push(norm);
+      }
+    }
+    const compilerOptions = json.compilerOptions;
+    if (compilerOptions !== null && typeof compilerOptions === 'object' && !Array.isArray(compilerOptions)) {
+      const options = compilerOptions as Record<string, unknown>;
+      const paths = options.paths;
+      if (paths !== null && typeof paths === 'object' && !Array.isArray(paths)) {
+        const baseUrlRaw = asString(options.baseUrl);
+        const baseDir = baseUrlRaw !== null ? toRootRel(dir, baseUrlRaw) : (dir.length > 0 ? dir : '');
+        if (baseDir !== null) {
+          for (const alias of Object.keys(paths as Record<string, unknown>)) {
+            const targets = (paths as Record<string, unknown>)[alias];
+            if (!Array.isArray(targets)) continue;
+            for (const item of targets) {
+              if (typeof item !== 'string') continue;
+              const targetRel = toRootRel(baseDir, item);
+              if (targetRel === null) continue;
+              mappings.push({ alias, target: targetRel, source: 'tsconfig', config: rel });
+            }
+          }
+        }
+      }
+    }
+  }
+  const vite = loadViteAliases(root);
+  if (vite.config !== null) {
+    configs.push(vite.config);
+    for (const item of vite.aliases) mappings.push({ alias: item.alias, target: item.target, source: 'vite', config: vite.config });
+  }
+  return { mappings, configs };
+}
+
+export interface AliasResolution {
+  rel: string;
+  alias: string;
+  target: string;
+  source: 'tsconfig' | 'vite';
+}
+
+export interface AliasMiss {
+  alias: string;
+  target: string;
+  source: 'tsconfig' | 'vite';
+}
+
+/** 把 alias 映射展开成 root 相对候选路径；不匹配返回 null。 */
+function expandAlias(mapping: AliasMapping, specifier: string): string | null {
+  const alias = mapping.alias;
+  if (alias.length === 0) return null;
+  if (alias.includes('*')) {
+    const star = alias.indexOf('*');
+    const prefix = alias.slice(0, star);
+    const suffix = alias.slice(star + 1);
+    if (!specifier.startsWith(prefix) || !specifier.endsWith(suffix)) return null;
+    if (specifier.length < prefix.length + suffix.length) return null;
+    const middle = specifier.slice(prefix.length, specifier.length - suffix.length);
+    const target = mapping.target.includes('*') ? mapping.target.replace('*', middle) : mapping.target + middle;
+    return normalizeRelPath(target.split('/'));
+  }
+  const aliasBase = alias.endsWith('/') ? alias.slice(0, -1) : alias;
+  if (aliasBase.length === 0) return null;
+  if (specifier === aliasBase) return normalizeRelPath(mapping.target.split('/'));
+  if (!specifier.startsWith(aliasBase + '/')) return null;
+  const rest = specifier.slice(aliasBase.length);
+  return normalizeRelPath([...mapping.target.split('/').filter((part) => part.length > 0), ...rest.split('/')]);
+}
+
+/** 解析非相对 import 的别名：命中并找到文件返回 hit；命中但断链返回 miss；不匹配返回 null。 */
+export function resolveJsAlias(
+  index: ProjectIndex,
+  specifier: string,
+  config: AliasConfig,
+): { hit: AliasResolution } | { miss: AliasMiss } | null {
+  const clean = rawSpecifier(specifier);
+  if (clean.startsWith('./') || clean.startsWith('../')) return null;
+  const candidates: { mapping: AliasMapping; expanded: string; specificity: number }[] = [];
+  for (const mapping of config.mappings) {
+    const expanded = expandAlias(mapping, clean);
+    if (expanded === null) continue;
+    // 精确 alias 优先于通配；通配里更长的前缀优先（数组顺序作为同分时的稳定次序）
+    const specificity = mapping.alias.includes('*') ? mapping.alias.replace('*', '').length : 1000 + mapping.alias.length;
+    candidates.push({ mapping, expanded, specificity });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.specificity - a.specificity);
+  for (const candidate of candidates) {
+    const rel = resolveCandidateFile(index, candidate.expanded);
+    if (rel !== null) {
+      return { hit: { rel, alias: candidate.mapping.alias, target: candidate.expanded, source: candidate.mapping.source } };
+    }
+  }
+  // 命中了 alias 但工程内没这个文件：报断链（alias + 展开后的候选路径），不猜
+  const first = candidates[0];
+  return { miss: { alias: first.mapping.alias, target: first.expanded, source: first.mapping.source } };
 }
 
 /** js-ts 预处理：注释清空（保留换行）。
@@ -1044,6 +1430,9 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
   const queue: string[] = [entryRel];
   const visited = new Set<string>();
   const completedPkgs = new Set<string>();
+  const aliasesEnabled = index.lang === 'js-ts' && options.aliases !== false;
+  const aliasConfig: AliasConfig = aliasesEnabled ? loadAliasConfig(index.root) : { mappings: [], configs: [] };
+  const aliasHits: AliasHit[] = [];
 
   const addVia = (rel: string, via: Via): void => {
     const set = vias.get(rel) ?? new Set<Via>();
@@ -1105,10 +1494,33 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
             symbol: imp.fqn, fromFile: rel, kind: 'internal',
             reason: '相对导入未解析到工程内文件（扩展名或 index.* 未命中）',
           });
+          continue;
+        }
+        const aliasResult = aliasesEnabled ? resolveJsAlias(index, imp.fqn, aliasConfig) : null;
+        if (aliasResult !== null && 'hit' in aliasResult) {
+          const hit = aliasResult.hit;
+          aliasHits.push({ specifier: imp.fqn, alias: hit.alias, target: hit.target, fromFile: rel, source: hit.source });
+          const names = imp.names ?? [];
+          if (names.length > 0) {
+            for (const name of names) add(hit.rel, 'import', name);
+          } else if (imp.star) {
+            add(hit.rel, 'import', '*');
+          } else if (imp.defaultImport) {
+            add(hit.rel, 'import', 'default');
+          } else {
+            add(hit.rel, 'import', null);
+          }
+        } else if (aliasResult !== null && 'miss' in aliasResult) {
+          const miss = aliasResult.miss;
+          addUnresolved({
+            symbol: imp.fqn, fromFile: rel, kind: 'external',
+            reason: 'alias 断链：' + miss.alias + ' → ' + miss.target + '（' + miss.source + '）未找到工程内文件',
+            alias: miss.alias, target: miss.target,
+          });
         } else {
           addUnresolved({
             symbol: imp.fqn, fromFile: rel, kind: 'external',
-            reason: '非相对导入（外部依赖或路径别名，按契约归 external）',
+            reason: aliasesEnabled ? '外部依赖（非相对 import，未命中任何 alias）' : '外部依赖（非相对 import；alias 解析已关闭）',
           });
         }
       }
@@ -1297,6 +1709,9 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
     unresolved,
     removableImports,
     manualExtractions,
+    aliasesEnabled,
+    aliases: aliasHits.slice().sort((a, b) => (a.fromFile + '\u0000' + a.specifier).localeCompare(b.fromFile + '\u0000' + b.specifier)),
+    aliasConfigs: aliasConfig.configs.slice(),
     scannedFiles: index.scanned,
   };
 }
@@ -1321,12 +1736,15 @@ const USAGE = [
   '  --report <file>    把 JSON 报告写到文件',
   '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
   '  --no-package-complete  关闭 package 补全，只保留严格引用闭包（更小，可能缺同包符号）',
+  '  --no-alias         js-ts：关闭 tsconfig paths / vite resolve.alias 解析（@/ 等别名回到 external）',
   '  --help             显示本帮助（退出码 0）',
   '',
   'js-ts 规则：',
   '  ESM import / export ... from / 动态 import() / CJS require() 都会解析；相对路径按',
   '  「精确文件 → 补扩展名 → .js/.ts 互换 → index.*」找工程内文件；非相对 import（npm 包、',
-  '  vite 别名 @/）归 external；命中 adapters/languages.json#js-ts.platformPatterns → coupled boundary。',
+  '  vite 别名 @/）先按 tsconfig.json/jsconfig.json 的 baseUrl+paths、再按 vite.config 的 resolve.alias',
+  '  解析（静态读配置，不 eval）；仍解析不到才归 external，alias 断链会单独标注 alias/target。',
+  '  命中 adapters/languages.json#js-ts.platformPatterns → coupled boundary。',
   '  js-ts 没有 package，报告中 entryPackage 为空，package 补全不生效。',
   '',
   '分类：',
@@ -1340,7 +1758,8 @@ const USAGE = [
   '   files[{path,loc,role,coupled,pkg,vias}], totals{files,loc,include,coupled,test,includeLoc,coupledLoc},',
   '   boundaries[{file,reason,evidence,patterns,symbols,declarations,neededBy}],',
   '   unresolved[{symbol,fromFile,reason,kind}], removableImports[{symbol,fromFile,usage}],',
-  '   manualExtractions[{symbol,kind,declaredIn,neededBy,reason}]}',
+  '   manualExtractions[{symbol,kind,declaredIn,neededBy,reason}],',
+  '   aliasesEnabled, aliases[{specifier,alias,target,fromFile,source}], aliasConfigs[]}',
   '  boundaries[].symbols + manualExtractions 就是「手工抽取模块」的来源映射：',
   '  耦合文件里被闭包需要的每个声明，都能定位到 声明名 + 来源文件 + 谁需要它。',
   '',
@@ -1363,16 +1782,17 @@ interface CliArgs {
   json: boolean;
   packageComplete: boolean;
   force: boolean;
+  noAlias: boolean;
   help: boolean;
 }
 
-const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'force']);
+const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'no-alias', 'force']);
 const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report']);
 
 class UsageError extends Error {}
 
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { lang: 'jvm', json: false, packageComplete: true, force: false, help: false };
+  const args: CliArgs = { lang: 'jvm', json: false, packageComplete: true, force: false, noAlias: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('-')) throw new UsageError('多余的参数：' + token);
@@ -1381,6 +1801,7 @@ function parseArgs(argv: string[]): CliArgs {
       if (name === 'json') args.json = true;
       else if (name === 'help' || name === 'h') args.help = true;
       else if (name === 'force') args.force = true;
+      else if (name === 'no-alias') args.noAlias = true;
       else args.packageComplete = false;
       continue;
     }
@@ -1604,7 +2025,9 @@ function main(): void {
   let report: ClosureReport | null = null;
   try {
     const index = scanProject(root, lang);
-    report = extractClosure(index, entryRel, { root, entry: entryRel, lang, packageComplete: args.packageComplete });
+    report = extractClosure(index, entryRel, {
+      root, entry: entryRel, lang, packageComplete: args.packageComplete, aliases: !args.noAlias,
+    });
   } catch (error) {
     fail((error as Error).message, 1);
   }

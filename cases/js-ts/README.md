@@ -169,7 +169,7 @@ node cli/gen-golden.ts --lang js-ts --main cases/js-ts/harness/souce.mjs \
 |---|---|---|
 | `analyze-coupling` | ✅ 可用 | 现行 js-ts 口径：34 文件 / 3,057；coupled 19/1,561；.d.ts 475；配置 809；auto 212/6.9% [low] |
 | `extract-closure` | ✅ 可用（js-ts 已支持） | 实测 exit 0：#1 → 1 文件/9 行；#2 → 3 文件 + unresolved `@vueuse/shared`；`--out` 原样复制、不重写 import |
-| `pack-context` | 🚧 在飞 | `--lang js-ts` → exit 2 |
+| `pack-context` | ✅ 已支持 | js-ts 顶层 + 一层成员签名（`--no-members` 可关） |
 | `gen-golden` | ✅ 本案例已用（工作区版本；HEAD 未提交时 CI 会 exit 2） | 实测 exit 0、`stable: true`、`runs: 2`、`goldenSha256` 与提交值一致 |
 | `adapt-arkts` | ✅ 可复用 | chapterProgress 0 改动；souce 1 条 `any` residual |
 | `lint-arkts` / `reachability-probe` | ✅ 可复用（工程级） | 实测 0 / 1→0（见 §4） |
@@ -178,7 +178,7 @@ node cli/gen-golden.ts --lang js-ts --main cases/js-ts/harness/souce.mjs \
 | `diff-gate` | ✅ 本案例已用（G4，仅告警） | `--before out/js-ts/src --after out/js-ts/adapt` → exit 0、0 needs-review |
 | `stage-case` | ⚠️ legado 专用布局 | js-ts 案例若走外部证据需参数化（0.5 天，非本案例阻塞） |
 
-> `pack-context` 的 js-ts 分支仍在飞（本案例不依赖）：本案例只用到 closure → golden → replay → 保真 → adapt → ArkTS 门禁，这条链已在 §6.3 全部实测通过。
+> `pack-context` 的 js-ts 分支已支持（本案例不依赖）：本案例只用到 closure → golden → replay → 保真 → adapt → ArkTS 门禁，这条链已在 §6.3 全部实测通过。
 
 ## 6. 实现状态、复跑命令与证据（2026-11-09 落盘）
 

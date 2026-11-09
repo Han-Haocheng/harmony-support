@@ -119,7 +119,7 @@
 | 工具 | 现状（实测） | js-ts 最小改动 | 是否可直接复用 | 估工 |
 |---|---|---|---|---|
 | `extract-closure` | 只支持 jvm；`--lang js-ts` → exit 2「当前只实现 jvm」 | 相对 import 图（`./x` → `x.ts/.tsx/.js/.mjs/index.ts`）+ tsconfig paths 别名（`@/`、`@api`、`@utils/`）+ **把相对 import 规范成带扩展名**（Node ESM 要求）+ 外部包/资源(`.vue/.css/.png`)/`.d.ts` 分类为 boundary/type-only + 识别 79 个 auto-import 隐式全局 | ❌ 需改 | 1-2 天 |
-| `pack-context` | 只支持 jvm；`--lang js-ts` → exit 2 | `.ts/.js` 的顶层 export 签名索引（正则，无 TS 编译器；零依赖约束下可接受）+ 附 tsconfig paths / package.json 依赖 / auto-import 全局清单 + 可选收录 `.d.ts` 类型定义；无 F32 段 | ❌ 需改 | 1 天 |
+| `pack-context` | ✅ 已支持 js-ts（顶层 + 一层成员；`--no-members` 可关） | `.ts/.js` 的顶层 export 签名索引（正则，无 TS 编译器；零依赖约束下可接受）+ 附 tsconfig paths / package.json 依赖 / auto-import 全局清单 + 可选收录 `.d.ts` 类型定义；无 F32 段 | ❌ 需改 | 1 天 |
 | `gen-golden` | **js-ts 已实现（工作区实测）**：`--lang js-ts --main <harness.mjs 或 .js>`，`node` 跑两次逐字节比较，exit 0/1/2/3/4；缺 harness → exit 4 复制 `templates/node-harness` 骨架；`--out` 必须位于 harness 目录之外 | 无需改代码（注意 `gen-golden.ts` 当前是未提交修改，HEAD 版本可能仍只支持 jvm） | ✅ 可直接复用 | 0 |
 | `analyze-coupling` | 能跑 js-ts，但只匹配 RN/tarojs/少量 DOM 成员 | 为 js-ts 增加 vue/pinia/vue-router/element-plus/axios/资源 import 的 platformPatterns；并把 `.d.ts` 从「可自动转写」里剔除（或单列 type-only） | ✅ 可用但**口径偏乐观** | 0.5 天 |
 | `adapt-arkts` | 可直接处理任意 `.ts`；实测 `src/utils` → 4 文件扫描 / 0 改动 / 3 条 residual（`any`×2、`as const`×1） | 无需改代码（ArkTS 规则级变换）；但 residual 是 ArkTS 语义，Web 代码会有噪声；对 Vue/DOM 平台 API 不负责 | ✅ 可复用 | 0 |
@@ -127,11 +127,11 @@
 | `stage-case` | 只复制 `arkts-adapt-baseline/{layout,model,style}`（legado 专用） | 案例布局参数化（`--from` 或 case manifest），支持 JS fixture | ⚠️ 需小改 | 0.5 天 |
 | `doctor` | 环境预检 | 无 | ✅ 可复用 | 0 |
 
-**结论**：js-ts 适配器的最小工具链缺口是 `extract-closure` + `pack-context` 两个分支（合计约 **2-3 天**）；`gen-golden` 的 js-ts 支持已在工作区实测跑通（exit 0/3/4 均验证），adapt/lint/reach/build 可复用。（工具状态采集：2026-11-09 21:30，以工作区 `--help` 为准；`cli/gen-golden.ts` 在 git status 中为 `M`。）
+**结论**：`extract-closure` + `pack-context` 的 js-ts 分支已收口（alias + 成员签名）；`gen-golden` 的 js-ts 支持已在工作区实测跑通（exit 0/3/4 均验证），adapt/lint/reach/build 可复用。（工具状态采集：2026-11-09 21:30，以工作区 `--help` 为准；`cli/gen-golden.ts` 在 git status 中为 `M`。）
 
 ## 5. Go / No-Go
 
-**Go（有条件）**：3 个候选都可写 Node harness，#1 还有现成 node:test 用例，满足「第二个适配器验证」的最低条件。前置仅剩工具面：`extract-closure`/`pack-context` 需支持 js-ts（`gen-golden` 的 js-ts 已实测可用）。
+**Go（有条件）**：3 个候选都可写 Node harness，#1 还有现成 node:test 用例，满足「第二个适配器验证」的最低条件。工具面已收口：`extract-closure`/`pack-context`/`gen-golden` 的 js-ts 均可用。
 
 **但这不是「83.1% 模块可转写」的 Go**。理由：
 
@@ -194,7 +194,7 @@ node cli/adapt-arkts.ts --src /mnt/d/Project/legado-with-MD3/modules/web/src/uti
 | Node 26 import `utils.ts` | 失败 `ERR_MODULE_NOT_FOUND: @vueuse/shared` |
 | Node 26 import `souce.ts` | 失败 `Cannot find module .../utils`（ESM 需要扩展名） |
 | 副本 + shim + 扩展名修正后跑 `utils+souce` | 成功；两次输出逐字节一致 |
-| `extract-closure` / `pack-context` `--lang js-ts` | 均 exit 2（只实现 jvm） |
+| `extract-closure` / `pack-context` `--lang js-ts` | ✅ 已支持（alias + 成员签名） |
 | `gen-golden --lang js-ts --main <harness.mjs>` | 实测 exit 0（两次逐字节一致，写出 golden.json）；不稳定 harness exit 3；缺 harness exit 4 |
 | `adapt-arkts` 处理 `src/utils` | 4 文件 / 0 改动 / 3 residual（souce any、xboxGamepad as const/unknown） |
 | 现有 `chapter-progress.test.mjs` | 失败：缺 `typescript` 包（无 node_modules） |

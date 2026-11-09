@@ -19,8 +19,8 @@
 |---|---|---|
 | `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2,108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 / 3,057 行 → **6.9%**（.d.ts 8/475、纯数据 2/809 单列；旧口径 83.1% 已废弃） |
 | `cli/doctor.ts` | 环境/工程预检（13 项） | legado 环境 13/13 PASS；空 deviceTypes / 空版本号 / 缺 module.json5 均 FAIL |
-| `cli/extract-closure.ts` | 从 entry 抽 JVM/js-ts 依赖闭包 | jvm：21 include / 2,880 行 + 1 boundary，internal 0；js-ts：modules/web souce.ts 3 include / 295 行，external @vueuse/shared，internal 0；--out 需在 root 外 |
-| `cli/pack-context.ts` | 生成转写上下文包 | jvm：22 文件 / 2,898 行 → 21,244 B；js-ts：modules/web/src 29 文件 / 2,859 行 / 51 签名；确定性、可分片 |
+| `cli/extract-closure.ts` | 从 entry 抽 JVM/js-ts 依赖闭包 | jvm：21 include / 2,880 行 + 1 boundary，internal 0；js-ts：modules/web souce.ts 3 include / 295 行，external @vueuse/shared，internal 0；alias 开启后 src/api/index.ts include 1→2、external 5→4、internal 0、aliases 2；--out 需在 root 外 |
+| `cli/pack-context.ts` | 生成转写上下文包 | jvm：22 文件 / 2,898 行 → 21,244 B；js-ts：modules/web/src 29 文件 / 2,859 行 / 135 签名（51 顶层 + 84 成员）/ 7,037 B；--no-members 可关；确定性、可分片 |
 | `cli/gen-golden.ts` | 编译/运行 + 跑两次稳定性门禁 + 写 golden | jvm：legado golden sha256 与案例一致；js-ts：node harness 两次（chapterProgress 297 B）；随机 exit 3、缺 harness exit 4 |
 | `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL |
 | `cli/adapt-arkts.ts` | ArkTS 机械适配 codemod | legado：43 Options / 41 Patch / 9 as const / 9 对改名；残留 8 条硬错误（4 个人工点）；规则 3 只改类型位置 |
@@ -29,7 +29,7 @@
 | `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |
 | `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL；unsigned HAP（未配置签名） |
-| `cli/port.ts` | 一条命令编排 7 阶段门禁 | 全链 7/7 PASS（已适配产物）；baseline 7 残留默认 FAIL；diff 阶段 WARN（needs-review 只告警，--strict-diff 失败）；日志/JSON 报告 |
+| `cli/port.ts` | 一条命令编排 7 阶段门禁 | 全链 7/7 PASS（已适配产物）；baseline 7 残留默认 FAIL；diff 阶段 WARN（needs-review 只告警，--strict-diff 失败）；lint/reach FAIL 自动 explain-errors（--no-explain 关闭）；日志/JSON 报告 |
 | `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
 | `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
 | `scripts/acceptance.mjs` | 端到端发布回归 | 5 阶段：stage→golden→replay→adapt→arkts-gate；无 SDK 4 PASS+1 SKIP；带 SDK 5/5 PASS（~31s） |

@@ -45,7 +45,7 @@ node cli/extract-closure.ts --root <web> --lang js-ts --entry <entry.ts> --out .
 node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
 node cli/gen-golden.ts --lang js-ts --main <harness.mjs> --out out/gen-golden
 ```
-golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4；golden/actual 已提交）。真实 Vite/Vue 项目的 `@/` 别名目前记 external，闭包可能偏小。
+closure 默认解析 tsconfig/jsconfig paths 与 vite alias（`--no-alias` 可关；断链看 unresolved.alias/target）；pack-context 默认带一层成员签名（`--no-members` 可关）。golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4）。
 ### 4 产 golden（agent 判断场景）
 ```bash
 node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
@@ -78,7 +78,7 @@ node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [-
 ```bash
 node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all --report out/port-report.json [--json] [--continue]
 ```
-阶段顺序：analyze→adapt→diff→fidelity→lint→reach→build。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。
+阶段顺序：analyze→adapt→diff→fidelity→lint→reach→build。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。**lint/reach FAIL 自动跑 explain-errors**（`--no-explain` 关闭，`--explain-max` 默认 5），摘要直接给规则 + file:line。
 ### 11 构建
 ```bash
 node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]
@@ -106,3 +106,14 @@ node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
 
 ## 环境与参考
 Node ≥22（实测 26.13.0）；`OHOS_BASE_SDK_HOME`、`HVIGOR_HOME` 见 HANDOFF §7；规则 `rules/arkts-restrictions.md`、`rules/pitfalls.md`、`rules/api-mapping.md`；适配器 `adapters/README.md`；案例 `cases/legado/README.md`。
+
+## 新案例落盘清单（模板：`cases/legado`、`cases/js-ts`）
+1. 分诊：`node cli/analyze-coupling.ts --root <project> --lang <id> --json`（<15% 停）。
+2. 闭包：`node cli/extract-closure.ts --root <project> --entry <entry> --lang <id> --out out/<case>/closure --report out/<case>/closure.json --json`（`--out` 必须在 `--root` 外）。
+3. 上下文：`node cli/pack-context.ts --closure out/<case>/closure --lang <id> --out out/<case>/context.md --json`。
+4. harness/golden：`node cli/gen-golden.ts --lang <id> --main cases/<case>/harness/<name>.mjs --out out/<case>/golden --json`（jvm：`--src <closure> --main <closure>/Main.kt`；`--out` 在 harness 目录外）。
+5. replay/保真：`node cases/<case>/replay.ts > out/<case>/actual.json`（或 `cases/js-ts/replay.mjs`）；`node cli/verify-fidelity.ts --golden out/<case>/golden/golden.json --actual out/<case>/actual.json`（形状不同加 `--items/--field`；必须 100%）。
+6. adapt/diff：`node cli/adapt-arkts.ts --src out/<case>/closure --out out/<case>/adapt --ets --report out/<case>/adapt.json`；`node cli/diff-gate.ts --before out/<case>/closure --after out/<case>/adapt --json`。
+7. probe：`node cli/reachability-probe.ts --project <parity> --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME --json`（0 ERROR + 0 WARN）。
+8. 落盘：`cases/<case>/README.md`（范围/命令/期望数字/证据）+ `harness/` + `replay.*` + `golden.json`；外部证据用 `stage-case`/闭包副本、日志进 `out/`（gitignored）。
+9. 证据/模板：sha256、条数、错误数写进 README；JVM 模板 `cases/legado/README.md`，js-ts 模板 `cases/js-ts/README.md`。

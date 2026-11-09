@@ -88,6 +88,8 @@ const USAGE = [
   '  --no-ets              adapt 输出保持 .ts（默认给 adapt-arkts 传 --ets）',
   '  --strict-diff         diff 阶段把 WARN（needs-review>0）视为 FAIL',
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
+  '  --no-explain          lint/reach FAIL 时不自动跑 explain-errors（默认自动；不改变门禁结论）',
+  '  --explain-max <n>     自动 explain 取前 n 条（默认 5；人类摘要每阶段最多 3 行）',
   '  --help, -h            显示本帮助',
   '',
   '示例：',
@@ -125,16 +127,22 @@ interface Ctx {
   strictDiff: boolean;
   replayOut: string;
   adaptReport: string;
+  /** lint/reach FAIL 时自动跑 explain-errors（默认 true；--no-explain 关闭） */
+  explain: boolean;
+  /** 自动 explain 取前 N 条（默认 5） */
+  explainMax: number;
 }
 
 interface StageOutcome {
   status: StageStatus;
   exitCode: number | null;
   summary: string;
-  metrics?: Record<string, number | string>;
+  metrics?: Record<string, unknown>;
   commands: string[];
   notes: string[];
   output: string;
+  /** 人类摘要附加行（如 lint/reach FAIL 时的 explain 摘要；每阶段最多 3 行） */
+  extraLines?: string[];
 }
 
 interface StageResult {
@@ -144,7 +152,8 @@ interface StageResult {
   durationMs: number;
   summary: string;
   logPath: string;
-  metrics?: Record<string, number | string>;
+  metrics?: Record<string, unknown>;
+  extraLines?: string[];
 }
 
 interface ChildRun {
@@ -165,8 +174,11 @@ interface ChildRun {
 const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
+  'explain-max',
 ]);
-const BOOL_OPTS = new Set(['json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'help']);
+const BOOL_OPTS = new Set([
+  'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain', 'help',
+]);
 
 // ---------------------------------------------------------------------------
 // 参数解析与校验：任何用法错误都必须 exit 2，且给出可操作的提示
@@ -774,6 +786,102 @@ function runFidelity(ctx: Ctx): StageOutcome {
   return { status, exitCode: run.exitCode, summary: text, metrics, commands, notes, output: run.output };
 }
 
+// ---------------------------------------------------------------------------
+// lint/reach FAIL 时自动 explain-errors：只补充定位信息，不改变门禁 PASS/FAIL
+// ---------------------------------------------------------------------------
+
+interface ExplainEntry {
+  rule: string;
+  file: string;
+  line: number | null;
+  message: string | null;
+  level: string | null;
+}
+
+/** 挑 explain-errors 的输入：优先把子工具 JSON 里的 errors 落成 <logs>/<stage>-errors.json；否则用已有阶段日志 */
+function explainLogFor(ctx: Ctx, stageName: StageName, parsed: Record<string, unknown> | null): string | null {
+  if (parsed !== null && Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+    const path = join(ctx.logsDir, stageName + '-errors.json');
+    try {
+      writeFileSync(path, JSON.stringify(parsed.errors, null, 2) + '\n', 'utf8');
+      return path;
+    } catch {
+      // 写不进就退回阶段日志
+    }
+  }
+  const stageLog = join(ctx.logsDir, stageName + '.log');
+  if (isFile(stageLog)) return stageLog;
+  return null;
+}
+
+function attachExplain(ctx: Ctx, stageName: StageName, outcome: StageOutcome, parsed: Record<string, unknown> | null): void {
+  if (!ctx.explain || outcome.status !== 'FAIL') return;
+  const logPath = explainLogFor(ctx, stageName, parsed);
+  const metrics = outcome.metrics ?? {};
+  if (logPath === null) {
+    outcome.metrics = { ...metrics, explain: { ok: false, max: ctx.explainMax, reason: '未找到阶段日志/错误 JSON，跳过 explain' } };
+    outcome.extraLines = [...(outcome.extraLines ?? []), '      ↳ explain 跳过：未找到可解析日志（不改变门禁结论）'];
+    outcome.notes.push('explain 跳过：未找到可解析日志');
+    return;
+  }
+  const project = opt(ctx, 'project') ?? '';
+  const rootAbs = resolve(ctx.cwd, project, ctx.etsSrc);
+  const run = runChild(ctx, join(ctx.cliDir, 'explain-errors.ts'), [
+    '--log', logPath,
+    '--root', rootAbs,
+    '--max', String(ctx.explainMax),
+    '--json',
+  ]);
+  outcome.commands.push(run.command);
+  const explainLog = relPath(ctx, logPath);
+  const report = asObject(parseJsonValue(run.stdout));
+  if (run.exitCode !== 0 || report === null || !Array.isArray(report.errors)) {
+    outcome.metrics = {
+      ...metrics,
+      explain: {
+        ok: false,
+        max: ctx.explainMax,
+        log: explainLog,
+        error: oneLine(run.stderr.trim() !== '' ? run.stderr : run.stdout, 160),
+      },
+    };
+    outcome.extraLines = [...(outcome.extraLines ?? []), '      ↳ explain WARN：explain-errors 未成功（见 ' + explainLog + '）'];
+    outcome.notes.push('explain 自身失败，只记 WARN，不改变门禁结论');
+    return;
+  }
+  const all = report.errors as unknown[];
+  const total = num(report.total) ?? all.length;
+  const entries: ExplainEntry[] = [];
+  for (const item of all.slice(0, ctx.explainMax)) {
+    const record = asObject(item);
+    if (record === null) continue;
+    const rule = String(record.rule ?? record.code ?? '?');
+    const file = String(record.sourcePath ?? record.file ?? '?');
+    const line = num(record.line);
+    const message = typeof record.message === 'string' ? record.message : null;
+    const level = typeof record.level === 'string' ? record.level : null;
+    entries.push({ rule, file, line, message, level });
+  }
+  outcome.metrics = {
+    ...metrics,
+    explain: {
+      ok: true,
+      total,
+      max: ctx.explainMax,
+      log: explainLog,
+      rules: Array.isArray(report.rules) ? report.rules.slice(0, ctx.explainMax) : [],
+      top: entries,
+    },
+  };
+  const lines = entries.slice(0, 3).map((entry) => {
+    const location = entry.line === null ? entry.file : entry.file + ':' + entry.line;
+    return '      ↳ ' + entry.rule + '  ' + location + (entry.message !== null ? '  ' + oneLine(entry.message, 90) : '');
+  });
+  if (lines.length === 0) lines.push('      ↳ explain：0 条错误（见 ' + explainLog + '）');
+  outcome.extraLines = lines;
+  outcome.notes.push('explain：' + total + ' 条错误（top ' + entries.length + '，--explain-max ' + ctx.explainMax + '）');
+}
+
 function runLint(ctx: Ctx): StageOutcome {
   const project = opt(ctx, 'project') as string;
   const args = ['--project', project, '--sdk', ctx.sdk, '--hvigor', ctx.hvigor, '--json'];
@@ -786,7 +894,7 @@ function runLint(ctx: Ctx): StageOutcome {
   const errors = jsonErrors ?? matchInt(run.output, /ArkTS 错误数:\s*(\d+)/);
   const status = statusWithChildPass(run, childPass);
   let text: string;
-  let metrics: Record<string, number | string> | undefined;
+  let metrics: Record<string, unknown> | undefined;
   if (errors !== null) {
     text = 'ArkTS 错误 ' + errors + (warnErrors !== null && warnErrors > 0 ? '（其中 WARN 级 ' + warnErrors + '）' : '');
     metrics = { arktsErrors: errors };
@@ -796,7 +904,9 @@ function runLint(ctx: Ctx): StageOutcome {
   } else {
     text = '编译失败：' + failureDetail(run);
   }
-  return { status, exitCode: run.exitCode, summary: text, metrics, commands: [run.command], notes: [], output: run.output };
+  const outcome: StageOutcome = { status, exitCode: run.exitCode, summary: text, metrics, commands: [run.command], notes: [], output: run.output };
+  attachExplain(ctx, 'lint', outcome, parsed);
+  return outcome;
 }
 
 function runReach(ctx: Ctx): StageOutcome {
@@ -819,7 +929,7 @@ function runReach(ctx: Ctx): StageOutcome {
   const errors = jsonErrors ?? matchInt(run.output, /ArkTS 错误数:\s*(\d+)/);
   const status = statusWithChildPass(run, childPass);
   let text: string;
-  let metrics: Record<string, number | string> | undefined;
+  let metrics: Record<string, unknown> | undefined;
   if (modules !== null || errors !== null) {
     text = '探针模块 ' + (modules ?? '?') + '，ArkTS 错误 ' + (errors ?? '?') +
       (warnErrors !== null && warnErrors > 0 ? '（其中 WARN 级 ' + warnErrors + '）' : '');
@@ -832,7 +942,9 @@ function runReach(ctx: Ctx): StageOutcome {
   } else {
     text = '全量可达检查失败：' + failureDetail(run);
   }
-  return { status, exitCode: run.exitCode, summary: text, metrics, commands: [run.command], notes: [], output: run.output };
+  const outcome: StageOutcome = { status, exitCode: run.exitCode, summary: text, metrics, commands: [run.command], notes: [], output: run.output };
+  attachExplain(ctx, 'reach', outcome, parsed);
+  return outcome;
 }
 
 function runBuild(ctx: Ctx): StageOutcome {
@@ -938,6 +1050,7 @@ function executeStage(ctx: Ctx, stageName: StageName): StageResult {
     logPath: relPath(ctx, logPath),
   };
   if (outcome.metrics && Object.keys(outcome.metrics).length > 0) result.metrics = outcome.metrics;
+  if (outcome.extraLines !== undefined && outcome.extraLines.length > 0) result.extraLines = outcome.extraLines;
   return result;
 }
 
@@ -1013,6 +1126,17 @@ function main(): void {
     timeoutMs = parsed;
   }
 
+  let explainMax = 5;
+  const explainMaxRaw = optional(raw, 'explain-max');
+  if (explainMaxRaw !== null) {
+    const parsedExplainMax = Number(explainMaxRaw);
+    if (!Number.isInteger(parsedExplainMax) || parsedExplainMax < 1) {
+      failUsage('--explain-max 必须是正整数（默认 5）：' + explainMaxRaw);
+    }
+    explainMax = parsedExplainMax;
+  }
+  const explain = raw['no-explain'] !== true;
+
   const etsSrc = optional(raw, 'ets-src') ?? 'entry/src/main/ets';
   if (isAbsolute(etsSrc)) failUsage('--ets-src 必须是工程内相对路径：' + etsSrc);
   const entry = optional(raw, 'entry') ?? 'pages/Index.ets';
@@ -1072,6 +1196,8 @@ function main(): void {
     strictDiff: raw['strict-diff'] === true,
     replayOut: join(logsDir, 'fidelity-replay.json'),
     adaptReport: join(logsDir, 'adapt-report.json'),
+    explain,
+    explainMax,
   };
 
   const results: StageResult[] = [];
@@ -1098,7 +1224,12 @@ function main(): void {
     summaryLines.push(
       'arkts-port 门禁  stages=' + stages.join(',') + '  cwd=' + cwd,
     );
-    for (const result of results) summaryLines.push(formatStageLine(result));
+    for (const result of results) {
+      summaryLines.push(formatStageLine(result));
+      if (result.extraLines !== undefined) {
+        for (const line of result.extraLines.slice(0, 3)) summaryLines.push(line);
+      }
+    }
     if (stoppedEarly) {
       const tail = remaining.length > 0 ? '；未运行：' + remaining.join(',') : '';
       summaryLines.push('已停止：遇到 FAIL 未继续（--continue 可继续）' + tail);

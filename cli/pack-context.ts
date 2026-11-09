@@ -9,7 +9,9 @@
  *   node cli/pack-context.ts --help
  *
  * 生成内容（Markdown）：
- *   文件清单 + 行数 / 顶层导出签名索引（class/interface/object/enum/data class/typealias/顶层 fun/val，不带函数体）
+ *   文件清单 + 行数 / 顶层导出签名索引（class/interface/object/enum/data class/typealias/顶层 fun/val，不带函数体；
+ *   js-ts 额外给顶层 class/interface/对象类型别名索引一层成员签名：方法/属性/constructor 参数，同样不带函数体，
+ *   --no-members 关闭）
  *   / F32 标记位置（文件:行 + 行内容）/ 规则链接（rules/arkts-restrictions.md、adapters/jvm.md）
  *   / 总字节数与 token 估算（bytes / 3.8）
  *
@@ -28,7 +30,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, statSy
 import { dirname, join, basename, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 // 与 extract-closure 共用 js-ts 的掩码/签名实现，避免两套解析器漂移（jvm 仍走本文件的 Kotlin/Java 解析）
-import { extractJsTsSignatures, loadLangConfig } from './extract-closure.ts';
+import { extractJsTsSignatures, loadLangConfig, maskJsSource } from './extract-closure.ts';
 
 // ---------------------------------------------------------------- 常量
 
@@ -345,6 +347,298 @@ export function extractSignatures(src: string, options?: { members?: boolean }):
   return signatures;
 }
 
+// ---------------------------------------------------------------- js-ts 成员签名
+
+interface JsTypeBody {
+  name: string;
+  kind: 'class' | 'interface' | 'typealias';
+  /** 体起点（'{' 之后）与终点（'}' 之前）。 */
+  start: number;
+  end: number;
+}
+
+const JS_MEMBER_MODIFIER = '(?:(?:static|public|private|protected|readonly|abstract|override|declare|async)\\s+)*';
+const JS_MEMBER_METHOD_RE = new RegExp('^' + JS_MEMBER_MODIFIER + '[A-Za-z_$#][\\w$]*\\s*\\??\\s*(?:<[^>]*>)?\\s*\\(');
+
+function offsetLine(offsets: number[], offset: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (offsets[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+function findBraceClose(code: string, open: number, limit: number): number {
+  let depth = 0;
+  for (let i = open; i < limit; i++) {
+    if (code[i] === '{') depth++;
+    else if (code[i] === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 顶层 export class/interface 的体范围（只找顶层：brace/paren 深度为 0 时匹配）。 */
+function findJsTypeBodies(code: string): JsTypeBody[] {
+  const bodies: JsTypeBody[] = [];
+  const lines = code.split('\n');
+  const offsets: number[] = [];
+  let acc = 0;
+  for (const line of lines) {
+    offsets.push(acc);
+    acc += line.length + 1;
+  }
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (braceDepth === 0 && parenDepth === 0) {
+      const m = /^export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(class|interface|type)\s+([A-Za-z_$][\w$]*)/.exec(line.trim());
+      if (m !== null) {
+        const keyword = m[1] === 'class' ? 'class' : m[1] === 'interface' ? 'interface' : 'typealias';
+        let open = -1;
+        if (keyword === 'typealias') {
+          // 只索引 export type X = ... { ... } 这种带对象体的类型别名；纯联合/Pick 没有体
+          let eq = -1;
+          for (let p = offsets[li]; p < code.length; p++) {
+            if (code[p] === '=') {
+              eq = p;
+              break;
+            }
+            if (code[p] === ';') break;
+          }
+          if (eq >= 0) {
+            let p = eq + 1;
+            while (p < code.length) {
+              const ch = code[p];
+              if (ch === '{') {
+                open = p;
+                break;
+              }
+              if (ch === ';') break;
+              if (ch === '\n') {
+                const prev = prevNonSpace(code, p - 1);
+                const prevCh = prev >= 0 ? code[prev] : '';
+                if (prevCh === '&' || prevCh === '|' || prevCh === '=' || prevCh === ',' || prevCh === '(' || prevCh === '<' || prevCh === ':') {
+                  p++;
+                  continue;
+                }
+                let j = p + 1;
+                while (j < code.length && (code[j] === ' ' || code[j] === '\t' || code[j] === '\r' || code[j] === '\n')) j++;
+                const nextCh = j < code.length ? code[j] : '';
+                if (nextCh === '|' || nextCh === '&' || nextCh === '{') {
+                  p = j;
+                  continue;
+                }
+                break;
+              }
+              p++;
+            }
+          }
+        } else {
+          for (let p = offsets[li]; p < code.length; p++) {
+            if (code[p] === '{') {
+              open = p;
+              break;
+            }
+            if (code[p] === ';') break;
+          }
+        }
+        if (open >= 0) {
+          const close = findBraceClose(code, open, code.length);
+          if (close > open) bodies.push({ name: m[2], kind: keyword, start: open + 1, end: close });
+        }
+      }
+    }
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = braceDepth > 0 ? braceDepth - 1 : 0;
+      else if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = parenDepth > 0 ? parenDepth - 1 : 0;
+    }
+  }
+  return bodies;
+}
+
+function prevNonSpace(code: string, from: number): number {
+  let i = from;
+  while (i >= 0 && (code[i] === ' ' || code[i] === '\t' || code[i] === '\r' || code[i] === '\n')) i--;
+  return i;
+}
+
+/**
+ * 读一个成员头部：到方法体 / 属性初始化 / ';' 为止。
+ * 内联对象类型的花括号（属性类型、泛型约束）整块跳过；多行签名靠换行续行规则折叠。
+ */
+function readJsMemberHeader(code: string, start: number, bodyEnd: number): number {
+  let paren = 0;
+  let bracket = 0;
+  let angle = 0;
+  let i = start;
+  for (; i < bodyEnd; i++) {
+    const ch = code[i];
+    if (ch === '(') {
+      paren++;
+      continue;
+    }
+    if (ch === ')') {
+      paren = paren > 0 ? paren - 1 : 0;
+      continue;
+    }
+    if (ch === '[') {
+      bracket++;
+      continue;
+    }
+    if (ch === ']') {
+      bracket = bracket > 0 ? bracket - 1 : 0;
+      continue;
+    }
+    if (paren !== 0 || bracket !== 0) continue;
+    if (ch === '<') {
+      angle++;
+      continue;
+    }
+    if (ch === '>' && angle > 0) {
+      angle--;
+      continue;
+    }
+    if (ch === ';' || ch === '}') return i;
+    if (ch === '{') {
+      const p = prevNonSpace(code, i - 1);
+      const prevCh = p >= start ? code[p] : '';
+      if (prevCh === ':' || prevCh === '|' || prevCh === '&' || prevCh === '=' || prevCh === ',' || prevCh === '<') {
+        i = findBraceClose(code, i, bodyEnd);
+        if (i < 0) return bodyEnd;
+        continue;
+      }
+      return i;
+    }
+    if (ch === '=' && code[i + 1] !== '>') return i;
+    if (ch === '\n') {
+      const p = prevNonSpace(code, i - 1);
+      const prevCh = p >= start ? code[p] : '';
+      if (prevCh === ',' || prevCh === '(' || prevCh === ':' || prevCh === '|' || prevCh === '&' || prevCh === '<' || prevCh === '=') continue;
+      let j = i + 1;
+      while (j < bodyEnd && (code[j] === ' ' || code[j] === '\t' || code[j] === '\r' || code[j] === '\n')) j++;
+      const nextCh = j < bodyEnd ? code[j] : '';
+      if (nextCh === '|' || nextCh === '&' || nextCh === ':' || nextCh === ',' || nextCh === ')' || nextCh === '?' || nextCh === '>' || nextCh === '<') continue;
+      return i;
+    }
+  }
+  return i;
+}
+
+function normalizeJsMember(raw: string): string {
+  let text = raw.replace(/\s+/g, ' ').trim();
+  text = text.replace(/"[ \t]*"/g, '""').replace(/'[ \t]*'/g, "''");
+  text = text.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/,\s*\)/g, ')');
+  if (text.length > SIGNATURE_MAX_CHARS) text = text.slice(0, SIGNATURE_MAX_CHARS).trimEnd() + ' …';
+  return text;
+}
+
+function classifyJsMember(text: string): string {
+  if (/^constructor\b/.test(text)) return 'constructor';
+  if (/^(?:get|set)\s+[A-Za-z_$#]/.test(text)) return 'accessor';
+  if (JS_MEMBER_METHOD_RE.test(text)) return 'method';
+  return 'property';
+}
+
+/** 属性初始化表达式：跳到 ';' 或行尾（函数体/对象字面量整块跳过），别把初始值当成新成员。 */
+function skipJsInitializer(code: string, from: number, bodyEnd: number): number {
+  let paren = 0;
+  let bracket = 0;
+  let i = from + 1;
+  for (; i < bodyEnd; i++) {
+    const ch = code[i];
+    if (ch === '(') {
+      paren++;
+      continue;
+    }
+    if (ch === ')') {
+      if (paren > 0) paren--;
+      continue;
+    }
+    if (ch === '[') {
+      bracket++;
+      continue;
+    }
+    if (ch === ']') {
+      bracket = bracket > 0 ? bracket - 1 : 0;
+      continue;
+    }
+    if (ch === '{') {
+      const close = findBraceClose(code, i, bodyEnd);
+      if (close < 0) return bodyEnd;
+      i = close;
+      continue;
+    }
+    if (ch === ';' && paren === 0 && bracket === 0) return i + 1;
+    if (ch === '\n' && paren === 0 && bracket === 0) {
+      const p = prevNonSpace(code, i - 1);
+      const prevCh = p >= from ? code[p] : '';
+      if (prevCh === '+' || prevCh === '-' || prevCh === '*' || prevCh === '/' || prevCh === '&' || prevCh === '|' || prevCh === '=' || prevCh === '?' || prevCh === ':' || prevCh === ',' || prevCh === '(' || prevCh === '.') continue;
+      let j = i + 1;
+      while (j < bodyEnd && (code[j] === ' ' || code[j] === '\t' || code[j] === '\r' || code[j] === '\n')) j++;
+      const nextCh = j < bodyEnd ? code[j] : '';
+      if (nextCh === '.' || nextCh === '?' || nextCh === ':' || nextCh === '&' || nextCh === '|' || nextCh === '+' || nextCh === '-' || nextCh === '*') continue;
+      return i;
+    }
+  }
+  return i;
+}
+
+/** 顶层类型的一层成员（不含函数体；private/# 成员、纯修饰词、孤立大括号都跳过）。 */
+function extractJsTsMemberSignatures(code: string, body: JsTypeBody, offsets: number[]): Signature[] {
+  const members: Signature[] = [];
+  const SKIP_TEXT = /^(?:static|public|private|protected|readonly|abstract|override|declare)$/;
+  let i = body.start;
+  while (i < body.end) {
+    while (i < body.end && (code[i] === ' ' || code[i] === '\t' || code[i] === '\r' || code[i] === '\n' || code[i] === ';')) i++;
+    if (i >= body.end) break;
+    const start = i;
+    const headerEnd = readJsMemberHeader(code, start, body.end);
+    const text = normalizeJsMember(code.slice(start, headerEnd));
+    const trimmed = text.trim();
+    if (trimmed.length > 0 && trimmed !== '{' && trimmed !== '}' && !SKIP_TEXT.test(trimmed)) {
+      if (!/^private\b/.test(trimmed) && trimmed.charAt(0) !== '#') {
+        members.push({ text: text, line: offsetLine(offsets, start), kind: classifyJsMember(trimmed), member: true });
+      }
+    }
+    let cursor = headerEnd;
+    if (cursor < body.end && code[cursor] === '{') cursor = findBraceClose(code, cursor, body.end);
+    else if (cursor < body.end && code[cursor] === '=') cursor = skipJsInitializer(code, cursor, body.end);
+    if (cursor < 0) cursor = body.end;
+    i = cursor <= start ? start + 1 : cursor;
+  }
+  return members;
+}
+
+/** js-ts 顶层签名 + 顶层 class/interface 的一层成员（默认；members:false 只出顶层）。 */
+export function extractJsTsSignaturesWithMembers(src: string, options?: { members?: boolean }): Signature[] {
+  const top = extractJsTsSignatures(src);
+  if (options?.members === false) return top;
+  const code = maskJsSource(src, 'signatures');
+  const lines = code.split('\n');
+  const offsets: number[] = [];
+  let acc = 0;
+  for (const line of lines) {
+    offsets.push(acc);
+    acc += line.length + 1;
+  }
+  const members: Signature[] = [];
+  for (const body of findJsTypeBodies(code)) {
+    for (const member of extractJsTsMemberSignatures(code, body, offsets)) members.push(member);
+  }
+  if (members.length === 0) return top;
+  return top.concat(members).sort((a, b) => a.line - b.line || (a.member === b.member ? 0 : a.member ? 1 : -1));
+}
+
 /** F32 标记：原文件里匹配 // F32: 的行（文件:行 + 行内容）。 */
 export function findF32Markers(src: string): F32Marker[] {
   const markers: F32Marker[] = [];
@@ -442,7 +736,7 @@ export function scanClosure(root: string, lang: string, excludes: string[], opti
       lang: lang === 'js-ts'
         ? (ext === '.ts' || ext === '.tsx' ? 'ts' : 'js')
         : (ext === '.java' ? 'java' : 'kotlin'),
-      signatures: lang === 'js-ts' ? extractJsTsSignatures(src) : extractSignatures(src, options),
+      signatures: lang === 'js-ts' ? extractJsTsSignaturesWithMembers(src, options) : extractSignatures(src, options),
       f32: findF32Markers(src),
     });
   }
@@ -716,7 +1010,9 @@ const USAGE = [
   '  --help             显示本帮助（退出码 0）',
   '',
   'js-ts：签名索引覆盖 export function/class/interface/type/const/let/var/enum 与默认导出，',
-  '  多行参数折叠成单行；自动跳过 node_modules/dist/build/out 等目录。',
+  '  多行参数折叠成单行；顶层 export class/interface/对象类型别名（export type X = {...}）再索引一层成员签名',
+  '  （方法/属性/constructor 参数，同样不带函数体；private/# 成员跳过，--no-members 关闭）；',
+  '  自动跳过 node_modules/dist/build/out 等目录。',
   '  Markdown 内容：文件清单 + 行数 / 顶层导出签名索引（不带函数体，含顶层类型的一层成员签名，',
   '同样不带函数体、缩进渲染，--no-members 可关）/ F32 标记位置（文件:行 + 行内容）',
   '',

@@ -1438,6 +1438,98 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - 复核修复：README:146 现为「当前有 JVM 全链验证 + js-ts 机制验证…」；HANDOFF:95 现为「其余 3 种（dart/c-cpp/swift）…js-ts 已有机制验证」；docs-metrics 17/0/exit 0。
 - 最终结论：**PASS**（原 P1 + 4 P2 + P3 与后续 2 句均关闭；代码/门禁/MCP 全 PASS）。可提交，不推送。
 
+---
+
+# 阶段 B-5：alias / port explain / pack-context 成员 / js-ts 规模化候选
+
+- 复核时间：2026-11-09 22:33–22:50 +08:00；树已冻结。
+- 被复核版本（sha256 前 12 位）：extract-closure.ts 1b7903125734；port.ts dc26b4a4afcc；pack-context.ts 1bf537013cde；测试 cd1753c931c7 / 08621803defc / c2fea621a1e7。
+- 全仓 node --test：245 tests / 244 pass / 1 skip / 0 fail；单文件 extract-closure 28/28、port 30/30、pack-context 13/13。
+
+## B5.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| extract-closure alias | **PASS** | modules/web/src/api/index.ts：include 2 / external 4 / internal 0 / aliases 2 / aliasConfigs 4；--no-alias：include 1 / external 5；fixture 覆盖 tsconfig references+JSONC、vite 对象/数组、断链；jvm 21/2,880 不变。 |
+| port explain | **PASS** | 注入 globalThis 工程 lint/reach FAIL 摘要含规则+file:line；metrics.explain 非空；--no-explain 无；干净工程 PASS 不触发；--explain-max 0/abc exit 2。 |
+| pack-context js-ts 成员 | **PASS** | modules/web/src：29 文件/2,859 行/135 签名（51 顶层+84 成员）/7,037 B；--no-members 51/0；jvm 22/2,898/149/21,244 B 与旧产物 sha 相同。 |
+| 文档一致性 | **PASS** | docs-metrics 三文档 17 claims/0 mismatch；SKILL 119 行；README/HANDOFF/adapters/js-ts/cases/js-ts/docs/js-ts-candidates/backlog 无旧“未实现/15 入口/76 B”等句。 |
+| js-ts 规模化候选 | **PASS** | 3 候选路径均存在；闭包实测 yoga 2/3,303、parse-keypress 4/4,108、aur-sync 2/580；aur-sync tests 43/43；GO/No-Go 条件与 aur-sync 无 LICENSE 风险写得清楚。 |
+| 全仓测试 | **PASS** | 245/244/1，与期望一致。 |
+
+总判定：**PASS**。本轮未发现阻塞项；真机 10.42.0.48:40135 的签名阻塞按任务卡不计入本卡门禁。
+
+## B5.1 extract-closure alias（PASS）
+
+    node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web       --entry src/api/index.ts --lang js-ts --out out/review/b5-alias --json
+    # exit 0
+    # totals files 5 / loc 418 / include 2 / coupled 3 / includeLoc 168
+    # aliasesEnabled true；aliases 2（@/store、@/utils/utils，source=vite）
+    # aliasConfigs 4（tsconfig.json、tsconfig.node.json、tsconfig.app.json、vite.config.ts）
+    # unresolved external 4（@/App.vue 断链、axios、vue、@vueuse/shared）；internal 0
+
+    --no-alias 同一命令
+    # include 1 / coupled 2 / external 5；aliases [] / aliasConfigs []
+
+- 断链标注保留在 unresolved.reason（alias 断链：@ → src/App.vue 未找到），不是静默 external。
+- fixture 单测 28/28 覆盖：tsconfig references + JSONC + baseUrl/paths、vite 对象写法、vite 数组写法、坏 JSON 不猜、--no-alias 与确定性；真实入口 smoke 也过。
+- jvm 回归：21 include / 2,880 行 / internal 0 / boundary ReaderChapterBlockMeasurer.kt，未回归。
+
+## B5.2 port explain（PASS）
+
+    node cli/port.ts --project out/review/b5-port-proj --stages lint --sdk ... --hvigor ...
+    # exit 1；FAIL lint ArkTS 错误 1（其中 WARN 级 1）
+    #   ↳ arkts-no-globalthis  parity/layout/ChineseLineBreaker.ets:433  "globalThis" is not supported
+    # metrics.explain = {ok:true,total:1,max:5,log:<logs>/lint-errors.json,top:[{rule,file,line,message,level}]}
+    # --no-explain：同 FAIL，但无 ↳ 行、metrics 无 explain
+    # reach 同：FAIL 探针模块 45/1 错误（WARN 1），metrics.explain 非空
+    # 干净工程 lint PASS：无 explain；--explain-max 0/abc exit 2
+
+- 自动 explain 只影响摘要/报告，不改变门禁结论；FAIL 仍 FAIL。
+- 观察到 metrics.explain.rules 为空、top 非空；task 只要求 explain 非空，故不构成 finding（P3 观察）。
+
+## B5.3 pack-context js-ts 成员签名（PASS）
+
+    node cli/pack-context.ts --closure /mnt/d/Project/legado-with-MD3/modules/web/src       --lang js-ts --out out/review/b5-context.md --json
+    # totals files 29 / loc 2859 / bytes 7037 / estTokens 1852
+    # signatures 135 = topLevel 51 + member 84；sourceBytes 81460
+    --no-members：signatures 51 / top 51 / member 0 / bytes 5137
+    jvm 回归：22 / 2898 / 149（82+67）/ 21244 B；sha256 a131a095… 与旧产物一致
+
+- 成员签名包含 class/interface/对象类型别名一层方法/属性/constructor，不带函数体；private/# 跳过；符合帮助文本。
+
+## B5.4 文档一致性（PASS）
+
+- docs-metrics --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md：17 claims / 0 mismatch / groupsHit 6 / exit 0。
+- SKILL 119 行；README/HANDOFF/adapters/js-ts.md/cases/js-ts/README/docs/js-ts-candidates/backlog 均无“15 入口/未实现/76 B/MCP 未做”等旧句；js-ts 数字为 6.9%、297 B、17 入口、19 scripts。
+- 参考：adapters/js-ts.md 写明 alias 限制（只覆盖 root 下 tsconfig/jsconfig 与 vite 字面量；monorepo/非字面量仍 external）、成员签名启发式与 UI 重写边界。
+
+## B5.5 js-ts 规模化候选（PASS）
+
+- 3 个候选路径均存在：
+  - /mnt/d/Project/dsh-TUI/src/native-ts/yoga-layout/index.ts
+  - /mnt/d/Project/dsh-TUI/src/ink/parse-keypress.ts
+  - /mnt/d/Project/aur-sync/lib/pkgbuild.mjs + util.mjs
+- 闭包实测：yoga 2 文件/3,303 行（unresolved 0）；parse-keypress 4/4,108（unresolved 2，Node 内置）；aur-sync 2/580（unresolved 6，Node 内置）——与文档 §7 一致。
+- aur-sync node tests/unit.mjs：PASS=43 FAIL=0。
+- Go/No-Go 清楚：GO 有条件（1-4 处闭包副本 .js→.ts；aur-sync 许可未声明）；No-Go 条件明确（零预处理/许可无歧义/两者都要求时改 fft.js 或合成 fixture）；许可风险（aur-sync 未声明 LICENSE）与“golden 锁当前行为不等于正确性”均写明。
+- 命令可复跑：extract-closure/analyze 命令为真实路径；pack-context 用 yoga-closure 占位（文档示例性质），核心闭包/aur 测试命令已实测。
+
+## B5.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test
+    node --test tests/extract-closure.test.ts tests/port.test.ts tests/pack-context.test.ts
+    node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/api/index.ts --lang js-ts --json
+    node cli/extract-closure.ts ... --no-alias --json
+    node cli/pack-context.ts --closure /mnt/d/Project/legado-with-MD3/modules/web/src --lang js-ts --json
+    node cli/pack-context.ts ... --no-members --json
+    # port explain 见 B5.2（注入工程 + --stages lint/reach；--no-explain 对照）
+    (cd /mnt/d/Project/aur-sync && node tests/unit.mjs)
+    node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json
+    node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json
+
+
 
 
 
