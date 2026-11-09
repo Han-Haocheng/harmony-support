@@ -173,9 +173,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 | `stage-case` | ✅ 可用 | 从外部 .refs 一键就位 22 文件 / 4,925 行；sha256 校验；GPL 派生代码不入库 |
 | `scripts/acceptance.mjs` | ✅ 可用 | 一条命令重跑整条证据链：stage→golden→replay→adapt→arkts-gate；无 SDK 自动 SKIP；带 SDK 全链 5/5 PASS（~31s），codemod 残留口径与参考适配 0 错误口径分开报告 |
 | `docs-metrics` | ✅ 可用 | 从真值文件重算 canonical metrics；--check 检查 README/HANDOFF 数字漂移 |
-| `device-test` | ✅ 可用 | 真机 check/install/launch/hilog/screenshot；install 失败解析 9568320/9568257/9568258 并给 AGC 修法；不绕过签名 |
+| `device-test` | ✅ 可用 | 真机 check/install/launch/hilog/screenshot；install 失败解析 9568320/9568257/9568258 并给 AGC 修法；9568276 是残留安装记录（先 uninstall 再 install -r，不要改 bundleName）；不绕过签名 |
 | `cli/mcp-server.ts` | ✅ 可用 | MCP JSON-RPC 2.0 over stdio，17 个工具薄包装；22 单测；只转发现有 CLI，不复制逻辑 |
 
 已验证案例：`cases/legado`（JVM 全链、保真 100%）、`cases/js-ts`（js-ts 机制验证 G1-G4）、`cases/js-ts-yoga`（3,303 行 MIT，G1-G4 PASS，ArkTS 136→0；源外部不入库）。
 
-**下一步优先级**：真机/ArkUI 渲染验证（签名待 Huawei AGC）→ 另两个 js-ts 候选（parse-keypress / aur-sync）或 dart/c-cpp；端到端回归、MCP、js-ts 规模化已完成。
+**下一步优先级**：真机阅读流程/性能验证（启动/首屏/设置导航已验）→ 另两个 js-ts 候选（parse-keypress / aur-sync）或 dart/c-cpp；端到端回归、MCP、js-ts 规模化已完成。

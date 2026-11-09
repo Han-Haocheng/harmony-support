@@ -33,7 +33,7 @@
 | `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
 | `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
 | `scripts/acceptance.mjs` | 端到端发布回归 | 5 阶段：stage→golden→replay→adapt→arkts-gate；无 SDK 4 PASS+1 SKIP；带 SDK 5/5 PASS（~31s） |
-| `cli/device-test.ts` | 真机 check/install/launch/hilog/screenshot | 10.42.0.48:40135 实测 check/screenshot；未签名 install → 9568320 + AGC 修法；不绕过签名 |
+| `cli/device-test.ts` | 真机 check/install/launch/hilog/screenshot | 10.42.0.48:40135 实测 check；Huawei AGC 签名 HAP 已 install+launch；UI 首屏+设置页已验证；未签名 → 9568320；9568276 残留需先 uninstall；不绕过签名 |
 | `cli/mcp-server.ts` | MCP 薄包装（JSON-RPC over stdio） | 17 个工具；22 单测；initialize/tools/list/tools/call 手工走通 |
 
 MCP 已实现（薄包装，只转发现有 CLI）。
@@ -85,11 +85,11 @@ MCP 已实现（薄包装，只转发现有 CLI）。
 2. **第二个语言的适配器验证**：js-ts 工具侧已支持；机制案例 `cases/js-ts` 与规模化案例 `cases/js-ts-yoga`（3,303 行 MIT）均 G1-G4 PASS，后者 ArkTS 136→0；modules/web 仍 6.9%，不作为规模化证据；下一候选 parse-keypress/aur-sync
 3. **diff-gate 接入 port**：目前适配后手动跑；可选做成 port 的 WARN 阶段（exit 3 记 WARN，不 FAIL）
 4. ~~MCP server~~ ✅ 已完成（`cli/mcp-server.ts`，22 单测）
-5. **真机运行 / ArkUI 渲染等价**：不在自动化范围，需人验
+5. **真机运行 / ArkUI 渲染等价**：启动/首屏/设置导航已真机验证；阅读流程、性能、渲染等价仍需人验
 
 ## 6. 已知未验证风险
 
-- **真机运行**：只验证到「编译通过 + 分页数据一致」，没有设备跑过
+- **真机运行**：已在 CMM-AL10 / HarmonyOS 7 / API 26 上 install+launch，首屏（我的）与设置（高级）截图正常；阅读流程/性能未验；hilog 有 ImageSource/Plugin 非致命错误
 - **ArkUI 渲染层等价**：UI 是重写的，与 Compose 的视觉/交互一致性没测
 - **浮点边界**：52 处 `// F32:` 标记在 TS 转写产物里，合成场景一个都没触发；真实字体度量下可能触发
 - **codemod 是轻量词法实现**：不覆盖模板字面量内部、嵌套对象类型、re-export/namespace import 的跨文件改名（这些进 residual，宁可不改坏）

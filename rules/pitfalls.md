@@ -42,3 +42,4 @@ ArkTS 的语义检查是**从 entry 出发的可达图**驱动的。没人 impor
 | `9568320` | no signature file | HAP 未签名；用 Huawei AGC 调试证书 + provisioning profile 签名后再装 |
 | `9568257` | fail to verify pkcs7 | profile/签名链不被真机信任；OpenHarmony 调试签名 ≠ Huawei AGC 调试签名（本地 verify-app 通过也会被拒） |
 | `9568258` | deviceType 不匹配 | module.json5 的 deviceTypes 加 `phone`/`default` 后重建 |
+| `9568276` | install already exist | 残留安装记录/bundle 已存在；先 `hdc uninstall <bundle>` 清残，再 `hdc install -r`（`device-test --install`）；不要为此改 bundleName |

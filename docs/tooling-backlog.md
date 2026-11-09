@@ -9,7 +9,7 @@
 1. 工具链从 5 个扩到 18 个入口，**全部已验收**：adapt-arkts、extract-closure、port、doctor、explain-errors、gen-golden、pack-context、stage-case、diff-gate、docs-metrics、acceptance、mcp-server、device-test。2026-11-09 终审修复了 adapt 规则 3 P0 与 lint 缓存 P1，修复后全仓测试与 docs-metrics --check 均通过。
 2. 单次 legado 规模移植的估算 token 从 **20-30 万降到约 8-12 万**；下界仍由语义转写决定（读上下文包 5,591 token + 写 TS 约 5.0 万）。
 3. **门禁口径变严（本轮最重要的行为变化）**：WARN 级 `arkts-*` 计入 0 错误门禁（globalThis 实测 WARN）；`port` 默认 strict（adapt 残留 → FAIL，`--allow-residuals` 显式放行）；`verify-fidelity` 场景缺失（MISSING）也算 FAIL。
-4. 剩余工程：真机/ArkUI 渲染验证（真机已连 10.42.0.48:40135，签名受阻）；js-ts 另两个候选（parse-keypress / aur-sync）或 dart/c-cpp。js-ts 规模化已完成（cases/js-ts-yoga，3,303 行，G1-G4 PASS，ArkTS 136→0）。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
+4. 剩余工程：真机阅读流程/性能验证（启动/首屏/设置已验；设备 10.42.0.48:40135，Huawei AGC 签名）；js-ts 另两个候选（parse-keypress / aur-sync）或 dart/c-cpp。js-ts 规模化已完成（cases/js-ts-yoga，3,303 行，G1-G4 PASS，ArkTS 136→0）。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
 
 ## 1. 方法与 v2 实测基准
 
@@ -82,7 +82,7 @@
 | X4 | 新语言接入脚手架 | agent | 🟡 | 未实现 | languages.json 契约 | 新 lang 跑通一个模块 | P2 |
 | X5 | MCP 薄包装 | CLI | ✅ | cli/mcp-server.ts | CLI 稳定 | 17 工具、22 单测、initialize/list/call 走通 | 不直接省 |
 | X6 | UI 重写 | 人/agent | ❌ | — | — | 视觉/交互人验 | 不适用 |
-| X7 | 真机验证 | 人 | ❌ | — | 设备 | 设备通过 | 不适用 |
+| X7 | 真机验证 | 人/CLI | 🟡 | device-test | 设备 | 启动/首屏/设置已验；阅读流程待验 | 不适用 |
 | X8 | 语义正确性终审 | agent/人 | ❌ | — | golden 场景 | 场景覆盖评审 | 不适用 |
 
 ### 2.1 门禁口径变化（v2，必须同步到文档）
@@ -284,4 +284,4 @@ node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-M
 
 ---
 
-**给 Lead 的一句话**：18 个入口全部已验收、命令序列可跑；端到端回归、MCP、js-ts 规模化（cases/js-ts-yoga 3,303 行）已完成；剩余是真机/ArkUI 验证（Huawei AGC 签名）与其它语言。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
+**给 Lead 的一句话**：18 个入口全部已验收、命令序列可跑；端到端回归、MCP、js-ts 规模化（cases/js-ts-yoga 3,303 行）已完成；剩余是真机阅读流程/性能验证与其它语言。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
