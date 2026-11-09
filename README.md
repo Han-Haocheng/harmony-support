@@ -119,6 +119,9 @@ node cli/reachability-probe.ts --project /path/to/harmony
 node cli/build-hap.ts --project /path/to/harmony
 node cli/port.ts --project /path/to/harmony --case cases/legado --stages all --report out/report.json
 
+# 可选第 8 阶段：真机（--device 才启用；--signed-hap 需 AGC 签名）
+node cli/port.ts --device 10.42.0.48:40135 --signed-hap <signed.hap> --bundle io.legato.kazusa --ability EntryAbility --stages device
+
 # 8. 真机（--check 只检查；安装需 Huawei AGC 签名的 HAP）
 node cli/device-test.ts --target 10.42.0.48:40135 --check --hdc /path/to/sdk/toolchains/hdc
 
@@ -169,7 +172,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 | `lint-arkts` | ✅ 可用 | 工程内构建；0 错误；WARN 级 arkts-* 计入；只覆盖 entry 可达；每次默认干净构建（清 .hvigor/cache 与模块 build，约 6-7s，防 UP-TO-DATE 假 PASS；--no-clean 仅调试用） |
 | `reachability-probe` | ✅ 可用 | 临时副本全量可达；参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `build-hap` | ✅ 可用 | Linux 无 DevEco；OpenHarmony SDK 26 + hvigor；产出 unsigned HAP（未配置签名）；摘要 + 日志 |
-| `port` | ✅ 可用 | 7 阶段编排（analyze→adapt→diff→fidelity→lint→reach→build）：每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；adapt 默认 strict；diff 为 WARN（needs-review>0 只告警，--strict-diff 才失败），报告 counts 含 warn；lint/reach FAIL 自动 explain-errors（--no-explain 关闭，--explain-max 默认 5） |
+| `port` | ✅ 可用 | 8 阶段编排（analyze→adapt→diff→fidelity→lint→reach→build→device）：device 可选，`--device` 才启用；`--signed-hap + --bundle + --ability` 做 install+launch+screenshot，无 signed-hap 只 check；默认 7 阶段语义不变。每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；diff 为 WARN；lint/reach FAIL 自动 explain-errors |
 | `stage-case` | ✅ 可用 | 从外部 .refs 一键就位 22 文件 / 4,925 行；sha256 校验；GPL 派生代码不入库 |
 | `scripts/acceptance.mjs` | ✅ 可用 | 一条命令重跑整条证据链：stage→golden→replay→adapt→arkts-gate；无 SDK 自动 SKIP；带 SDK 全链 5/5 PASS（~31s），codemod 残留口径与参考适配 0 错误口径分开报告 |
 | `docs-metrics` | ✅ 可用 | 从真值文件重算 canonical metrics；--check 检查 README/HANDOFF 数字漂移 |
@@ -178,4 +181,4 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"js
 
 已验证案例：`cases/legado`（JVM 全链、保真 100%）、`cases/js-ts`（js-ts 机制验证 G1-G4）、`cases/js-ts-yoga`（3,303 行 MIT，G1-G4 PASS，ArkTS 136→0；源外部不入库）。
 
-**下一步优先级**：真机阅读流程/性能验证（启动/首屏/设置导航已验）→ 另两个 js-ts 候选（parse-keypress / aur-sync）或 dart/c-cpp；端到端回归、MCP、js-ts 规模化已完成。
+**下一步优先级**：真机阅读流程/性能验证（port device 阶段已完成，启动/首屏/设置已验）→ 另两个 js-ts 候选（parse-keypress / aur-sync）或 dart/c-cpp；端到端回归、MCP、js-ts 规模化已完成。

@@ -16,10 +16,10 @@ import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-type StageName = 'analyze' | 'adapt' | 'diff' | 'fidelity' | 'lint' | 'reach' | 'build';
+type StageName = 'analyze' | 'adapt' | 'diff' | 'fidelity' | 'lint' | 'reach' | 'build' | 'device';
 type StageStatus = 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
 
-const STAGE_ORDER: StageName[] = ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build'];
+const STAGE_ORDER: StageName[] = ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build', 'device'];
 
 const STAGE_TITLE: Record<StageName, string> = {
   analyze: '耦合分诊',
@@ -29,6 +29,7 @@ const STAGE_TITLE: Record<StageName, string> = {
   lint: 'ArkTS 编译门禁',
   reach: '全量可达门禁',
   build: 'HAP 构建',
+  device: '真机 device-test',
 };
 
 const STAGE_TOOL: Record<StageName, string> = {
@@ -39,6 +40,7 @@ const STAGE_TOOL: Record<StageName, string> = {
   lint: 'lint-arkts',
   reach: 'reachability-probe',
   build: 'build-hap',
+  device: 'device-test',
 };
 
 /** 与 cli/build-hap.ts 保持一致：SDK 必须在 <home>/<version>/ets 下 */
@@ -54,7 +56,9 @@ const USAGE = [
   '用法：',
   '  node cli/port.ts [--project <harmony>] [--case <dir>] [--src <dir>] [--adapted <dir>]',
   '       [--actual <a.json>] [--sdk <p>] [--hvigor <p>]',
-  '       [--stages analyze,adapt,diff,fidelity,lint,reach,build|all] [--report <path.json>]',
+  '       [--stages analyze,adapt,diff,fidelity,lint,reach,build,device|all] [--report <path.json>]',
+  '       [--device <ip:port>] [--signed-hap <hap>] [--bundle <id>] [--ability <EntryAbility>]',
+  '       [--hdc <p>] [--device-timeout <ms>]',
   '       [--json] [--continue] [--strict-diff]',
   '',
   '阶段（固定按此顺序执行；--stages 只选子集，执行顺序不变；默认 all）：',
@@ -67,6 +71,8 @@ const USAGE = [
   '  lint      lint-arkts --project（需要 SDK + hvigor）',
   '  reach     reachability-probe --project（需要 SDK + hvigor）',
   '  build     build-hap --project（需要 SDK + hvigor）',
+  '  device    真机 device-test（仅 --device <ip:port> 时启用）：无 --signed-hap → check-only；',
+  '            有 --signed-hap → install+launch+screenshot（install 需要 --bundle）',
   '',
   '输出：',
   '  每个阶段一行：PASS/WARN/FAIL/SKIP + 关键数字 + 日志路径；日志默认写 out/logs/<stage>.log',
@@ -90,6 +96,12 @@ const USAGE = [
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
   '  --no-explain          lint/reach FAIL 时不自动跑 explain-errors（默认自动；不改变门禁结论）',
   '  --explain-max <n>     自动 explain 取前 n 条（默认 5；人类摘要每阶段最多 3 行）',
+  '  --device <ip:port>    启用可选 device 阶段（不提供则阶段序列保持 7 阶段）',
+  '  --signed-hap <hap>    AGC 签名 HAP：提供则 install+launch+screenshot（需要 --bundle）；不提供则 check-only',
+  '  --bundle <id>         install 的 bundleName（提供 --signed-hap 时必填）',
+  '  --ability <name>      launch 的 abilityName（默认 EntryAbility）',
+  '  --hdc <path>          device 阶段的 hdc 可执行文件（默认 $HDC > SDK toolchains > PATH）',
+  '  --device-timeout <ms> device-test 单条 hdc 命令超时（0=不超时；不传用 CLI 默认 60000）',
   '  --help, -h            显示本帮助',
   '',
   '示例：',
@@ -131,6 +143,14 @@ interface Ctx {
   explain: boolean;
   /** 自动 explain 取前 N 条（默认 5） */
   explainMax: number;
+  /** 可选 device 阶段：--device <ip:port> 才启用 */
+  device: string;
+  /** AGC 签名 HAP；提供则 install+launch，不提供则 check-only */
+  signedHap: string;
+  bundle: string;
+  ability: string;
+  hdc: string;
+  deviceTimeoutMs: number | null;
 }
 
 interface StageOutcome {
@@ -174,7 +194,7 @@ interface ChildRun {
 const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
-  'explain-max',
+  'explain-max', 'device', 'signed-hap', 'bundle', 'ability', 'hdc', 'device-timeout',
 ]);
 const BOOL_OPTS = new Set([
   'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain', 'help',
@@ -224,24 +244,29 @@ function parseCliArgs(argv: string[]): RawCli {
   return raw;
 }
 
-function resolveStages(raw: RawCli): StageName[] {
+function resolveStages(raw: RawCli, deviceEnabled: boolean): StageName[] {
+  // device 默认不启用：只有提供 --device <ip:port> 才进入阶段序列（默认 all 也保持 7 阶段语义）
+  const available = deviceEnabled ? [...STAGE_ORDER] : STAGE_ORDER.filter((stage) => stage !== 'device');
   const text = optional(raw, 'stages');
-  if (text === null) return [...STAGE_ORDER];
+  if (text === null) return available;
   const pieces = text.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
   if (pieces.length === 0) failUsage('--stages 不能为空');
   const picked = new Set<StageName>();
   for (const piece of pieces) {
     if (piece === 'all') {
-      for (const stage of STAGE_ORDER) picked.add(stage);
+      for (const stage of available) picked.add(stage);
       continue;
     }
-    if (!STAGE_ORDER.includes(piece as StageName)) {
-      failUsage('未知阶段："' + piece + '"（可用：all 或 ' + STAGE_ORDER.join(',') + '）');
+    if (piece === 'device' && !deviceEnabled) {
+      failUsage('--stages 包含 device，但缺少 --device <ip:port>（device 阶段默认不启用）');
+    }
+    if (!available.includes(piece as StageName)) {
+      failUsage('未知阶段："' + piece + '"（可用：all 或 ' + available.join(',') + '；device 需 --device）');
     }
     picked.add(piece as StageName);
   }
   // 固定顺序执行，保证同样的参数得到同样的阶段序列
-  return STAGE_ORDER.filter((stage) => picked.has(stage));
+  return available.filter((stage) => picked.has(stage));
 }
 
 function optional(raw: RawCli, key: string): string | null {
@@ -540,6 +565,11 @@ function prereqBuild(ctx: Ctx): string | null {
   return prereqProjectStage(ctx, 'build');
 }
 
+function prereqDevice(ctx: Ctx): string | null {
+  if (ctx.device === '') return '未提供 --device <ip:port>（device 阶段默认不启用）';
+  return null;
+}
+
 const STAGE_PREREQ: Record<StageName, (ctx: Ctx) => string | null> = {
   analyze: prereqAnalyze,
   adapt: prereqAdapt,
@@ -548,6 +578,7 @@ const STAGE_PREREQ: Record<StageName, (ctx: Ctx) => string | null> = {
   lint: prereqLint,
   reach: prereqReach,
   build: prereqBuild,
+  device: prereqDevice,
 };
 
 // ---------------------------------------------------------------------------
@@ -967,6 +998,66 @@ function runBuild(ctx: Ctx): StageOutcome {
   return outcomeFromRun(run, text);
 }
 
+function runDevice(ctx: Ctx): StageOutcome {
+  const logFile = join(ctx.logsDir, 'device-test.log');
+  const args = ['--target', ctx.device, '--json', '--log', logFile];
+  if (ctx.hdc !== '') args.push('--hdc', ctx.hdc);
+  if (ctx.deviceTimeoutMs !== null) args.push('--timeout', String(ctx.deviceTimeoutMs));
+  const installMode = ctx.signedHap !== '';
+  if (!installMode) {
+    args.push('--check');
+  } else {
+    args.push(
+      '--hap', ctx.signedHap,
+      '--install',
+      '--bundle', ctx.bundle,
+      '--ability', ctx.ability,
+      '--screenshot', join(ctx.logsDir, 'device.jpeg'),
+    );
+  }
+  const run = runChild(ctx, toolPath(ctx, 'device'), args);
+  const status = statusOf(run);
+  const parsed = asObject(parseJsonValue(run.stdout));
+  const metrics: Record<string, unknown> = {
+    target: ctx.device,
+    mode: installMode ? 'install' : 'check-only',
+  };
+  let checkModel: string | null = null;
+  if (parsed !== null) {
+    const check = asObject(parsed.check);
+    if (check !== null) {
+      metrics.checkOk = check.ok === true;
+      if (typeof check.message === 'string') metrics.checkMessage = oneLine(check.message, 120);
+      if (typeof check.model === 'string') checkModel = check.model;
+    }
+    const install = asObject(parsed.install);
+    if (install !== null && typeof install.status === 'string') metrics.installStatus = install.status;
+    const launch = asObject(parsed.launch);
+    if (launch !== null && typeof launch.status === 'string') metrics.launchStatus = launch.status;
+    const screenshot = asObject(parsed.screenshot);
+    if (screenshot !== null) {
+      if (typeof screenshot.status === 'string') metrics.screenshotStatus = screenshot.status;
+      if (typeof screenshot.path === 'string') metrics.screenshotPath = screenshot.path;
+    }
+    if (typeof parsed.logPath === 'string') metrics.deviceLog = parsed.logPath;
+  }
+  let text: string;
+  if (status === 'PASS') {
+    if (!installMode) {
+      text = 'device check OK（' + ctx.device + (checkModel !== null ? '，' + checkModel : '') + '）';
+    } else {
+      const launchStatus = typeof metrics.launchStatus === 'string' ? metrics.launchStatus : '?';
+      const shotStatus = typeof metrics.screenshotStatus === 'string' ? metrics.screenshotStatus : '?';
+      text = 'install OK（' + ctx.bundle + '/' + ctx.ability + '）+ launch ' + launchStatus + ' + 截图 ' + shotStatus;
+    }
+  } else if (run.exitCode === EXIT_USAGE) {
+    text = 'device-test 用法/前置错误：' + failureDetail(run) + '（检查 --hdc/$HDC/SDK toolchains/hdc 是否可用）';
+  } else {
+    text = 'device-test 失败：' + failureDetail(run);
+  }
+  return { status, exitCode: run.exitCode, summary: text, metrics, commands: [run.command], notes: [], output: run.output };
+}
+
 const STAGE_RUN: Record<StageName, (ctx: Ctx) => StageOutcome> = {
   analyze: runAnalyze,
   adapt: runAdapt,
@@ -975,6 +1066,7 @@ const STAGE_RUN: Record<StageName, (ctx: Ctx) => StageOutcome> = {
   lint: runLint,
   reach: runReach,
   build: runBuild,
+  device: runDevice,
 };
 
 // ---------------------------------------------------------------------------
@@ -1113,7 +1205,38 @@ function main(): void {
   const selfPath = fileURLToPath(import.meta.url);
   const cliDir = dirname(selfPath);
   const cwd = process.cwd();
-  const stages = resolveStages(raw);
+  const device = optional(raw, 'device') ?? '';
+  const signedHap = optional(raw, 'signed-hap') ?? '';
+  const bundle = optional(raw, 'bundle') ?? '';
+  const ability = optional(raw, 'ability') ?? 'EntryAbility';
+  const hdc = optional(raw, 'hdc') ?? '';
+
+  // device 阶段默认不启用：相关参数离开 --device 就没有意义，直接 fail-closed
+  if (device === '') {
+    const orphan: string[] = [];
+    if (raw['signed-hap'] !== undefined) orphan.push('--signed-hap');
+    if (raw.bundle !== undefined) orphan.push('--bundle');
+    if (raw.ability !== undefined) orphan.push('--ability');
+    if (raw.hdc !== undefined) orphan.push('--hdc');
+    if (raw['device-timeout'] !== undefined) orphan.push('--device-timeout');
+    if (orphan.length > 0) {
+      failUsage(orphan.join('/') + ' 需要 --device <ip:port>（device 阶段默认不启用）');
+    }
+  }
+  if (signedHap !== '' && bundle === '') {
+    failUsage('--signed-hap（install+launch）需要 --bundle <bundleName>；只做连接检查请去掉 --signed-hap');
+  }
+  let deviceTimeoutMs: number | null = null;
+  const deviceTimeoutRaw = optional(raw, 'device-timeout');
+  if (deviceTimeoutRaw !== null) {
+    const parsedDeviceTimeout = Number(deviceTimeoutRaw);
+    if (!Number.isInteger(parsedDeviceTimeout) || parsedDeviceTimeout < 0) {
+      failUsage('--device-timeout 必须是非负整数（毫秒；0=不超时）：' + deviceTimeoutRaw);
+    }
+    deviceTimeoutMs = parsedDeviceTimeout;
+  }
+
+  const stages = resolveStages(raw, device !== '');
 
   const mode = optional(raw, 'mode') ?? 'debug';
   if (mode !== 'debug' && mode !== 'release') failUsage('--mode 只能是 debug 或 release：' + mode);
@@ -1198,6 +1321,12 @@ function main(): void {
     adaptReport: join(logsDir, 'adapt-report.json'),
     explain,
     explainMax,
+    device,
+    signedHap,
+    bundle,
+    ability,
+    hdc,
+    deviceTimeoutMs,
   };
 
   const results: StageResult[] = [];

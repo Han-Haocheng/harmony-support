@@ -78,7 +78,7 @@ node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [-
 ```bash
 node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all --report out/port-report.json [--json] [--continue]
 ```
-阶段顺序：analyze→adapt→diff→fidelity→lint→reach→build。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。**lint/reach FAIL 自动跑 explain-errors**（`--no-explain` 关闭，`--explain-max` 默认 5），摘要直接给规则 + file:line。
+阶段顺序：analyze→adapt→diff→fidelity→lint→reach→build→device。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**device 可选**：`--device <ip:port>` 才启用；`--signed-hap <hap> --bundle <id> --ability EntryAbility` 做 install+launch+screenshot，无 signed-hap 只 check；默认 7 阶段不变。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。**lint/reach FAIL 自动跑 explain-errors**（`--no-explain` 关闭，`--explain-max` 默认 5），摘要直接给规则 + file:line。**device 失败即停**；截图写 `<logs>/device.jpeg`，metrics 含 check/install/launch/screenshot。
 ### 11 构建
 ```bash
 node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]

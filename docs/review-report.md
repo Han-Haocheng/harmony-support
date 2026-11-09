@@ -1631,6 +1631,101 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - docs-metrics --check README/HANDOFF/SKILL：17 claims / 0 mismatch / exit 0。
 - B-6 全部条件关闭，最终结论：**PASS**。可提交（不推送）。
 
+---
+
+# 阶段 B-7：port 可选 device 阶段（第 8 阶段）
+
+- 复核时间：2026-11-10 01:04–01:25 +08:00；树已冻结。
+- 被复核版本（sha256 前 12 位）：cli/port.ts a00a1447a34d；tests/port.test.ts 7b6f7af4b60b。
+- 全仓 node --test：269 tests / 267 pass / 2 skip / 0 fail；tests/port.test.ts 36/36。
+- 设备 10.42.0.48:40135 与 AGC 签名 HAP 本机可用；未改代码/文档，只复核。
+
+## B7.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| 单测/全仓 | **PASS** | port 36/36；全仓 269/267/2；device-test/MCP 等全过。 |
+| 默认 7 阶段语义 | **PASS** | 无 --device 时 --stages all requested 为 analyze/adapt/diff/fidelity/lint/reach/build（7 个），无 device、无 device-test spawn；显式 device 无 --device → exit 2。 |
+| 参数 fail-closed | **PASS** | --signed-hap 缺 --bundle → exit 2；无 --device 给 --signed-hap/--bundle/--ability/--hdc/--device-timeout → exit 2，提示明确。 |
+| 真机 check | **PASS** | --device ... --stages device → PASS device check（CMM-AL10），metrics checkOk=true；install/launch/screenshot skipped。 |
+| 真机 install+launch | **PASS** | 加 --signed-hap/--bundle io.legato.kazusa/--ability EntryAbility/--device-timeout 240000 → PASS install+launch+截图；截图 out/logs/device.jpeg 93,721 B 存在。 |
+| 代码审查 | **PASS** | device 默认不启用、参数孤立校验、signed-hap 强制 bundle、timeout 校验、device-test 参数拼装、--continue 语义均符合；36 单测覆盖。 |
+| 文档 | **PASS** | README/HANDOFF/SKILL 的 8 阶段/默认 7 阶段/device 参数/截图说明一致；docs-metrics 三文档 17/0。 |
+
+总判定：**PASS**。本轮未发现阻塞项；真机签名阻塞（Huawei AGC profile）按卡不计入，且本次使用已有签名 HAP 已跑通 install+launch。
+
+## B7.1 默认语义与参数 fail-closed（PASS）
+
+    node cli/port.ts --stages all --json ...
+    # exit 1（全部 SKIP，无输入）；report.requested =
+    # ["analyze","adapt","diff","fidelity","lint","reach","build"]  ← 7 个，不含 device
+    # report.stages 无 device；无 device-test 子进程
+
+    node cli/port.ts --stages device                # exit 2（缺 --device）
+    node cli/port.ts --device 1.2.3.4:1 --signed-hap x.hap  # exit 2（缺 --bundle）
+    node cli/port.ts --signed-hap x.hap             # exit 2
+    node cli/port.ts --bundle b                     # exit 2
+    node cli/port.ts --ability A                    # exit 2
+    node cli/port.ts --hdc /bin/true                # exit 2
+    node cli/port.ts --device-timeout 1000          # exit 2
+
+- 每个孤立 device 参数都报「需要 --device <ip:port>（device 阶段默认不启用）」；--stages device 缺 --device 报同样语义；--signed-hap 缺 --bundle 单独提示「只做连接检查请去掉 --signed-hap」。
+- resolveStages(raw, deviceEnabled)：无 --device 时 available 排除 device，默认 all 解析为 7 阶段；显式 device 且未启用时 failUsage exit 2。
+- --continue 测试（tests/port.test.ts:817）覆盖「前置阶段 FAIL 后 --continue 仍跑 device」；36/36 全过。
+
+## B7.2 真机 device check（PASS）
+
+    node cli/port.ts --device 10.42.0.48:40135 --stages device       --hdc /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux/26.0.0/toolchains/hdc       --json --report out/review/b7-check/report.json
+    # exit 0；报告 pass true
+    # stage.device status PASS；duration 4.2s
+    # summary device check OK（10.42.0.48:40135，CMM-AL10）
+    # metrics {target, mode:"check-only", checkOk:true, checkMessage, installStatus:"skipped",
+    #          launchStatus:"skipped", screenshotStatus:"skipped", deviceLog}
+
+## B7.3 真机 install+launch+截图（PASS）
+
+    node cli/port.ts --device 10.42.0.48:40135 --stages device       --hdc .../hdc       --signed-hap /home/hanhaocheng/.config/ho-kit/sign/output/legado-harmonyos-3.26.25-api26-unsigned_signed.hap       --bundle io.legato.kazusa --ability EntryAbility --device-timeout 240000       --json --report out/review/b7-install/report.json
+    # exit 0；duration 61.8s
+    # summary install OK（io.legato.kazusa/EntryAbility）+ launch started + 截图 captured
+    # metrics {target, mode:"install", checkOk:true, checkMessage,
+    #          installStatus:"installed", launchStatus:"started", screenshotStatus:"captured",
+    #          screenshotPath:".../out/logs/device.jpeg", deviceLog:".../out/logs/device-test.log"}
+    ls -l out/logs/device.jpeg
+    # 93,721 B，JPEG 1320x2848
+
+- 安装/启动/截图全链路真实走通；install 使用 AGC 签名 HAP，未绕过签名。
+- device-test 子进程参数由 runDevice 拼装：--target/--json/--log/--hdc/--timeout，install 模式加 --hap/--install/--bundle/--ability/--screenshot；check 模式加 --check；与 CLI help 一致。
+- metrics 的 check/install/launch/screenshot 均来自 device-test JSON，缺字段时仍保留 status；失败时 exitCode 透传并给可操作提示。
+
+## B7.4 代码审查（PASS）
+
+- 默认：device 不在 available stages；--device 空时任何 device 参数 failUsage；显式 device 未启用 failUsage。
+- 必填：signed-hap 非空且 bundle 空 → exit 2；timeout 必须非负整数；hdc 仅透传。
+- 参数拼装：check-only 不传 --hap/--install/--bundle/--ability/--screenshot；install 模式全部传入；截图只写 logs/device.jpeg。
+- 失败：device-test exit 2 → FAIL 且提示检查 --hdc/$HDC/SDK toolchains/hdc；其它非 0 → FAIL；PASS 才按 check/install/launch/screenshot metrics 报。
+- --continue：前置 FAIL 后 device 仍可执行（单测 817）；默认 FAIL 即停。
+
+## B7.5 文档一致性（PASS）
+
+- README:122-123 可选第 8 阶段、--device/--signed-hap/--bundle/--ability 示例；README:175 port 8 阶段且默认 7 阶段不变；HANDOFF:32 8 阶段/device 真机 check+install+launch+截图；SKILL:81 阶段顺序与 device 可选/截图 logs/device.jpeg/metrics 说明。
+- docs-metrics --check README/HANDOFF/SKILL：17 claims / 0 mismatch / groupsHit 6 / exit 0；未发现旧「6 阶段/7 阶段」冲突（默认 7 + 第 8 可选语义一致）。
+
+## B7.6 最终发布建议
+
+- **PASS**。port device 第 8 阶段默认关闭、参数 fail-closed、真实 check/install+launch+截图均通过；36/36 与全仓 269/267/2 达标；文档一致。
+- 真机签名阻塞（Huawei AGC profile）不属于本卡门禁；本次用已有签名 HAP 完成了 install 成功路径，install 失败路径此前 B-6 已覆盖。
+
+## B7.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/port.test.ts
+    node --test
+    node cli/port.ts --stages all --json --report out/review/b7-default/report.json
+    node cli/port.ts --stages device                                  # exit 2
+    node cli/port.ts --device 10.42.0.48:40135 --stages device --hdc .../hdc --json
+    node cli/port.ts --device 10.42.0.48:40135 --stages device --hdc .../hdc       --signed-hap /home/hanhaocheng/.config/ho-kit/sign/output/legado-harmonyos-3.26.25-api26-unsigned_signed.hap       --bundle io.legato.kazusa --ability EntryAbility --device-timeout 240000 --json
+
+
 
 
 

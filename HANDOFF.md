@@ -29,7 +29,7 @@
 | `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |
 | `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL；unsigned HAP（未配置签名） |
-| `cli/port.ts` | 一条命令编排 7 阶段门禁 | 全链 7/7 PASS（已适配产物）；baseline 7 残留默认 FAIL；diff 阶段 WARN（needs-review 只告警，--strict-diff 失败）；lint/reach FAIL 自动 explain-errors（--no-explain 关闭）；日志/JSON 报告 |
+| `cli/port.ts` | 一条命令编排 8 阶段门禁（device 可选） | 全链 7/7 PASS（已适配产物）；device 阶段真机 check PASS、install+launch+截图 PASS（10.42.0.48:40135，AGC 签名 HAP）；diff WARN；lint/reach FAIL 自动 explain-errors；日志/JSON 报告 |
 | `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
 | `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
 | `scripts/acceptance.mjs` | 端到端发布回归 | 5 阶段：stage→golden→replay→adapt→arkts-gate；无 SDK 4 PASS+1 SKIP；带 SDK 5/5 PASS（~31s） |

@@ -144,6 +144,16 @@ function makeSandbox(t: TestHooks): string {
     }),
   });
   writeFakeTool(cliDir, 'build-hap', { stdout: 'BUILD SUCCESSFUL\n' });
+  writeFakeTool(cliDir, 'device-test', {
+    stdout: JSON.stringify({
+      ok: true, exitCode: 0, target: '10.0.0.1:1',
+      check: { ok: true, connected: true, model: 'FakeDevice', message: 'connected' },
+      install: { status: 'skipped' },
+      launch: { status: 'skipped' },
+      screenshot: { status: 'skipped', path: null },
+      logPath: 'out/logs/device-test.log',
+    }),
+  });
 
   // 最小前置：工程 + 入口页 / SDK 26.0.0 / hvigor / 源码 / 案例
   mkdirSync(join(dir, 'project', 'entry', 'src', 'main', 'ets', 'pages'), { recursive: true });
@@ -178,6 +188,9 @@ test('--help 打印用法并 exit 0', () => {
   assert.match(res.stdout, /node cli\/port\.ts/);
   assert.match(res.stdout, /退出码：0 = 没有 FAIL 且没有 SKIP（PASS\/WARN 通过）/);
   assert.match(res.stdout, /--strict-diff/);
+  for (const flag of ['--device', '--signed-hap', '--bundle', '--ability', '--hdc', '--device-timeout']) {
+    assert.ok(res.stdout.includes(flag), '--help 应包含 ' + flag);
+  }
   assert.match(res.stdout, /WARN/);
   assert.match(res.stdout, /--stages/);
 });
@@ -673,6 +686,163 @@ test('lint：以子工具 --json 的 pass 为准（WARN 级违规 → FAIL），
   stage = stageByName(readJson(join(sandbox, 'r3.json')), 'lint');
   assert.equal(stage.status, 'PASS');
   assert.match(String(stage.summary), /ArkTS 错误 0/);
+});
+
+test('device 默认不启用：--stages all 仍是 7 阶段；显式选 device 但无 --device → exit 2', (t) => {
+  const sandbox = makeSandbox(t);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+  const res = runPort(
+    ['--project', 'project', '--src', 'src', '--adapted', 'adapted', '--case', 'case',
+      '--sdk', 'sdk', '--hvigor', 'hvigor', '--stages', 'all',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.deepEqual(report.requested, ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build']);
+  assert.equal(asArray(report.stages).length, 7);
+  assert.equal(asArray(report.stages).some((item) => (item as Record<string, unknown>).name === 'device'), false);
+  assert.equal(existsSync(join(sandbox, 'calls', 'device-test.json')), false);
+
+  const blocked = runPort(['--stages', 'device'], sandbox, sandboxPort);
+  assert.equal(blocked.code, 2);
+  assert.match(blocked.stderr, /device/);
+  assert.match(blocked.stderr, /--device/);
+});
+
+test('device check-only PASS：--target --check 透传，metrics 记录 check，摘要一行', (t) => {
+  const sandbox = makeSandbox(t);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+  const logsDir = join(sandbox, 'logs');
+  const res = runPort(
+    ['--device', '10.0.0.1:1', '--stages', 'device', '--logs', logsDir, '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.deepEqual(callOf(sandbox, 'device-test').argv, [
+    '--target', '10.0.0.1:1', '--json', '--log', join(logsDir, 'device-test.log'), '--check',
+  ]);
+  const report = readJson(join(sandbox, 'r.json'));
+  const stage = stageByName(report, 'device');
+  assert.equal(stage.status, 'PASS');
+  const metrics = stage.metrics as Record<string, unknown>;
+  assert.equal(metrics.mode, 'check-only');
+  assert.equal(metrics.checkOk, true);
+  assert.equal(metrics.installStatus, 'skipped');
+  assert.match(String(stage.summary), /device check OK/);
+  assert.match(String(stage.summary), /FakeDevice/);
+  assert.equal(res.stdout.split('\n').filter((line) => line.includes('device')).length >= 1, true);
+});
+
+test('device install+launch PASS：--signed-hap/--bundle/--ability/--hdc/--device-timeout 全透传', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  const logsDir = join(sandbox, 'logs');
+  writeFakeTool(cliDir, 'device-test', {
+    stdout: JSON.stringify({
+      ok: true, exitCode: 0, target: '10.0.0.1:1',
+      check: { ok: true, connected: true, model: 'FakeDevice', message: 'connected' },
+      install: { status: 'installed', message: 'install success' },
+      launch: { status: 'started', message: 'aa start ok' },
+      screenshot: { status: 'captured', path: join(logsDir, 'device.jpeg'), bytes: 12345 },
+      logPath: join(logsDir, 'device-test.log'),
+    }),
+  });
+  const res = runPort(
+    ['--device', '10.0.0.1:1', '--signed-hap', 'signed.hap', '--bundle', 'com.example.app',
+      '--ability', 'EntryAbility', '--hdc', 'fake-hdc', '--device-timeout', '1234',
+      '--stages', 'device', '--logs', logsDir, '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.deepEqual(callOf(sandbox, 'device-test').argv, [
+    '--target', '10.0.0.1:1', '--json', '--log', join(logsDir, 'device-test.log'),
+    '--hdc', 'fake-hdc', '--timeout', '1234',
+    '--hap', 'signed.hap', '--install', '--bundle', 'com.example.app', '--ability', 'EntryAbility',
+    '--screenshot', join(logsDir, 'device.jpeg'),
+  ]);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'device');
+  assert.equal(stage.status, 'PASS');
+  const metrics = stage.metrics as Record<string, unknown>;
+  assert.equal(metrics.mode, 'install');
+  assert.equal(metrics.installStatus, 'installed');
+  assert.equal(metrics.launchStatus, 'started');
+  assert.equal(metrics.screenshotStatus, 'captured');
+  assert.equal(metrics.screenshotPath, join(logsDir, 'device.jpeg'));
+  assert.match(String(stage.summary), /install OK/);
+  assert.match(String(stage.summary), /launch started/);
+});
+
+test('device-test exit 1 → FAIL；缺 --bundle 的 install 是用法错误 exit 2', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  writeFakeTool(cliDir, 'device-test', { exit: 1, stdout: 'check FAILED\n', stderr: 'no target\n' });
+  const res = runPort(
+    ['--device', '10.0.0.1:1', '--stages', 'device', '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'device');
+  assert.equal(stage.status, 'FAIL');
+  assert.match(String(stage.summary), /device-test 失败/);
+
+  const missingBundle = runPort(['--device', '10.0.0.1:1', '--signed-hap', 'signed.hap', '--stages', 'device'], sandbox, sandboxPort);
+  assert.equal(missingBundle.code, 2);
+  assert.match(missingBundle.stderr, /--bundle/);
+});
+
+test('device-test exit 2/找不到 hdc → FAIL 且给可操作提示', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  writeFakeTool(cliDir, 'device-test', { exit: 2, stdout: '', stderr: 'device-test: 找不到 hdc（--hdc/$HDC/PATH）\n' });
+  const res = runPort(
+    ['--device', '10.0.0.1:1', '--stages', 'device', '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(res.code, 1);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'device');
+  assert.equal(stage.status, 'FAIL');
+  assert.match(String(stage.summary), /用法\/前置错误/);
+  assert.match(String(stage.summary), /hdc/);
+});
+
+test('device 与 --continue：前置阶段 FAIL 后，--continue 仍会跑 device', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  const sandboxPort = join(cliDir, 'port.ts');
+  writeFakeTool(cliDir, 'analyze-coupling', { exit: 1, stdout: JSON.stringify({ files: 0 }) });
+
+  const stop = runPort(
+    ['--device', '10.0.0.1:1', '--src', 'src', '--stages', 'analyze,device',
+      '--logs', join(sandbox, 'logs-stop'), '--report', join(sandbox, 'r-stop.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(stop.code, 1);
+  const stopReport = readJson(join(sandbox, 'r-stop.json'));
+  assert.deepEqual(asArray(stopReport.stages).map((item) => (item as Record<string, unknown>).name), ['analyze']);
+  assert.deepEqual(stopReport.remaining, ['device']);
+  assert.equal(existsSync(join(sandbox, 'calls', 'device-test.json')), false);
+
+  const cont = runPort(
+    ['--device', '10.0.0.1:1', '--src', 'src', '--stages', 'analyze,device', '--continue',
+      '--logs', join(sandbox, 'logs-cont'), '--report', join(sandbox, 'r-cont.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(cont.code, 1);
+  const contReport = readJson(join(sandbox, 'r-cont.json'));
+  assert.deepEqual(asArray(contReport.stages).map((item) => (item as Record<string, unknown>).name), ['analyze', 'device']);
+  assert.equal((asArray(contReport.stages)[1] as Record<string, unknown>).status, 'PASS');
+  assert.equal(existsSync(join(sandbox, 'calls', 'device-test.json')), true);
 });
 
 test('lint FAIL：默认自动 explain-errors，摘要带规则+file:line，metrics.explain 非空', (t) => {
