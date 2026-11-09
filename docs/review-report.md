@@ -1822,6 +1822,95 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/case.ts --case cases/legado --stage stage --refs out/review/no-such-refs --json   # exit 3
     node cli/case.ts --case cases/legado --stage golden --refs out/review/no-such-refs --json  # exit 0
 
+---
+
+# 阶段 B-9：arkts-fix / port autofix（diff-only）/ headroom 修正 / 测试发现
+
+- 复核时间：2026-11-10 02:23–02:50 +08:00；树已冻结。task-52 边界试点不在本卡。
+- 被复核版本（sha256 前 12 位）：cli/arkts-fix.ts 957d126ae18b；tests/arkts-fix.test.ts ed90541c9b2c；cli/port.ts e19858b45a3c；tests/port.test.ts 28b29aba1af0；docs/automation-headroom.md 2f28bb4fbd0a。
+- 测试：tests/arkts-fix.test.ts 9/9；tests/port.test.ts 40/40；node --test tests/ 294 tests / 292 pass / 2 skip / 0 fail；package.json test = node --test tests/。
+
+## B9.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| cli/arkts-fix.ts | **PASS** | yoga adapt → 22 transforms（16 enum + 6 alias）；probe 136→12（47 模块/12 ERROR/0 WARN）；legado → 0；两次同 out 的 --json 逐字节相同；dry-run 不写；--no-obj-type-alias 16；非法参数 exit 2。 |
+| port --autofix | **PASS** | 默认关闭；--autofix 启用；--no-autofix 优先；--arkts-fix-out 无 --autofix exit 2；0 transforms 用 adapt、>0 时 diff 用 fixed；metrics appliedToGates=false/gatesSource=project；摘要/--help 明确只影响 diff；工具缺失启用 → FAIL（单测）。 |
+| headroom 文档 | **PASS** | yoga 136→12、legado 0、opt-in 默认关、task-52 待数据；原 4→0-2 已明确标注不成立（仅以“原/替代”纠正文出现，不是现行声明）。 |
+| 测试发现修复 | **PASS** | package test 限定 tests/；294/292/2；不再把 out/clean-head-3 的副本当测试（此前 578 的根因）。 |
+| 代码审查 | **PASS** | arkts-fix 只做两类高置信类型层变换；port autofix 只写 logs/fixed，不写工程；测试覆盖默认/启用/优先级/0/>0/缺失/失败。 |
+
+总判定：**PASS**。本卡未发现阻塞项；task-52 边界试点与 public 文档/推送不在本卡。
+
+## B9.1 arkts-fix（PASS）
+
+    node cli/arkts-fix.ts --src out/js-ts-yoga/adapt --out out/review/b9-yoga-fixed --json
+    # exit 0
+    # rules: as-const-object-to-enum 16；object-type-alias-to-interface 6
+    # totals: files 2 / changed 2 / transforms 22 / skips 0
+    # enums.ets 4486→2640 B；index.ets 100290→100311 B
+    # sha256Out enums b2a20ce3… / index 7529ac…
+
+- 修复后 probe（copy out/js-ts-yoga/parity，仅替换 parity/yoga 为 fixed）：47 模块 / **12 ERROR** / 0 WARN；规则 6 untyped-obj-literals + 5 obj-literals-as-types + 1 any-unknown；基线 --no-fix 136 → 12（-91.2%），与 headroom 文档一致。
+- legado：out/accept/adapt-ets → files 22 / changed 0 / transforms 0 / rules {}（0 命中）。
+- 确定性：同 src/out 连续两次 --json 文件 sha256 相同（f1d8cf95…）；两次输出目录 diff -rq 无差异。
+- 模式：--dry-run 只报告（out 目录未创建）；--report 可用；--no-obj-type-alias → 16（只 enum）；缺 --out / 未知参数 exit 2。
+- 只读 src：工具只写 --out；src 未变（dry-run 与正常输出都不改 out/js-ts-yoga/adapt）。
+
+## B9.2 port autofix（PASS）
+
+    node cli/port.ts --adapt-src out/js-ts-yoga/adapt --adapted out/js-ts-yoga/adapt       --stages autofix,diff --autofix --arkts-fix-out out/review/b9-port-yoga/fixed ...
+    # exit 0；counts pass 1 / warn 1
+    # autofix PASS：修复 22 处（rules 2 / changed 2 / skips 0）→ fixed
+    # metrics {rules:2, transforms:22, changed:2, skips:0, appliedToGates:false,
+    #          gatesSource:"project", fixedDir:".../fixed"}
+    # diff WARN：16 needs-review（只告警）；type-only 6 / import-path 0
+
+    legado 0 transforms：
+    # autofix PASS：0 transforms（直接用 adapt 产物，不复制）
+    # metrics fixedDir=out/accept/adapt-ets；diff PASS 169 type-only/0 needs-review
+
+- 默认关闭：--stages autofix 无 --autofix → exit 2；--stages all 无 --autofix requested 7 阶段不含 autofix。
+- --autofix --no-autofix --stages all → requested 仍 7 阶段、无 autofix（--no-autofix 优先）；--arkts-fix-out 无 --autofix → exit 2。
+- 摘要与 --help 都写明「fixed 只影响 diff；lint/reach/build 仍按 --project」；metrics appliedToGates=false、gatesSource=project 与之一致。
+- 单测覆盖：默认关闭/显式选用/0/>0/fixedDir/diff 用 fixed/exit1 FAIL 不跑 diff/工具缺失 FAIL/--no-autofix 不 spawn（tests/port.test.ts 704-830）。
+- port 不写工程目录：autofix 只写 <logs>/autofix 或 --arkts-fix-out；diff 只读；未修改 --project。
+
+## B9.3 headroom 文档（PASS）
+
+- docs/automation-headroom.md：yoga **136→12（-91.2%，22 变换）**；legado **0 命中**；剩余 12 条需案例层（内联对象 5/方法字面量 6/unknown 1）；opt-in 默认关建议；task-52 边界试点明确「待数据」。
+- 原「legado 人工点 4→0-2」在文中以修订/纠正文出现（「不成立」「替代原预期」），不是现行收益声明；如要求字面完全删除可再由 Lead 收口，不影响本卡门禁。
+- 未声称通用工具会把 legado 4 个人工点降到 0-2；明确写「增量 0」。
+
+## B9.4 测试发现修复（PASS）
+
+- package.json test = node --test tests/；不再扫描 out/clean-head-3（此前 578 假翻倍根因）。
+- node --test tests/：294/292/2；tests/arkts-fix 9/9；tests/port 40/40。
+- 只运行 tests/ 目录，out/ 下的副本/report 不会被当作测试；全仓测试口径恢复。
+
+## B9.5 代码审查（PASS）
+
+- arkts-fix 仅两类规则：as-const object→enum、单对象类型别名→interface；不改其它代码；命中计数/报告；不接 adapt-arkts，只改输出副本。
+- port autofix 是可选阶段（默认关）；参数孤立校验；tool 缺失启用 → FAIL；0 transforms 不复制；>0 才让 diff 用 fixed；gates 始终 project。
+- 测试覆盖了失败/优先级/透传；未发现 P1/P2 代码问题。
+
+## B9.6 最终发布建议
+
+- **PASS**（B-9 本地代码范围）。arkts-fix 22 变换/136→12/legado 0、port autofix diff-only/默认关/metrics 诚实、headroom 修正、tests/ 限定与 294/292/2 全部通过。
+- task-52 边界试点不在本卡；public 文档/推送不在本卡。无阻塞项。
+
+## B9.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/arkts-fix.test.ts
+    node --test tests/port.test.ts
+    node --test tests/
+    node cli/arkts-fix.ts --src out/js-ts-yoga/adapt --out out/review/b9-yoga-fixed --json
+    node cli/arkts-fix.ts --src out/accept/adapt-ets --out out/review/b9-legado-fixed --json
+    node cli/port.ts --adapt-src out/js-ts-yoga/adapt --adapted out/js-ts-yoga/adapt       --stages autofix,diff --autofix --arkts-fix-out out/review/b9-port-yoga/fixed --json
+    node cli/port.ts --stages autofix --json   # exit 2（默认关）
+
+
 
 
 
