@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 /**
- * 抽取 JVM（Kotlin / Java）依赖闭包：从 entry 出发做传递闭包，把「能编译的纯逻辑」和
+ * 抽取依赖闭包（jvm：Kotlin/Java；js-ts：JS/TS）：从 entry 出发做传递闭包，把「能编译的纯逻辑」和
  * 「必须人工处理的平台耦合」分开，输出机器可读报告。对应流水线第 ② 步。
+ *
+ * js-ts 解析规则：ESM import / export-from / 动态 import() / CJS require()；相对路径按
+ * 「精确文件 → 补扩展名（.ts/.tsx/.d.ts/.js/.jsx/.mjs/.cjs）→ .js 与 .ts 互换 → index.*」解析；
+ * 非相对 import（npm 包、vite 别名如 @/）按契约归 external；命中 adapters/languages.json 的
+ * js-ts platformPatterns（react-native / @tarojs / document.* / window.* / navigator.*）→ coupled boundary。
  *
  * 用法：
  *   node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]
@@ -42,11 +47,15 @@ export interface LangConfig {
 }
 
 export interface ImportRef {
-  /** import 的完整限定名（star import 保留尾部 .*） */
+  /** jvm：完整限定名；js-ts：模块说明符（相对路径或包名） */
   fqn: string;
   star: boolean;
   alias: string | null;
   line: number;
+  /** js-ts：具名导入/再导出的绑定名（用于 boundary 的 neededBy 展示） */
+  names?: string[];
+  /** js-ts：是否有默认导入 */
+  defaultImport?: boolean;
 }
 
 export interface Decl {
@@ -181,7 +190,7 @@ export interface ExtractOptions {
 const LANG_CONFIG_PATH = fileURLToPath(new URL('../adapters/languages.json', import.meta.url));
 
 /** 已实现解析器的语言。契约要求 jvm；其它语言等适配器实现后再接。 */
-const SUPPORTED_LANGS = ['jvm'];
+const SUPPORTED_LANGS = ['jvm', 'js-ts'];
 
 const SKIP_DIR_NAMES = new Set([
   'build', 'out', 'dist', 'target', 'node_modules', '.git', '.gradle', '.idea', '.hvigor',
@@ -189,7 +198,7 @@ const SKIP_DIR_NAMES = new Set([
 ]);
 
 /** 测试源集目录名。生产闭包永不进入；entry 落在测试源集时仍可解析，但角色记 test。 */
-const TEST_DIR_NAMES = new Set(['test', 'tests', 'androidTest', 'ohosTest', 'testFixtures']);
+const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__', 'androidTest', 'ohosTest', 'testFixtures']);
 
 const DECL_MODIFIERS = [
   'public', 'private', 'protected', 'internal', 'open', 'abstract', 'sealed', 'data', 'enum',
@@ -469,7 +478,8 @@ export function evaluateCoupling(code: string, cfg: LangConfig): CouplingResult 
 }
 
 /** 解析单个文件：package / imports / 顶层声明（带行号与可见性）/ 耦合判定。 */
-export function parseSource(rel: string, src: string, cfg: LangConfig): FileInfo {
+export function parseSource(rel: string, src: string, cfg: LangConfig, lang = 'jvm'): FileInfo {
+  if (lang === 'js-ts') return parseJsTsSource(rel, src, cfg);
   const code = stripCommentsAndStrings(src);
   const starts = lineStarts(code);
   const pkgMatch = /^[ \t]*package\s+([A-Za-z_][A-Za-z0-9_.]*)/m.exec(code);
@@ -556,11 +566,14 @@ export function scanProject(root: string, lang: string): ProjectIndex {
     const list = map.get(key);
     if (list) { if (!list.includes(rel)) list.push(rel); } else map.set(key, [rel]);
   };
+  const isJvm = lang === 'jvm';
   for (const rel of rels) {
     let src: string;
     try { src = readFileSync(join(root, rel), 'utf8'); } catch { continue; }
-    const info = parseSource(rel, src, cfg);
+    const info = parseSource(rel, src, cfg, lang);
     files.set(rel, info);
+    // js-ts 是路径导入，不需要 package/符号索引（也不该让同名导出互相干扰）
+    if (!isJvm) continue;
     if (info.pkg) packages.add(info.pkg);
     let pkgMap = byPkg.get(info.pkg);
     if (!pkgMap) { pkgMap = new Map<string, string[]>(); byPkg.set(info.pkg, pkgMap); }
@@ -626,6 +639,388 @@ function identifiersOf(index: ProjectIndex, rel: string): Set<string> {
   return idents;
 }
 
+
+// ---------------------------------------------------------------- js-ts（ESM / CJS）
+
+const JS_RESOLVE_EXTS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mjs', '.cjs'];
+
+/** import 说明符去掉 ?query / #hash（Vite 风格），只用于文件解析。 */
+function rawSpecifier(specifier: string): string {
+  return specifier.replace(/[?#].*$/, '');
+}
+
+function posixDirname(rel: string): string {
+  const parts = rel.split('/');
+  parts.pop();
+  return parts.join('/');
+}
+
+/** 归一化相对路径；越出工程根返回 null。 */
+function normalizeRelPath(parts: string[]): string | null {
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return out.join('/');
+}
+
+/** 相对路径解析：精确文件 → 补扩展名 → .js→.ts 互换 → index.*（按 TS/Node 习惯排序）。 */
+export function resolveJsRelative(index: ProjectIndex, fromRel: string, specifier: string): string | null {
+  const clean = rawSpecifier(specifier);
+  if (!clean.startsWith('./') && !clean.startsWith('../')) return null;
+  const base = normalizeRelPath([...posixDirname(fromRel).split('/'), ...clean.split('/')]);
+  if (base === null) return null;
+  if (index.files.has(base)) return base;
+  const candidates: string[] = [];
+  for (const ext of JS_RESOLVE_EXTS) candidates.push(base + ext);
+  if (/\.(js|jsx|mjs|cjs)$/.test(base)) {
+    const stem = base.replace(/\.(js|jsx|mjs|cjs)$/, '');
+    for (const ext of JS_RESOLVE_EXTS) candidates.push(stem + ext);
+  }
+  for (const ext of JS_RESOLVE_EXTS) candidates.push(base + '/index' + ext);
+  for (const candidate of candidates) if (index.files.has(candidate)) return candidate;
+  return null;
+}
+
+/** js-ts 预处理：注释清空（保留换行）。
+ *  mode 'statements'：字符串/模板原样保留 —— 用来抓 import 说明符与平台正则（from 'react-native'）。
+ *  mode 'signatures'：字符串内容、模板内容、正则字面量清空 —— 用来数花括号、抽签名。
+ */
+export function maskJsSource(src: string, mode: 'statements' | 'signatures'): string {
+  const out: string[] = new Array(src.length);
+  for (let k = 0; k < src.length; k++) out[k] = src[k];
+  const n = src.length;
+  const blank = (k: number): void => {
+    if (k < n && src[k] !== '\n' && src[k] !== '\r') out[k] = ' ';
+  };
+  const REGEX_PREV = '(,=:[!&|?{};+-*%^~<>';
+  const REGEX_WORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'instanceof', 'do', 'else', 'yield', 'await', 'throw', 'new']);
+  let prevSignificant = '';
+  let lastWord = '';
+  let i = 0;
+  while (i < n) {
+    const ch = src[i];
+    const next = i + 1 < n ? src[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      while (i < n && src[i] !== '\n') { blank(i); i++; }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      blank(i); blank(i + 1); i += 2;
+      while (i < n) {
+        if (src[i] === '*' && src[i + 1] === '/') { blank(i); blank(i + 1); i += 2; break; }
+        blank(i); i++;
+      }
+      continue;
+    }
+    if (ch === '/' && (prevSignificant === '' || REGEX_PREV.includes(prevSignificant) || (lastWord !== '' && REGEX_WORDS.has(lastWord)))) {
+      // 正则字面量：内容清空（两种模式都清，避免花括号/引号误判）
+      blank(i); i++;
+      let inClass = false;
+      while (i < n) {
+        const c = src[i];
+        if (c === '\\') { blank(i); blank(i + 1); i += 2; continue; }
+        if (c === '\n') break;
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { blank(i); i++; break; }
+        blank(i); i++;
+      }
+      while (i < n && /[a-z]/i.test(src[i])) { blank(i); i++; }
+      prevSignificant = 'V';
+      lastWord = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === String.fromCharCode(96)) {
+      const quote = ch;
+      // 定界符保留（签名里显示成成对引号，不丢「这里有个字符串」的信息），内容清空以保花括号平衡
+      i++;
+      while (i < n) {
+        if (src[i] === '\\') { if (mode === 'signatures') { blank(i); blank(i + 1); } i += 2; continue; }
+        if (src[i] === quote) { i++; break; }
+        if (mode === 'signatures') blank(i);
+        i++;
+      }
+      prevSignificant = 'V';
+      lastWord = '';
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      prevSignificant = ch;
+      if (/[A-Za-z_$]/.test(ch)) {
+        let j = i;
+        while (j > 0 && /[A-Za-z0-9_$]/.test(src[j - 1])) j--;
+        let k = i + 1;
+        while (k < n && /[A-Za-z0-9_$]/.test(src[k])) k++;
+        lastWord = src.slice(j, k);
+      }
+    }
+    i++;
+  }
+  return out.join('');
+}
+
+function namedSpecifiers(text: string): string[] {
+  const names: string[] = [];
+  for (const part of text.split(',')) {
+    const spec = part.trim();
+    if (spec.length === 0) continue;
+    const left = spec.split(/\s+as\s+/)[0].replace(/^type\s+/, '').trim();
+    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(left)) names.push(left);
+  }
+  return names;
+}
+
+function clauseMeta(clause: string): { names: string[]; defaultImport: boolean; star: boolean } {
+  const text = clause.trim();
+  const braceMatch = /\{([\s\S]*)\}/.exec(text);
+  const outside = braceMatch ? text.replace(braceMatch[0], ' ') : text;
+  const outsideTrimmed = outside.replace(/^type\s+/, '').trim();
+  let star = false;
+  let defaultImport = false;
+  if (/^\*/.test(outsideTrimmed) || /\*\s*as\b/.test(outsideTrimmed)) star = true;
+  else if (/^[A-Za-z_$][A-Za-z0-9_$]*/.test(outsideTrimmed)) defaultImport = true;
+  return { names: braceMatch ? namedSpecifiers(braceMatch[1]) : [], defaultImport, star };
+}
+
+/** 抓 ESM import / export-from / 动态 import() / CJS require() 的模块说明符。 */
+export function parseJsTsImports(src: string, maskedCode?: string): ImportRef[] {
+  const code = maskedCode ?? maskJsSource(src, 'statements');
+  const starts = lineStarts(code);
+  const merged = new Map<string, ImportRef>();
+  const record = (specifier: string, offset: number, meta: { names: string[]; defaultImport: boolean; star: boolean }): void => {
+    const key = rawSpecifier(specifier);
+    if (key.length === 0) return;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.names = [...new Set([...(existing.names ?? []), ...meta.names])].sort();
+      existing.defaultImport = Boolean(existing.defaultImport || meta.defaultImport);
+      existing.star = existing.star || meta.star;
+      return;
+    }
+    merged.set(key, {
+      fqn: specifier,
+      star: meta.star,
+      alias: null,
+      line: lineAt(starts, offset),
+      names: meta.names.slice().sort(),
+      defaultImport: meta.defaultImport,
+    });
+  };
+  let m: RegExpExecArray | null;
+  const staticRe = /\bimport\s+(?:type\s+)?([^;'"\x60]{0,400}?)\bfrom\s*(['"])([^'"\r\n]+)\2/g;
+  while ((m = staticRe.exec(code)) !== null) record(m[3], m.index, clauseMeta(m[1] ?? ''));
+  const sideRe = /\bimport\s*(['"])([^'"\r\n]+)\1/g;
+  while ((m = sideRe.exec(code)) !== null) record(m[2], m.index, { names: [], defaultImport: false, star: false });
+  const dynamicRe = /\bimport\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/g;
+  while ((m = dynamicRe.exec(code)) !== null) record(m[2], m.index, { names: [], defaultImport: false, star: true });
+  const requireRe = /\brequire\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/g;
+  while ((m = requireRe.exec(code)) !== null) record(m[2], m.index, { names: [], defaultImport: false, star: false });
+  const reExportRe = /\bexport\s+(?:type\s+)?(?:\*|\{([\s\S]{0,400}?)\})\s*(?:as\s+[A-Za-z_$][A-Za-z0-9_$]*\s*)?from\s*(['"])([^'"\r\n]+)\2/g;
+  while ((m = reExportRe.exec(code)) !== null) {
+    record(m[3], m.index, { names: m[1] ? namedSpecifiers(m[1]) : [], defaultImport: false, star: !m[1] });
+  }
+  return [...merged.values()].sort((a, b) => a.line - b.line || a.fqn.localeCompare(b.fqn));
+}
+
+const TS_EXPORT_RE = /^export\s+(default\s+)?(declare\s+)?(async\s+)?(abstract\s+)?(function\s*\*?|class|interface|type|const|let|var|enum)\b([\s\S]*)$/;
+
+interface TsDeclStart { kind: string }
+
+/** 判断一行是否某个导出声明的起点；export {…} / export * 这类再导出跳过。 */
+function parseTsExportStart(line: string): TsDeclStart | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('export')) return null;
+  const m = TS_EXPORT_RE.exec(trimmed);
+  if (m) {
+    const keyword = m[5];
+    const rest = (m[6] ?? '').trimStart();
+    if (keyword === 'type' && (rest.startsWith('{') || rest.startsWith('*'))) return null;
+    const kind = keyword.startsWith('function') ? 'fun'
+      : keyword === 'class' ? 'class'
+        : keyword === 'interface' ? 'interface'
+          : keyword === 'type' ? 'typealias'
+            : keyword === 'enum' ? 'enum'
+              : keyword === 'const' ? 'val'
+                : 'var';
+    return { kind };
+  }
+  // export default <表达式>（类/函数之外的默认导出）
+  if (/^export\s+default\b/.test(trimmed)) return { kind: 'val' };
+  return null;
+}
+
+function tsDeclName(line: string): string | null {
+  const trimmed = line.trim();
+  const keyworded = /(?:function\s*\*?|class|interface|type|const|let|var|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed);
+  if (keyworded) return keyworded[1];
+  const defaulted = /^export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed);
+  return defaulted ? defaulted[1] : null;
+}
+
+export function parseJsTsExports(src: string): Decl[] {
+  const code = maskJsSource(src, 'signatures');
+  const lines = code.split('\n');
+  const decls: Decl[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (braceDepth === 0 && parenDepth === 0) {
+      const start = parseTsExportStart(line);
+      if (start !== null) {
+        const name = tsDeclName(line);
+        if (name !== null && name.length > 0) {
+          decls.push({ name, kind: start.kind as Decl['kind'], line: li + 1, visibility: 'public' });
+        }
+      }
+    }
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = braceDepth > 0 ? braceDepth - 1 : 0;
+      else if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = parenDepth > 0 ? parenDepth - 1 : 0;
+    }
+  }
+  return decls;
+}
+
+const TS_SIGNATURE_MAX_CHARS = 2000;
+const TS_HEADER_SCAN_LIMIT = 8000;
+
+/** 签名归一化：多行折叠成单行、空字符串字面量保留成 ''/"", 超长截断。 */
+function normalizeHeader(raw: string): string {
+  let text = raw.replace(/\s+/g, ' ').trim();
+  text = text.replace(/"[ \t]*"/g, '""').replace(/'[ \t]*'/g, "''");
+  // 注释/换行被清空后常见 "(" 后多空格、")" 前多空格、", )" 这类，收干净一点
+  text = text.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/,\s*\)/g, ')');
+  text = text.replace(/\s+get\(\)$/, '').replace(/\s+set\([^)]*\)$/, '');
+  if (text.length > TS_SIGNATURE_MAX_CHARS) text = text.slice(0, TS_SIGNATURE_MAX_CHARS).trimEnd() + ' …';
+  return text;
+}
+
+/** 读 TS 声明头部（不带函数体）：函数/类/接口/枚举到 { 为止；type 吃完整类型表达式；const 保留箭头参数。 */
+function readTsHeader(code: string, start: number, kind: string): string {
+  let paren = 0;
+  let brace = 0;
+  let angle = 0;
+  let arrow = false;
+  const limit = Math.min(code.length, start + TS_HEADER_SCAN_LIMIT);
+  let i = start;
+  for (; i < limit; i++) {
+    const ch = code[i];
+    if (ch === '(') { paren++; continue; }
+    if (ch === ')') { paren = paren > 0 ? paren - 1 : 0; continue; }
+    if (ch === '{') {
+      if (paren === 0 && brace === 0) break;
+      brace++;
+      continue;
+    }
+    if (ch === '}') { if (brace > 0) brace--; continue; }
+    if (ch === '=' && paren === 0 && brace === 0) {
+      if (arrow && code[i + 1] === '>') break;
+      if (kind === 'typealias') { continue; }
+      const rest = code.slice(i + 1, i + 200).trimStart();
+      if ((kind === 'val' || kind === 'var') && (rest.startsWith('(') || rest.startsWith('<') || rest.startsWith('function') || rest.startsWith('async'))) {
+        arrow = true;
+        continue;
+      }
+      if (rest.startsWith('>')) { arrow = true; continue; }
+      break;
+    }
+    if (ch === ';' && paren === 0 && brace === 0) break;
+    if (ch === '<' && paren === 0 && brace === 0) { angle++; continue; }
+    if (ch === '>' && paren === 0 && brace === 0 && angle > 0) { angle--; continue; }
+    if (ch === '\n' && paren === 0 && brace === 0 && angle === 0) {
+      let j = i + 1;
+      while (j < limit && (code[j] === ' ' || code[j] === '\t' || code[j] === '\r' || code[j] === '\n')) j++;
+      const next = j < limit ? code[j] : '';
+      if (kind === 'typealias' && (next === '|' || next === '&' || next === '=' || next === '<' || next === '.' || next === '[' || next === '(')) continue;
+      break;
+    }
+  }
+  return code.slice(start, i);
+}
+
+/** 导出签名（不带函数体）：export function/class/interface/type/const/let/var/enum + 默认导出。 */
+export function extractJsTsSignatures(src: string): Signature[] {
+  const code = maskJsSource(src, 'signatures');
+  const lines = code.split('\n');
+  const offsets: number[] = [];
+  let acc = 0;
+  for (const line of lines) { offsets.push(acc); acc += line.length + 1; }
+  const signatures: Signature[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (braceDepth === 0 && parenDepth === 0) {
+      const start = parseTsExportStart(line);
+      if (start !== null) {
+        const text = normalizeHeader(readTsHeader(code, offsets[li], start.kind));
+        if (text.length > 0) signatures.push({ text, line: li + 1, kind: start.kind, member: false });
+      }
+    }
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = braceDepth > 0 ? braceDepth - 1 : 0;
+      else if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = parenDepth > 0 ? parenDepth - 1 : 0;
+    }
+  }
+  return signatures;
+}
+
+/** 从命中的行里取模块说明符（import-from / side-effect import / require），用于 boundary 的证据。 */
+function jsImportSpecifier(line: string): string | null {
+  const from = /\bfrom\s*(['"])([^'"\r\n]+)\1/.exec(line);
+  if (from) return from[2];
+  const requireHit = /\brequire\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/.exec(line);
+  if (requireHit) return requireHit[2];
+  const bare = /^[ \t]*import\s*(['"])([^'"\r\n]+)\1/.exec(line);
+  return bare ? bare[2] : null;
+}
+
+/** js-ts 耦合判定：注释已清空、字符串保留；命中 platformPatterns 即 boundary。 */
+export function evaluateCouplingJs(code: string, cfg: LangConfig): { coupled: boolean; hits: PlatformHit[] } {
+  const lines = code.split('\n');
+  const patterns = cfg.platformPatterns.map((pattern) => new RegExp(pattern));
+  const hits: PlatformHit[] = [];
+  for (let pi = 0; pi < patterns.length; pi++) {
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      if (line.trim().length === 0) continue;
+      if (!patterns[pi].test(line)) continue;
+      hits.push({ line: li + 1, text: line.trim(), patternIndex: pi, fqn: jsImportSpecifier(line) });
+    }
+  }
+  return { coupled: hits.length > 0, hits };
+}
+
+function parseJsTsSource(rel: string, src: string, cfg: LangConfig): FileInfo {
+  const statements = maskJsSource(src, 'statements');
+  const coupling = evaluateCouplingJs(statements, cfg);
+  return {
+    rel,
+    pkg: '',
+    imports: parseJsTsImports(src, statements),
+    decls: parseJsTsExports(src),
+    loc: countLines(src),
+    isTest: isTestPath(rel),
+    coupled: coupling.coupled,
+    platformHits: coupling.hits,
+    removable: [],
+  };
+}
+
 // ---------------------------------------------------------------- 闭包
 
 function sortVias(set: Set<Via>): Via[] {
@@ -634,10 +1029,11 @@ function sortVias(set: Set<Via>): Via[] {
 }
 
 export function extractClosure(index: ProjectIndex, entryRel: string, options: ExtractOptions): ClosureReport {
-  const packageComplete = options.packageComplete !== false;
+  // package 补全只对 jvm 有意义（js-ts 是路径导入，没有同包隐式引用）
+  const packageComplete = options.packageComplete !== false && index.lang === 'jvm';
   const entryInfo = index.files.get(entryRel);
   if (!entryInfo) throw new Error('entry 不在工程索引里：' + entryRel + '（检查 --root 与扩展名）');
-  if (!entryInfo.pkg) throw new Error('无法解析 entry：缺少 package 声明 —— ' + entryRel);
+  if (!entryInfo.pkg && index.lang === 'jvm') throw new Error('无法解析 entry：缺少 package 声明 —— ' + entryRel);
 
   const rows = new Map<string, FileRow>();
   const vias = new Map<string, Set<Via>>();
@@ -678,7 +1074,6 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
   };
 
   const directDeps = (rel: string, info: FileInfo): Dep[] => {
-    const idents = identifiersOf(index, rel);
     const deps: Dep[] = [];
     const seen = new Set<string>();
     const add = (target: string, via: Via, symbol: string | null): void => {
@@ -688,6 +1083,38 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
       seen.add(key);
       deps.push({ rel: target, via, symbol });
     };
+    if (index.lang === 'js-ts') {
+      // js-ts：相对路径解析；非相对按契约归 external（含路径别名 / npm 包）
+      for (const imp of info.imports) {
+        const target = resolveJsRelative(index, rel, imp.fqn);
+        if (target !== null) {
+          const names = imp.names ?? [];
+          if (names.length > 0) {
+            for (const name of names) add(target, 'import', name);
+          } else if (imp.star) {
+            add(target, 'import', '*');
+          } else if (imp.defaultImport) {
+            add(target, 'import', 'default');
+          } else {
+            add(target, 'import', null);
+          }
+          continue;
+        }
+        if (imp.fqn.startsWith('./') || imp.fqn.startsWith('../')) {
+          addUnresolved({
+            symbol: imp.fqn, fromFile: rel, kind: 'internal',
+            reason: '相对导入未解析到工程内文件（扩展名或 index.* 未命中）',
+          });
+        } else {
+          addUnresolved({
+            symbol: imp.fqn, fromFile: rel, kind: 'external',
+            reason: '非相对导入（外部依赖或路径别名，按契约归 external）',
+          });
+        }
+      }
+      return deps;
+    }
+    const idents = identifiersOf(index, rel);
     for (const imp of info.imports) {
       if (imp.star) {
         const pkg = imp.fqn.slice(0, -2);
@@ -836,7 +1263,7 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
         kind: decl.kind,
         declaredIn: boundary.file,
         neededBy: neededBy.sort(),
-        reason: '闭包需要该声明，但它声明在耦合文件（boundary）里。按 adapters/jvm.md，把它抽成独立纯逻辑模块后即可 include。',
+        reason: '闭包需要该声明，但它声明在耦合文件（boundary）里。按 adapters/' + index.lang + '.md，把它抽成纯逻辑模块后即可 include。',
       });
     }
   }
@@ -886,7 +1313,7 @@ const USAGE = [
   '参数：',
   '  --root <dir>       必填，工程根目录（全工程扫描一次，用于建 package/import/声明索引）',
   '  --entry <file>     必填，闭包入口（相对 --root 或绝对路径），.kt/.java',
-  '  --lang <id>        适配器语言，当前只实现 jvm（默认 jvm）',
+  '  --lang <id>        语言适配器：jvm（.kt/.java，默认）/ js-ts（.js/.jsx/.ts/.tsx/.mjs/.cjs）',
   '  --out <dir>        把 include 文件按原相对路径复制到该目录；不能等于或位于 --root 内',
   '                     会按目录里的 .extract-closure-manifest.json 清理上次写过、本次不再',
   '                     include 的旧文件；没有清单时不动任何文件，也不删非本工具写的文件',
@@ -895,6 +1322,12 @@ const USAGE = [
   '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
   '  --no-package-complete  关闭 package 补全，只保留严格引用闭包（更小，可能缺同包符号）',
   '  --help             显示本帮助（退出码 0）',
+  '',
+  'js-ts 规则：',
+  '  ESM import / export ... from / 动态 import() / CJS require() 都会解析；相对路径按',
+  '  「精确文件 → 补扩展名 → .js/.ts 互换 → index.*」找工程内文件；非相对 import（npm 包、',
+  '  vite 别名 @/）归 external；命中 adapters/languages.json#js-ts.platformPatterns → coupled boundary。',
+  '  js-ts 没有 package，报告中 entryPackage 为空，package 补全不生效。',
   '',
   '分类：',
   '  include   闭包内纯逻辑文件（--out 复制这些）',
@@ -1106,7 +1539,8 @@ function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string |
     const sample = report.unresolved.slice(0, 10);
     for (const row of sample) lines.push('  [' + row.kind + '] ' + row.symbol + '  ←  ' + row.fromFile);
     if (report.unresolved.length > sample.length) lines.push('  ...（完整清单见 --json/--report）');
-    if (internal.length > 0) {
+    // jvm 的 internal 只应出现在「解析失败但工程内包存在」这种异常；js-ts 的相对导入断链是正常报告项
+    if (internal.length > 0 && report.lang === 'jvm') {
       console.error('extract-closure: 警告：unresolved 里有 ' + internal.length + ' 条 internal 符号（可解析的内部符号不应出现在这里）');
     }
   }
@@ -1134,7 +1568,7 @@ function main(): void {
   if (!args.root) { console.error('extract-closure: 缺少 --root'); console.error('用 --help 看用法'); process.exit(2); }
   if (!args.entry) { console.error('extract-closure: 缺少 --entry'); console.error('用 --help 看用法'); process.exit(2); }
   if (!SUPPORTED_LANGS.includes(args.lang)) {
-    fail('当前只实现 ' + SUPPORTED_LANGS.join('/') + '，不支持 --lang ' + args.lang, 2);
+    fail('支持的语言：' + SUPPORTED_LANGS.join(' / ') + '，不支持 --lang ' + args.lang, 2);
   }
   const root = resolve(args.root as string);
   if (!existsSync(root) || !statSync(root).isDirectory()) fail('--root 不是目录：' + root, 2);

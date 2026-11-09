@@ -30,7 +30,7 @@ GitHub 上 `apk2hap`、`kotlin to arkts`、`arkts transpiler` 的搜索结果都
 | 语言 | 出 golden | 语义转写 | 状态 |
 |---|---|---|---|
 | **Kotlin / Java（JVM）** | ✅ kotlinc | Kotlin → TS | ✅ **已验证** |
-| **JS / TS（RN、小程序、Hybrid）** | ✅ node | 可跳过（ArkTS 是 TS 超集） | ⬜ 待接入 |
+| **JS / TS（RN、小程序、Hybrid）** | ✅ node（gen-golden --lang js-ts） | 可跳过（ArkTS 是 TS 超集） | ✅ 机制验证通过（cases/js-ts G1-G4）；规模化待选纯 TS 库 |
 | **Dart（Flutter）** | ✅ dart | Dart → TS | ⬜ 待接入 |
 | **C / C++（NDK）** | ✅ clang | C → TS | ⚠️ 受限（只建议纯算法库） |
 | **Swift（iOS）** | ✅ swiftc | Swift → TS | ⬜ 待接入 |
@@ -68,6 +68,8 @@ HAP
 
 **门禁（fail-closed）**：④ 保真度必须 100%（缺场景算 FAIL）；⑦/⑧ 必须 0 错误，**ERROR 与 WARN 级 arkts-* 规则都计入**；⑨ BUILD SUCCESSFUL。否则停下修，不允许"大概对"。
 
+`--lang js-ts` 时 ②/②'/③ 已支持：相对 import 解析（ESM/CJS/动态 import/目录 index/扩展名互换）、非相对 import（含 `@/` 别名）记 external、命中 platformPatterns 记 coupled boundary；`node_modules/dist/build` 自动跳过。
+
 ## 目录
 
 ```
@@ -76,7 +78,7 @@ adapters/           语言适配器（耦合正则、golden 运行方式）
 rules/              ArkTS 限制清单、踩坑、API 映射
 skills/arkts-port/  固定流程 skill（给 agent 用，只保留判断与命令序列）
 cases/              已验证案例的可复现记录
-scripts/            案例外部证据 stage/check（GPL 派生代码不入库）
+scripts/            案例外部证据 stage/check + 端到端验收 acceptance（GPL 派生代码不入库）
 docs/               工具化 backlog 与独立复核报告
 templates/          各类模板（golden harness 等）
 ```
@@ -116,15 +118,32 @@ node cli/reachability-probe.ts --project /path/to/harmony
 # 7. 构建 / 一条命令跑门禁
 node cli/build-hap.ts --project /path/to/harmony
 node cli/port.ts --project /path/to/harmony --case cases/legado --stages all --report out/report.json
+
+# 8. 发布回归：一条命令重跑整条证据链（无 SDK 自动 SKIP arkts-gate）
+node scripts/acceptance.mjs --refs /path/to/legado-with-MD3/.refs --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME
 ```
 
 需要 Node ≥ 22（用原生 TS type stripping，无构建步骤；当前验证 26.13.0）。
+
+## MCP（可选）
+
+```bash
+# 客户端配置（Node 26 直接跑 .ts；老版本加 --experimental-strip-types）
+{"mcpServers":{"arkts-port":{"command":"node","args":["cli/mcp-server.ts","--cwd","<repo>"]}}}
+
+# 手工冒烟：initialize + tools/list
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | node cli/mcp-server.ts
+```
+
+16 个工具；薄包装现有 CLI，不复制门禁/适配逻辑。错误语义：未知工具 → JSON-RPC -32602；缺必填参数 / CLI exit≠0 / 超时 → result.isError=true（文本末尾带 [exit N]）。
+
+`gen-golden` 调用示例：jvm 传 `{"lang":"jvm","src":...,"main":...}`；js-ts 传 `{"lang":"js-ts","main":...}`（不要传 `src`；源根 = `--main` 所在目录，golden sha256 会写进报告）。
 
 ## 边界（必须读）
 
 - **UI 层不自动**：Compose → ArkUI 是重写，工具只保证逻辑层
 - **只有能"跑出 golden"的模块才可信**：不能执行的模块（渲染、手势）不进流水线
-- **当前只有 JVM 系有验证案例**；其余语言的适配器是规划态，接口已留好但未跑通真实模块
+- **当前有 JVM 全链验证 + js-ts 机制验证（cases/js-ts G1-G4）**；dart / c-cpp / swift 仍是规划态，接口已留好但未跑通真实模块
 - **不是所有源码都适合转**：判断标准是「能不能跑出 golden」。跑不起来的（UI、渲染、手势）不进流水线
 - **门禁是 fail-closed 的**：WARN 级 arkts-* 计入 0 错误门禁；port 的 adapt 阶段默认 strict（残留 >0 即 FAIL，--allow-residuals 才放行）；doctor 有 FAIL 时 exit 1（参数错误才是 exit 2）；lint 每次强制干净构建（约 6-7s，--no-clean 仅调试用，不保证门禁）
 - **适配只改类型层有自动证据**：diff-gate 对 codemod 产物要求 0 条 needs-review；人工运行时改动会被标出
@@ -135,9 +154,9 @@ node cli/port.ts --project /path/to/harmony --case cases/legado --stages all --r
 |---|---|---|
 | `analyze-coupling` | ✅ 可用 | legado：2,108 文件 / 404,343 行 / 13.1%；JSON 输出确定性 |
 | `doctor` | ✅ 可用 | 13 项预检（SDK 五子目录、hvigor、版本号字符串、runtimeOS、deviceTypes、NODE_HOME、case 文件）；空值/缺 module.json5 fail-closed |
-| `extract-closure` | ✅ 可用 | legado：21 include / 2,880 行 + 1 boundary（ReaderChapterBlockMeasurer.kt）；internal unresolved 0；--out 必须在 --root 外，受管清单自动清理旧产物 |
-| `pack-context` | ✅ 可用 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens（源码 138,222 B）；确定性、可分片 |
-| `gen-golden` | ✅ 可用（jvm） | 编译 + 跑两次稳定性门禁；legado golden 与案例 sha256 一致 |
+| `extract-closure` | ✅ 可用 | legado：21 include / 2,880 行 + 1 boundary（ReaderChapterBlockMeasurer.kt）；internal unresolved 0；--out 必须在 --root 外，受管清单自动清理旧产物；--lang js-ts：modules/web souce.ts 3 include / 295 行（@vueuse/shared external，internal 0） |
+| `pack-context` | ✅ 可用 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens（源码 138,222 B）；确定性、可分片；--lang js-ts：modules/web/src 29 文件 / 2,859 行 / 51 签名 / 5,137 B |
+| `gen-golden` | ✅ 可用（jvm + js-ts） | jvm：编译 + 跑两次稳定性门禁；legado golden 与案例 sha256 一致；js-ts：node 跑 harness 两次逐字节比较（chapterProgress 297 B golden） |
 | `verify-fidelity` | ✅ 可用 | 62/62 页、16/16 场景；缺失场景 MISSING 算 FAIL |
 | `adapt-arkts` | ✅ 可用 | 4 类机械变换：43 Options / 41 Patch / 9 as const / 9 对改名；legado 全量可达只剩 8 条硬错误（4 个人工点）；规则 3 只改类型位置，跨文件只认 import type，其余报 residual |
 | `diff-gate` | ✅ 可用 | codemod 产物 169 个 type-only hunk / 0 needs-review；人工适配抓到 2 处运行时改动（exit 3） |
@@ -145,9 +164,12 @@ node cli/port.ts --project /path/to/harmony --case cases/legado --stages all --r
 | `lint-arkts` | ✅ 可用 | 工程内构建；0 错误；WARN 级 arkts-* 计入；只覆盖 entry 可达；每次默认干净构建（清 .hvigor/cache 与模块 build，约 6-7s，防 UP-TO-DATE 假 PASS；--no-clean 仅调试用） |
 | `reachability-probe` | ✅ 可用 | 临时副本全量可达；参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `build-hap` | ✅ 可用 | Linux 无 DevEco；OpenHarmony SDK 26 + hvigor；产出 unsigned HAP（未配置签名）；摘要 + 日志 |
-| `port` | ✅ 可用 | 6 阶段编排：每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；adapt 默认 strict |
+| `port` | ✅ 可用 | 7 阶段编排（analyze→adapt→diff→fidelity→lint→reach→build）：每阶段一行摘要、日志落盘、JSON 报告；失败即停/--continue；adapt 默认 strict；diff 为 WARN（needs-review>0 只告警，--strict-diff 才失败），报告 counts 含 warn |
 | `stage-case` | ✅ 可用 | 从外部 .refs 一键就位 22 文件 / 4,925 行；sha256 校验；GPL 派生代码不入库 |
+| `scripts/acceptance.mjs` | ✅ 可用 | 一条命令重跑整条证据链：stage→golden→replay→adapt→arkts-gate；无 SDK 自动 SKIP；带 SDK 全链 5/5 PASS（~31s），codemod 残留口径与参考适配 0 错误口径分开报告 |
 | `docs-metrics` | ✅ 可用 | 从真值文件重算 canonical metrics；--check 检查 README/HANDOFF 数字漂移 |
-| MCP server | ⬜ 未实现 | 计划薄包装 CLI（最后一步） |
+| `cli/mcp-server.ts` | ✅ 可用 | MCP JSON-RPC 2.0 over stdio，16 个工具薄包装；17 单测；只转发现有 CLI，不复制逻辑 |
 
-**下一步优先级**：第二个语言适配器（建议 js-ts，成本最低）→ 端到端回归（`node --test` 已覆盖 156 项）→ MCP。
+已验证案例：`cases/legado`（JVM 全链、保真 100%）、`cases/js-ts`（js-ts 机制验证 G1-G4，不声称覆盖率）。
+
+**下一步优先级**：js-ts 规模化案例（换纯 TS 库）或 dart/c-cpp 适配器 → 真机/ArkUI 渲染验证；端到端回归与 MCP 已完成。

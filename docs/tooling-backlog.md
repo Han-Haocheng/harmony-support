@@ -2,14 +2,14 @@
 
 > 审计日期：2026-11-09；v2 更新：2026-11-09（task-15）。作者：analyst-tooling。
 > 口径：只引用可复跑的文件证据；token 是**估算**（公式见 §1），不是账单。
-> 状态以 `node <tool> --help` 实测 + `git status` 实际文件为准（本轮共 15 个入口：14 个 `cli/*.ts` + `scripts/stage-case.mjs`）。
+> 状态以 `node <tool> --help` 实测 + `git status` 实际文件为准（本轮共 17 个入口：15 个 `cli/*.ts` + `scripts/stage-case.mjs`、`scripts/acceptance.mjs`）。
 
 ## 0. 结论（v2）
 
-1. 工具链从 5 个扩到 15 个入口，**全部已验收**：adapt-arkts、extract-closure、port、doctor、explain-errors、gen-golden、pack-context、stage-case、diff-gate、docs-metrics。2026-11-09 终审修复了 adapt 规则 3 P0 与 lint 缓存 P1，修复后全仓测试与 docs-metrics --check 均通过。
+1. 工具链从 5 个扩到 17 个入口，**全部已验收**：adapt-arkts、extract-closure、port、doctor、explain-errors、gen-golden、pack-context、stage-case、diff-gate、docs-metrics、acceptance、mcp-server。2026-11-09 终审修复了 adapt 规则 3 P0 与 lint 缓存 P1，修复后全仓测试与 docs-metrics --check 均通过。
 2. 单次 legado 规模移植的估算 token 从 **20-30 万降到约 8-12 万**；下界仍由语义转写决定（读上下文包 5,591 token + 写 TS 约 5.0 万）。
 3. **门禁口径变严（本轮最重要的行为变化）**：WARN 级 `arkts-*` 计入 0 错误门禁（globalThis 实测 WARN）；`port` 默认 strict（adapt 残留 → FAIL，`--allow-residuals` 显式放行）；`verify-fidelity` 场景缺失（MISSING）也算 FAIL。
-4. 剩余工程：端到端回归脚本（stage-case → gen-golden → replay → adapt → reach → build）、第二个语言适配器、MCP；`package.json` scripts 与 README/HANDOFF 数字已由 Lead 收口（docs-metrics --check 0 不一致）。
+4. 剩余工程：js-ts 规模化案例（换纯 TS 库，modules/web 仅 6.9%）或 dart/c-cpp；真机/ArkUI 渲染验证。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
 
 ## 1. 方法与 v2 实测基准
 
@@ -27,7 +27,7 @@
 | `cases/legado/replay.ts` | 1 | 165 | 5,772 | 1.5k | 重放脚本 |
 | 探针模块（.refs/arkts-check） | — | — | — | — | 45 模块 / 0 错误 |
 
-15 个入口与状态（文件均在 git 工作区；`git status` 显示未跟踪不代表未实现）：
+17 个入口与状态（文件均在 git 工作区；`git status` 显示未跟踪不代表未实现）：
 
 | 入口 | 状态 | 用途 |
 |---|---|---|
@@ -80,7 +80,7 @@
 | X2 | 上游同步后重跑 | CLI | ✅ | port --stages all | 全部 | 三道门禁 | 省 3-5 万/轮 |
 | X3 | 文档数字同步 | CLI | ✅ | docs-metrics | case 真值文件 | --check 有差异 exit 1 | 已收口 |
 | X4 | 新语言接入脚手架 | agent | 🟡 | 未实现 | languages.json 契约 | 新 lang 跑通一个模块 | P2 |
-| X5 | MCP 薄包装 | 未做 | 🟡 | 未实现 | CLI 稳定 | 工具可被 MCP 调用 | 不直接省 |
+| X5 | MCP 薄包装 | CLI | ✅ | cli/mcp-server.ts | CLI 稳定 | 16 工具、17 单测、initialize/list/call 走通 | 不直接省 |
 | X6 | UI 重写 | 人/agent | ❌ | — | — | 视觉/交互人验 | 不适用 |
 | X7 | 真机验证 | 人 | ❌ | — | 设备 | 设备通过 | 不适用 |
 | X8 | 语义正确性终审 | agent/人 | ❌ | — | golden 场景 | 场景覆盖评审 | 不适用 |
@@ -125,7 +125,7 @@
 | P2 | pack-context | ✅ 完成 | 上下文包 -84% 读量 |
 | P2 | docs-metrics | ✅ 已完成 | `--check` 可扫文档数字；有差异 exit 1 |
 | P2 | diff-gate | ✅ 已完成 | 仅告警；`--strict` 才阻断 |
-| P2 | new-adapter / MCP | 未做 | 结构性收益，按 HANDOFF 决策 MCP 最后 |
+| P2 | new-adapter（MCP 已完成） | 未做 | 结构性收益；MCP 已落盘 |
 
 ## 5. 五个工具：提案 → 已实现（实际 `--help` 为准）
 
@@ -187,7 +187,7 @@ node cli/diff-gate.ts --before <dir> --after <dir> [--json] [--report <path>] [-
 
 | # | 缺口 | 状态 | 证据/说明 |
 |---|---|---|---|
-| 1 | 无 `--help`、未知参数静默忽略 | ✅ done | 15/15 入口 `--help` exit 0；15/15 未知参数 exit 2 |
+| 1 | 无 `--help`、未知参数静默忽略 | ✅ done | 17/17 入口 `--help` exit 0；17/17 未知参数 exit 2 |
 | 2 | lint-arkts 无前置校验，spawn 失败报「0 个错误」 | ✅ done | `--project /tmp/does-not-exist` → exit 2 + 可操作提示 |
 | 3 | lint 无 `--json/--report`、日志写工程内 | ✅ done | 现支持 `--json/--report/--log`（默认 `out/logs/`；`--log-in-project` 可选） |
 | 4 | probe 只打印前 10 条、无 `--json` | ✅ done | 现支持 `--json/--report` |
@@ -244,7 +244,7 @@ node cli/diff-gate.ts --before <dir> --after <dir> [--json] [--report <path>] [-
 | I6 | README/HANDOFF 环境 | Node ≥ 22 | 实测 **v26.13.0**；未在 22 上验证 | 待改「≥22（当前验证 26）」 |
 | I7 | HANDOFF §2 | 5 个工具「全部实测可用」 | reachability-probe 的旧证据是自测注入，legado 全量结果在 rules/Reviewer | 待分「自测 / legado 实测」 |
 | I8 | cases/legado/README、HANDOFF §8 | 复现步骤看似一键 | replay.ts 依赖仓库外 `.refs` 的 TS 产物 | 已缓解：`stage-case` 复制 + sha256；文档需写这一步 |
-| I9 | README「下一步优先级」/HANDOFF §5 | adapt-arkts > extract-closure > MCP | 漏了已完成的 port/doctor/explain-errors 等 | 待改 |
+| I9 | README「下一步优先级」/HANDOFF §5 | adapt-arkts > extract-closure > MCP | 漏了已完成的 port/doctor/explain-errors 等 | ✅ 已改（2026-11-09 收口） |
 | I10 | README 流水线图 ② | extract-closure 无状态标注 | 已实现（可用） | 待改图 |
 | I11 | README 实现状态表 | 「构建 + 签名」 | `build-hap` 只构建 unsigned HAP（Reviewer P2-4 实测产物 unsigned） | 待改措辞 |
 | I12 | README 两套分母 | 2076/400,718 与 2108/404,343 并存 | 同一仓库两次测量，未标口径 | 同 I1，统一为 2108/404,343 |
@@ -284,4 +284,4 @@ node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-M
 
 ---
 
-**给 Lead 的一句话**：15 个入口全部已验收、命令序列可跑；剩余工程是端到端回归脚本、第二语言适配器与 MCP。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
+**给 Lead 的一句话**：17 个入口全部已验收、命令序列可跑；端到端回归与 MCP 已完成，剩余是 js-ts 规模化案例（换纯 TS 库）与真机/ArkUI 验证。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。

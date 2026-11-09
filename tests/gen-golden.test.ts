@@ -26,7 +26,7 @@ interface GenReport {
   stage: string;
   message: string;
   lang: string;
-  src: string;
+  src: string | null;
   main: string | null;
   package: string | null;
   mainClass: string | null;
@@ -41,7 +41,9 @@ interface GenReport {
   goldenSha256?: string | null;
   goldenBytes?: number | null;
   skeletonPath?: string;
+  skeletonSource?: string;
   runDurations?: number[];
+  nodeVersion?: string | null;
 }
 
 function makeTmp(t: TestHooks): string {
@@ -492,4 +494,225 @@ test('真实 kotlinc：小 fixture 编译跑两次并产出 golden', (t) => {
   assert.equal(report.mainClass, 'Main');
   assert.equal(report.package, 'fixture');
   assert.equal(readFileSync(join(fixture.out, 'golden.json'), 'utf8'), 'hello\n');
+});
+
+
+// ---------------------------------------------------------------------------
+// js-ts：node harness（无需编译；--main 所在目录作为源根做越界守卫）
+// ---------------------------------------------------------------------------
+
+interface JsFixture {
+  root: string;
+  harnessDir: string;
+  main: string;
+  out: string;
+  logs: string;
+}
+
+function makeJsFixture(t: TestHooks, harnessSource: string, name = 'harness.mjs'): JsFixture {
+  const root = makeTmp(t);
+  const harnessDir = join(root, 'harness');
+  mkdirSync(harnessDir, { recursive: true });
+  const main = join(harnessDir, name);
+  writeFileSync(main, harnessSource, 'utf8');
+  return { root, harnessDir, main, out: join(root, 'out'), logs: join(root, 'logs') };
+}
+
+function jsArgs(f: JsFixture): string[] {
+  return ['--lang', 'js-ts', '--main', f.main, '--out', f.out, '--logs', f.logs];
+}
+
+const STABLE_JS = [
+  "const scenarios = [{ name: 's1', input: { n: 3 } }];",
+  'const out = scenarios.map((s) => ({ scenario: s.name, result: s.input.n * 2 }));',
+  'console.log(JSON.stringify(out));',
+  '',
+].join('\n');
+const STABLE_JS_BYTES = '[{"scenario":"s1","result":6}]\n';
+
+test('js-ts 参数校验：--src/--package/越界 out/logs/坏 timeout/未知参数 → exit 2', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const cases: string[][] = [
+    ['--lang', 'js-ts', '--main', f.main, '--src', f.harnessDir],
+    ['--lang', 'js-ts', '--main', f.main, '--package', 'x'],
+    ['--lang', 'js-ts', '--main', f.main, '--out', join(f.harnessDir, 'out')],
+    ['--lang', 'js-ts', '--main', f.main, '--logs', join(f.harnessDir, 'logs')],
+    ['--lang', 'js-ts', '--main', f.main, '--timeout', 'abc'],
+    ['--lang', 'js-ts', '--main', f.main, '--bogus'],
+    ['--lang', 'js-ts', '--main'],
+  ];
+  for (const args of cases) {
+    const res = runGen(args, f.root);
+    assert.equal(res.code, 2, '应 exit 2：' + JSON.stringify(args) + '\n' + res.stdout + res.stderr);
+    assert.match(res.stderr, /gen-golden: /);
+  }
+  assert.equal(existsSync(join(f.harnessDir, 'out')), false, '越界不得写 --out');
+  assert.equal(existsSync(join(f.harnessDir, 'logs')), false, '越界不得写 --logs');
+});
+
+test('js-ts 稳定输出：exit 0，golden 与 stdout 逐字节一致，报告字段完整', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const reportPath = join(f.root, 'report.json');
+  const res = runGen([...jsArgs(f), '--json', '--report', reportPath], f.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, true);
+  assert.equal(report.lang, 'js-ts');
+  assert.equal(report.src, null);
+  assert.equal(report.main, join('harness', 'harness.mjs'));
+  assert.equal(report.package, null);
+  assert.equal(report.mainClass, null);
+  assert.equal(report.classesDir, null);
+  assert.match(String(report.nodeVersion), /^v\d+\./);
+  assert.equal(report.runs, 2);
+  assert.equal(report.stable, true);
+  assert.equal(report.compile.exitCode, 0);
+  assert.equal(typeof report.compile.durationMs, 'number');
+  assert.equal(report.run.exitCode, 0);
+  assert.equal(typeof report.run.durationMs, 'number');
+  assert.ok(Array.isArray(report.runDurations) && report.runDurations.length === 2);
+  assert.equal(report.goldenBytes, Buffer.byteLength(STABLE_JS_BYTES));
+  assert.match(String(report.goldenPath), /golden\.json$/);
+  assert.equal(readFileSync(join(f.out, 'golden.json'), 'utf8'), STABLE_JS_BYTES);
+  assert.equal(readFileSync(join(f.out, 'golden.json')).length, Buffer.byteLength(STABLE_JS_BYTES));
+  assert.equal(typeof report.goldenSha256, 'string');
+  assert.deepEqual(report.warnings, []);
+  assert.deepEqual(readJson(reportPath), report);
+  assert.deepEqual(readdirSync(f.harnessDir), ['harness.mjs'], '不得往 harness 源根写文件');
+  const log = readFileSync(logOf(f.root, report), 'utf8');
+  assert.match(log, /# 运行环境（node --version）/);
+  assert.match(log, /# 运行 #1（node）/);
+  assert.match(log, /# 运行 #2（node）/);
+});
+
+test('js-ts 人类输出：≤10 行，含 node/耗时/一致/golden/日志', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const res = runGen(jsArgs(f), f.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const lines = humanLines(res.stdout);
+  assert.ok(lines.length <= 10, '人类摘要应 ≤10 行，实际 ' + lines.length);
+  assert.match(res.stdout, /lang=js-ts/);
+  assert.match(res.stdout, /node v\d+\./);
+  assert.match(res.stdout, /运行\s+node 两次/);
+  assert.match(res.stdout, /逐字节一致/);
+  assert.match(res.stdout, /golden/);
+  assert.match(res.stdout, /日志/);
+  assert.match(res.stdout, /结果: OK/);
+});
+
+test('js-ts 支持 .js harness（CommonJS 亦可）', (t) => {
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', result: 'ok' }]));\n", 'harness.js');
+  const res = runGen(jsArgs(f), f.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.equal(readFileSync(join(f.out, 'golden.json'), 'utf8'), '[{"scenario":"s1","result":"ok"}]\n');
+});
+
+test('js-ts 输出不稳定：exit 3，两次不一致，不写 golden', (t) => {
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', result: Math.random() }]));\n");
+  const reportPath = join(f.root, 'report.json');
+  const res = runGen([...jsArgs(f), '--json', '--report', reportPath], f.root);
+  assert.equal(res.code, 3, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, false);
+  assert.equal(report.stage, 'stability');
+  assert.equal(report.stable, false);
+  assert.equal(report.runs, 2);
+  assert.equal(existsSync(join(f.out, 'golden.json')), false);
+  assert.deepEqual(readJson(reportPath), report);
+});
+
+test('js-ts 语法错误：exit 1，stage=run，日志保留 SyntaxError，不写 golden', (t) => {
+  const f = makeJsFixture(t, "console.log('oops'\n");
+  const res = runGen([...jsArgs(f), '--json'], f.root);
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, false);
+  assert.equal(report.stage, 'run');
+  assert.notEqual(report.run.exitCode, 0);
+  assert.equal(report.runs, 1);
+  assert.equal(existsSync(join(f.out, 'golden.json')), false);
+  const log = readFileSync(logOf(f.root, report), 'utf8');
+  assert.match(log, /SyntaxError|Unexpected/);
+});
+
+test('js-ts 缺 harness：exit 4，骨架复制到 <out>/harness.mjs，未生成 golden', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const reportPath = join(f.root, 'report.json');
+  const res = runGen(
+    ['--lang', 'js-ts', '--out', f.out, '--logs', f.logs, '--json', '--report', reportPath],
+    f.root,
+  );
+  assert.equal(res.code, 4, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, false);
+  assert.equal(report.stage, 'harness');
+  assert.equal(report.goldenPath, null);
+  assert.match(String(report.skeletonPath), /harness\.mjs$/);
+  assert.equal(typeof report.skeletonSource, 'string');
+  assert.ok(existsSync(join(f.out, 'harness.mjs')));
+  assert.equal(existsSync(join(f.out, 'golden.json')), false);
+  assert.match(readFileSync(join(f.out, 'harness.mjs'), 'utf8'), /console\.log\(JSON\.stringify\(out\)\)/);
+  assert.deepEqual(readJson(reportPath), report);
+
+  const human = runGen(['--lang', 'js-ts', '--out', join(f.root, 'out2'), '--logs', f.logs], f.root);
+  assert.equal(human.code, 4);
+  assert.match(human.stdout, /TODO/);
+  assert.match(human.stdout, /HARNESS/);
+});
+
+test('js-ts 缺 harness（--main 不存在）→ exit 4；越界优先 → exit 2 且不写骨架', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const missing = join(f.harnessDir, 'Nope.mjs');
+  const ok = runGen(['--lang', 'js-ts', '--main', missing, '--out', f.out, '--logs', f.logs, '--json'], f.root);
+  assert.equal(ok.code, 4, ok.stdout + ok.stderr);
+  assert.ok(existsSync(join(f.out, 'harness.mjs')));
+
+  const blocked = runGen(
+    ['--lang', 'js-ts', '--main', missing, '--out', join(f.harnessDir, 'out'), '--logs', f.logs],
+    f.root,
+  );
+  assert.equal(blocked.code, 2, blocked.stdout + blocked.stderr);
+  assert.equal(existsSync(join(f.harnessDir, 'out', 'harness.mjs')), false);
+});
+
+test('js-ts 旧 golden 不冒充新结果：运行失败后应被清掉', (t) => {
+  const f = makeJsFixture(t, "throw new Error('boom');\n");
+  mkdirSync(f.out, { recursive: true });
+  writeFileSync(join(f.out, 'golden.json'), 'stale-golden', 'utf8');
+  const res = runGen(jsArgs(f), f.root);
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  assert.equal(existsSync(join(f.out, 'golden.json')), false);
+});
+
+test('js-ts 输出含时间戳：WARN 但不失败（exit 0）', (t) => {
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', builtAt: '2026-11-09T18:30:00' }]));\n");
+  const res = runGen([...jsArgs(f), '--json'], f.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.ok(report.warnings.length >= 1, '应检测到时间戳特征');
+  assert.match(report.warnings.join('；'), /时间戳/);
+});
+
+test('js-ts 真实 node：3 行 harness 导入 .ts 纯逻辑并产出 golden', (t) => {
+  const root = makeTmp(t);
+  const srcDir = join(root, 'src');
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, 'math.ts'), 'export const double = (n: number): number => n * 2;\n', 'utf8');
+  const harnessDir = join(root, 'harness');
+  mkdirSync(harnessDir, { recursive: true });
+  const main = join(harnessDir, 'harness.mjs');
+  writeFileSync(main, [
+    "import { double } from '../src/math.ts';",
+    'const input = 21;',
+    "console.log(JSON.stringify([{ scenario: 's1', result: double(input) }]));",
+    '',
+  ].join('\n'), 'utf8');
+  const out = join(root, 'out');
+  const res = runGen(['--lang', 'js-ts', '--main', main, '--out', out, '--logs', join(root, 'logs')], root);
+  if (res.code !== 0 && /type stripp|Unknown file extension|ERR_UNKNOWN_FILE_EXTENSION|ERR_UNSUPPORTED/i.test(res.stdout + res.stderr)) {
+    t.skip('当前 node 不支持直接 import .ts（需 Node >=22.18 默认 type stripping）');
+    return;
+  }
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.equal(readFileSync(join(out, 'golden.json'), 'utf8'), '[{"scenario":"s1","result":42}]\n');
 });

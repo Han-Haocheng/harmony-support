@@ -27,11 +27,14 @@
 import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, basename, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+// 与 extract-closure 共用 js-ts 的掩码/签名实现，避免两套解析器漂移（jvm 仍走本文件的 Kotlin/Java 解析）
+import { extractJsTsSignatures, loadLangConfig } from './extract-closure.ts';
 
 // ---------------------------------------------------------------- 常量
 
-const SUPPORTED_LANGS = ['jvm'];
-const JVM_EXTENSIONS = new Set(['.kt', '.java']);
+const SUPPORTED_LANGS = ['jvm', 'js-ts'];
+/** js-ts 的体积目录一律不扫（node_modules 是硬要求）。 */
+const SKIP_DIR_NAMES = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'oh_modules', '.git', '.hvigor', '.next', '.nuxt', 'vendor']);
 const DEFAULT_MAX_BYTES = 200000;
 const TOKEN_DIVISOR = 3.8;
 /** 分片固定前缀：内容不随 --out 文件名变化（契约要求）。 */
@@ -82,7 +85,7 @@ export interface SourceFile {
   path: string;
   loc: number;
   sourceBytes: number;
-  lang: 'kotlin' | 'java';
+  lang: 'kotlin' | 'java' | 'ts' | 'js';
   signatures: Signature[];
   f32: F32Marker[];
 }
@@ -356,8 +359,8 @@ export function findF32Markers(src: string): F32Marker[] {
 // ---------------------------------------------------------------- 扫描
 
 function extsForLang(lang: string): Set<string> {
-  if (lang === 'jvm') return JVM_EXTENSIONS;
-  return new Set<string>();
+  // 语言扩展名统一由 adapters/languages.json 提供（jvm 仍是 .kt/.java）
+  return new Set(loadLangConfig(lang).extensions.map((item) => item.toLowerCase()));
 }
 
 /** 极简 glob：* / ? / **，按相对路径匹配；没有 / 的模式同时匹配 basename。 */
@@ -401,7 +404,11 @@ function walkFiles(root: string): string[] {
     const entries = readdirSync(absDir, { withFileTypes: true });
     for (const entry of entries) {
       const relPath = relDir === '' ? entry.name : relDir + '/' + entry.name;
-      if (entry.isDirectory()) { stack.push(relPath); continue; }
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith('.') || SKIP_DIR_NAMES.has(entry.name)) continue;
+        stack.push(relPath);
+        continue;
+      }
       if (entry.isFile()) out.push(relPath);
     }
   }
@@ -432,8 +439,10 @@ export function scanClosure(root: string, lang: string, excludes: string[], opti
       path: relPath,
       loc: countLines(src),
       sourceBytes: Buffer.byteLength(src, 'utf8'),
-      lang: ext === '.java' ? 'java' : 'kotlin',
-      signatures: extractSignatures(src, options),
+      lang: lang === 'js-ts'
+        ? (ext === '.ts' || ext === '.tsx' ? 'ts' : 'js')
+        : (ext === '.java' ? 'java' : 'kotlin'),
+      signatures: lang === 'js-ts' ? extractJsTsSignatures(src) : extractSignatures(src, options),
       f32: findF32Markers(src),
     });
   }
@@ -696,7 +705,7 @@ const USAGE = [
   '',
   '参数：',
   '  --closure <dir>    必填，闭包目录（通常是 extract-closure --out 的产物）',
-  '  --lang <id>        当前只实现 jvm（.kt/.java），其它值退出码 2',
+  '  --lang <id>        语言适配器：jvm（.kt/.java，默认）/ js-ts（.js/.jsx/.ts/.tsx/.mjs/.cjs）',
   '  --out <file>       写 Markdown 上下文包；父目录会自动创建',
   '  --max-bytes <n>    单个 Markdown 文件上限，默认 200000；超限时主文件给完整索引、',
   '                     正文按文件分片到同目录 context-001.md、context-002.md …（固定命名）',
@@ -706,7 +715,9 @@ const USAGE = [
   '  --report <file>    报告 JSON 写到文件（与 --json 内容一致）',
   '  --help             显示本帮助（退出码 0）',
   '',
-  'Markdown 内容：文件清单 + 行数 / 顶层导出签名索引（不带函数体，含顶层类型的一层成员签名，',
+  'js-ts：签名索引覆盖 export function/class/interface/type/const/let/var/enum 与默认导出，',
+  '  多行参数折叠成单行；自动跳过 node_modules/dist/build/out 等目录。',
+  '  Markdown 内容：文件清单 + 行数 / 顶层导出签名索引（不带函数体，含顶层类型的一层成员签名，',
   '同样不带函数体、缩进渲染，--no-members 可关）/ F32 标记位置（文件:行 + 行内容）',
   '',
   '报告 JSON：',
@@ -816,7 +827,7 @@ function main(): void {
     process.exit(2);
   }
   if (!SUPPORTED_LANGS.includes(args.lang)) {
-    fail('当前只实现 ' + SUPPORTED_LANGS.join('/') + '，不支持 --lang ' + args.lang, 2);
+    fail('支持的语言：' + SUPPORTED_LANGS.join(' / ') + '，不支持 --lang ' + args.lang, 2);
   }
   const closureDir = resolve(args.closure as string);
   if (!existsSync(closureDir) || !statSync(closureDir).isDirectory()) {

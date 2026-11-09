@@ -136,6 +136,13 @@ function makeSandbox(t: TestHooks): string {
   writeFakeTool(cliDir, 'reachability-probe', {
     stdout: JSON.stringify({ pass: true, probeModules: 45, arktsErrors: 0, warnArktsErrors: 0 }),
   });
+  writeFakeTool(cliDir, 'diff-gate', {
+    stdout: JSON.stringify({
+      ok: true,
+      files: [],
+      counts: { typeOnly: 7, importPath: 0, needsReview: 0, cannotPair: 0 },
+    }),
+  });
   writeFakeTool(cliDir, 'build-hap', { stdout: 'BUILD SUCCESSFUL\n' });
 
   // 最小前置：工程 + 入口页 / SDK 26.0.0 / hvigor / 源码 / 案例
@@ -146,6 +153,7 @@ function makeSandbox(t: TestHooks): string {
   writeFileSync(join(dir, 'hvigor', '@ohos', 'hvigor', 'bin', 'hvigor.js'), '\n', 'utf8');
   mkdirSync(join(dir, 'src'), { recursive: true });
   writeFileSync(join(dir, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
+  mkdirSync(join(dir, 'adapted'), { recursive: true });
   mkdirSync(join(dir, 'case'), { recursive: true });
   const golden = [{ scenario: 's1', pages: [{ text: 'a' }] }];
   writeFileSync(join(dir, 'case', 'golden.json'), JSON.stringify(golden), 'utf8');
@@ -168,7 +176,9 @@ test('--help 打印用法并 exit 0', () => {
   const res = runPort(['--help'], repoRoot);
   assert.equal(res.code, 0);
   assert.match(res.stdout, /node cli\/port\.ts/);
-  assert.match(res.stdout, /退出码：0 = 请求的阶段全部 PASS/);
+  assert.match(res.stdout, /退出码：0 = 没有 FAIL 且没有 SKIP（PASS\/WARN 通过）/);
+  assert.match(res.stdout, /--strict-diff/);
+  assert.match(res.stdout, /WARN/);
   assert.match(res.stdout, /--stages/);
 });
 
@@ -337,7 +347,7 @@ test('验收：--case cases/legado --stages fidelity → PASS（100%）且报告
 // 全链参数映射：假子工具记录 argv/env，验证「不复制逻辑、只 spawn」
 // ---------------------------------------------------------------------------
 
-test('全链 all：6 个阶段全 PASS，子工具参数与环境变量映射正确', (t) => {
+test('全链 all：7 个阶段全 PASS，子工具参数与环境变量映射正确', (t) => {
   const sandbox = makeSandbox(t);
   const sandboxPort = join(sandbox, 'cli', 'port.ts');
   const reportPath = join(sandbox, 'out', 'report.json');
@@ -362,14 +372,15 @@ test('全链 all：6 个阶段全 PASS，子工具参数与环境变量映射正
   const report = readJson(reportPath);
   assert.equal(report.pass, true);
   assert.deepEqual(asArray(report.stages).map((item) => (item as Record<string, unknown>).status), [
-    'PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS',
+    'PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS',
   ]);
-  assert.deepEqual(report.counts, { pass: 6, fail: 0, skip: 0 });
-  assert.deepEqual(report.requested, ['analyze', 'adapt', 'fidelity', 'lint', 'reach', 'build']);
+  assert.deepEqual(report.counts, { pass: 7, warn: 0, fail: 0, skip: 0 });
+  assert.deepEqual(report.requested, ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build']);
   assert.equal(report.stoppedEarly, false);
 
   // 每个阶段都真的 spawn 了对应 CLI，参数符合契约
   assert.deepEqual(callOf(sandbox, 'analyze-coupling').argv, ['--root', 'src', '--json']);
+  assert.deepEqual(callOf(sandbox, 'diff-gate').argv, ['--before', 'src', '--after', 'adapted', '--json']);
   assert.deepEqual(callOf(sandbox, 'adapt-arkts').argv, [
     '--src', 'src', '--out', 'adapted', '--report', join(logsDir, 'adapt-report.json'), '--ets',
     '--fail-on-residual',
@@ -389,7 +400,7 @@ test('全链 all：6 个阶段全 PASS，子工具参数与环境变量映射正
   ]);
 
   // 环境变量映射与 cli/build-hap.ts 一致
-  for (const toolName of ['analyze-coupling', 'adapt-arkts', 'fidelity', 'lint-arkts', 'reachability-probe', 'build-hap']) {
+  for (const toolName of ['analyze-coupling', 'adapt-arkts', 'diff-gate', 'fidelity', 'lint-arkts', 'reachability-probe', 'build-hap']) {
     const name = toolName === 'fidelity' ? 'verify-fidelity' : toolName;
     const call = callOf(sandbox, name);
     assert.equal(call.env.OHOS_BASE_SDK_HOME, 'sdk', name + ' 应收到 OHOS_BASE_SDK_HOME');
@@ -399,12 +410,13 @@ test('全链 all：6 个阶段全 PASS，子工具参数与环境变量映射正
 
   // 摘要数字来自子工具报告/输出
   assert.equal((stageByName(report, 'analyze').metrics as Record<string, unknown>).autoConvertiblePct, 50);
+  assert.match(String(stageByName(report, 'diff').summary), /0 needs-review/);
   assert.match(String(stageByName(report, 'adapt').summary), /残留 0 处/);
   assert.match(String(stageByName(report, 'lint').summary), /ArkTS 错误 0/);
   assert.match(String(stageByName(report, 'reach').summary), /探针模块 45/);
   assert.match(String(stageByName(report, 'build').summary), /BUILD SUCCESSFUL/);
 
-  for (const stageName of ['analyze', 'adapt', 'fidelity', 'lint', 'reach', 'build']) {
+  for (const stageName of ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build']) {
     const log = readFileSync(join(logsDir, stageName + '.log'), 'utf8');
     assert.match(log, new RegExp('# arkts-port 阶段: ' + stageName));
   }
@@ -422,7 +434,7 @@ test('--stages 默认 all；显式子集按固定顺序执行（与书写顺序�
   const all = runPort([...baseArgs, '--report', join(sandbox, 'all.json')], sandbox, sandboxPort);
   assert.equal(all.code, 0, all.stdout + all.stderr);
   const allReport = readJson(join(sandbox, 'all.json'));
-  assert.deepEqual(allReport.requested, ['analyze', 'adapt', 'fidelity', 'lint', 'reach', 'build']);
+  assert.deepEqual(allReport.requested, ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build']);
 
   const subset = runPort(
     [...baseArgs, '--stages', 'build,analyze,lint', '--report', join(sandbox, 'subset.json')],
@@ -679,4 +691,150 @@ test('--no-ets：adapt 不传 --ets；--mode release 透传给 build-hap', (t) =
   assert.deepEqual(callOf(sandbox, 'build-hap').argv, [
     '--project', 'project', '--mode', 'release', '--sdk', 'sdk', '--hvigor', 'hvigor',
   ]);
+});
+// ---------------------------------------------------------------------------
+// diff 阶段：WARN 只告警、不阻断；--strict-diff 才失败
+// ---------------------------------------------------------------------------
+
+function makeDiffSandbox(t: TestHooks): { sandbox: string; portPath: string; baseArgs: string[] } {
+  const sandbox = makeSandbox(t);
+  mkdirSync(join(sandbox, 'adapted'), { recursive: true });
+  return {
+    sandbox,
+    portPath: join(sandbox, 'cli', 'port.ts'),
+    baseArgs: ['--src', 'src', '--adapted', 'adapted', '--logs', join(sandbox, 'logs')],
+  };
+}
+
+function writeFakeDiffGate(sandbox: string, behavior: { exit: number; counts?: Record<string, number> }): void {
+  const counts = behavior.counts ?? { typeOnly: 12, importPath: 0, needsReview: 0, cannotPair: 0 };
+  writeFakeTool(join(sandbox, 'cli'), 'diff-gate', {
+    exit: behavior.exit,
+    stdout: JSON.stringify({ ok: behavior.exit === 0, files: [], counts }),
+  });
+}
+
+test('diff：exit 0 -> PASS（0 needs-review），参数按契约透传', (t) => {
+  const { sandbox, portPath, baseArgs } = makeDiffSandbox(t);
+  writeFakeDiffGate(sandbox, { exit: 0, counts: { typeOnly: 12, importPath: 0, needsReview: 0, cannotPair: 0 } });
+  const res = runPort([...baseArgs, '--stages', 'diff', '--report', join(sandbox, 'r.json')], sandbox, portPath);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal(report.pass, true);
+  assert.deepEqual(report.counts, { pass: 1, warn: 0, fail: 0, skip: 0 });
+  const stage = stageByName(report, 'diff');
+  assert.equal(stage.status, 'PASS');
+  assert.equal(stage.exitCode, 0);
+  assert.match(String(stage.summary), /0 needs-review/);
+  assert.deepEqual(callOf(sandbox, 'diff-gate').argv, ['--before', 'src', '--after', 'adapted', '--json']);
+  const metrics = stage.metrics as Record<string, unknown>;
+  assert.equal(metrics.typeOnly, 12);
+  assert.equal(metrics.needsReview, 0);
+});
+
+test('diff：exit 3 -> WARN（只告警），后续阶段继续跑，整体仍 exit 0', (t) => {
+  const { sandbox, portPath, baseArgs } = makeDiffSandbox(t);
+  writeFakeDiffGate(sandbox, { exit: 3, counts: { typeOnly: 9, importPath: 1, needsReview: 2, cannotPair: 0 } });
+  const res = runPort(
+    [...baseArgs, '--case', 'case', '--stages', 'diff,fidelity', '--report', join(sandbox, 'r.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /WARN\s+diff/);
+  assert.match(res.stdout, /2 处 needs-review（只告警/);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal(report.pass, true, 'WARN 不改变 pass 真值');
+  assert.deepEqual(report.counts, { pass: 1, warn: 1, fail: 0, skip: 0 });
+  assert.equal(stageByName(report, 'diff').status, 'WARN');
+  assert.equal(stageByName(report, 'fidelity').status, 'PASS', 'WARN 不能阻断后续阶段');
+  assert.equal(report.stoppedEarly, false);
+  const metrics = stageByName(report, 'diff').metrics as Record<string, unknown>;
+  assert.equal(metrics.needsReview, 2);
+  assert.equal(metrics.verdict, 'WARN');
+});
+
+test('diff：--strict-diff 把 WARN 视为 FAIL（exit 1）', (t) => {
+  const { sandbox, portPath, baseArgs } = makeDiffSandbox(t);
+  writeFakeDiffGate(sandbox, { exit: 3, counts: { typeOnly: 9, importPath: 0, needsReview: 1, cannotPair: 0 } });
+  const res = runPort(
+    [...baseArgs, '--stages', 'diff', '--strict-diff', '--report', join(sandbox, 'r.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 1);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal(report.pass, false);
+  assert.deepEqual(report.counts, { pass: 0, warn: 0, fail: 1, skip: 0 });
+  const stage = stageByName(report, 'diff');
+  assert.equal(stage.status, 'FAIL');
+  assert.match(String(stage.summary), /--strict-diff 视为失败/);
+  assert.equal((stage.metrics as Record<string, unknown>).strictDiff, 'true');
+});
+
+test('diff：输入缺失/目录不存在 -> SKIP（不算 PASS）', (t) => {
+  const sandbox = makeSandbox(t);
+  const portPath = join(sandbox, 'cli', 'port.ts');
+
+  let res = runPort(
+    ['--src', 'src', '--stages', 'diff', '--logs', join(sandbox, 'l1'), '--report', join(sandbox, 'r1.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 1);
+  let stage = stageByName(readJson(join(sandbox, 'r1.json')), 'diff');
+  assert.equal(stage.status, 'SKIP');
+  assert.match(String(stage.summary), /缺少 --adapted/);
+
+  res = runPort(
+    ['--adapted', 'adapted', '--stages', 'diff', '--logs', join(sandbox, 'l2'), '--report', join(sandbox, 'r2.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 1);
+  stage = stageByName(readJson(join(sandbox, 'r2.json')), 'diff');
+  assert.equal(stage.status, 'SKIP');
+  assert.match(String(stage.summary), /缺少 --src/);
+
+  res = runPort(
+    ['--src', 'src', '--adapted', 'nope', '--stages', 'diff', '--logs', join(sandbox, 'l3'), '--report', join(sandbox, 'r3.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 1);
+  stage = stageByName(readJson(join(sandbox, 'r3.json')), 'diff');
+  assert.equal(stage.status, 'SKIP');
+  assert.match(String(stage.summary), /--after 目录不存在/);
+});
+
+test('diff：子工具其它退出码（如 2）-> FAIL，且默认失败即停', (t) => {
+  const { sandbox, portPath, baseArgs } = makeDiffSandbox(t);
+  writeFakeTool(join(sandbox, 'cli'), 'diff-gate', { exit: 2, stderr: 'diff-gate 失败：参数错误\n' });
+  const res = runPort(
+    [...baseArgs, '--case', 'case', '--stages', 'diff,fidelity', '--report', join(sandbox, 'r.json')],
+    sandbox,
+    portPath,
+  );
+  assert.equal(res.code, 1);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal(report.pass, false);
+  assert.equal(report.stoppedEarly, true, 'FAIL 默认停止后续阶段');
+  assert.deepEqual(report.remaining, ['fidelity']);
+  const stage = stageByName(report, 'diff');
+  assert.equal(stage.status, 'FAIL');
+  assert.match(String(stage.summary), /告警门禁失败/);
+});
+
+test('diff：diff-gate 未就绪 -> SKIP，不假装通过', (t) => {
+  const sandbox = makeSandbox(t);
+  rmSync(join(sandbox, 'cli', 'diff-gate.ts'), { force: true });
+  const res = runPort(
+    ['--src', 'src', '--adapted', 'adapted', '--stages', 'diff', '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json')],
+    sandbox,
+    join(sandbox, 'cli', 'port.ts'),
+  );
+  assert.equal(res.code, 1);
+  const stage = stageByName(readJson(join(sandbox, 'r.json')), 'diff');
+  assert.equal(stage.status, 'SKIP');
+  assert.match(String(stage.summary), /未就绪/);
 });

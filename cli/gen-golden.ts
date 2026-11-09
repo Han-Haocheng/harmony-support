@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 /**
- * JVM golden 生成 + 稳定性门禁：把「kotlinc 编译闭包 → 跑 harness 两次 → 逐字节比对」
+ * Golden 生成 + 稳定性门禁：把「编译/环境检查 → 跑 harness 两次 → 逐字节比对」
  * 机械化成一条命令；场景设计仍归 agent（本工具不设计、不补场景）。
+ *
+ * 支持两种语言：
+ *   --lang jvm    kotlinc 编译闭包 → kotlin 跑两次 → 逐字节比较 → 写 golden.json
+ *   --lang js-ts  node --version 环境检查 → node 跑 harness 两次 → 逐字节比较 → 写 golden.json
  *
  * 用法：
  *   node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>]
  *        [--out <dir>] [--json] [--report <path.json>]
+ *   node cli/gen-golden.ts --lang js-ts --main <harness.mjs|.js>
+ *        [--out <dir>] [--json] [--report <path.json>] [--logs <dir>]
  *
  * 退出码：0 = 成功且两次一致；1 = 编译/运行失败；2 = 用法错误；
  *         3 = 输出不稳定（两次 stdout 不等）；4 = 缺 harness（已复制骨架，未生成 golden）。
@@ -24,27 +30,51 @@ const EXIT_USAGE = 2;
 const EXIT_UNSTABLE = 3;
 const EXIT_HARNESS = 4;
 
-const SUPPORTED_LANGS = ['jvm'];
+const SUPPORTED_LANGS = ['jvm', 'js-ts'];
 const DEFAULT_OUT = join('out', 'gen-golden');
+/** node-harness 模板缺失时的内嵌骨架（写 scope 不含 templates/，因此内置兜底） */
+const NODE_HARNESS_SKELETON = [
+  '// arkts-port node golden harness 骨架（cli/gen-golden.ts --lang js-ts 复制）',
+  '// 补场景：固定输入 → console.log 稳定 JSON（禁止时间戳/随机数/绝对路径）；stdout 即 golden.json。',
+  '// import { target } from "../path/to/module.ts";',
+  '',
+  'const scenarios = [',
+  "  { name: 's1', input: {} },",
+  '];',
+  '',
+  'const out = scenarios.map((scenario) => ({',
+  '  scenario: scenario.name,',
+  '  // result: target(scenario.input),',
+  '  result: null,',
+  '}));',
+  '',
+  'console.log(JSON.stringify(out));',
+  '',
+].join('\n');
 
 const USAGE = [
   '用法：',
-  '  node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>]',
-  '       [--out <dir>] [--json] [--report <path.json>]',
+  '  JVM：   node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>]',
+  '          [--out <dir>] [--json] [--report <path.json>]',
+  '  JS/TS： node cli/gen-golden.ts --lang js-ts --main <harness.mjs|.js>',
+  '          [--out <dir>] [--json] [--report <path.json>] [--logs <dir>]',
+  '          （.mjs 是 ESM；.js 按最近 package.json 的 type 判定，CommonJS/ESM 均可）',
   '',
-  '做四件事：',
-  '  1) 校验参数/路径，从 Main.kt 读 package（--package 可覆盖），主类名取 Main.kt 文件名',
-  '     （object/class Main → Main；顶层 fun main → MainKt）',
-  '  2) kotlinc <src> -d <out>/classes，stdout/stderr 全量落 out/logs/gen-golden.log',
-  '  3) kotlin -cp <out>/classes <pkg>.<MainClass> 跑两次，两次 stdout 逐字节比较',
-  '  4) 一致才写 <out>/golden.json；不一致 exit 3（本次不写 golden）',
+  '两种语言做同样的四件事：',
+  '  jvm   ：校验参数/从 Main.kt 读 package（主类名按 object/class/top-level fun 推断）',
+  '          → kotlinc 编译 → kotlin 跑两次逐字节比较 → 一致才写 golden.json',
+  '  js-ts ：校验参数 → node --version 环境检查 → node 跑 harness 两次逐字节比较',
+  '          → 一致才写 golden.json（js-ts 不需要 --src；harness 自包含）',
   '',
-  '缺 harness（没传 --main 或文件不存在）：从 templates/kotlin-harness/Main.example.kt 复制骨架到',
-  '  <out>/Main.kt 并提示 TODO，exit 4（不生成 golden；场景设计仍归 agent）',
+  '缺 harness（没传 --main 或文件不存在）：',
+  '  jvm   ：从 templates/kotlin-harness/Main.example.kt 复制骨架到 <out>/Main.kt',
+  '  js-ts ：从 templates/node-harness 复制骨架（缺失时写入内嵌骨架）到 <out>/harness.mjs',
+  '  两者都提示 TODO 并 exit 4（不生成 golden；场景设计仍归 agent）',
   '',
   '输出：人类摘要 ≤10 行；--json 输出结构化报告；--report 把同一份 JSON 写到文件。',
   '     WARN（时间戳/随机数/绝对路径特征）只提示，不影响退出码。',
-  '边界：--out / --logs 必须位于 --src 之外；越界（含 --out == --src）→ 用法错误 exit 2，不写任何文件。',
+  '边界：--out / --logs 必须位于源根之外；越界（含 --out == 源根）→ 用法错误 exit 2，不写任何文件。',
+  '      jvm 的源根是 --src；js-ts 的源根是 --main 所在目录。',
   '',
   '退出码：0 = 成功且两次一致；1 = 编译/运行失败；2 = 用法错误；3 = 输出不稳定；4 = 缺 harness',
   '',
@@ -56,6 +86,7 @@ const USAGE = [
   '示例：',
   '  node cli/gen-golden.ts --lang jvm --src /path/to/closure/src --main /path/to/closure/src/Main.kt \\',
   '       --out out/gen-golden --json --report out/gen-golden/report.json',
+  '  node cli/gen-golden.ts --lang js-ts --main out/harness/web.mjs --out out/gen-golden/web --json',
 ].join('\n');
 
 interface RawCli {
@@ -127,6 +158,19 @@ function parseCliArgs(argv: string[]): RawCli {
 function optional(raw: RawCli, key: string): string | null {
   const value = raw[key];
   return typeof value === 'string' ? value : null;
+}
+
+function parseTimeout(raw: RawCli): number {
+  let timeoutMs = 0;
+  const timeoutRaw = optional(raw, 'timeout');
+  if (timeoutRaw !== null) {
+    const parsed = Number(timeoutRaw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      failUsage('--timeout 必须是非负整数（毫秒）：' + timeoutRaw);
+    }
+    timeoutMs = parsed;
+  }
+  return timeoutMs;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +374,8 @@ interface RunPayload {
   stage: Stage;
   message: string;
   lang: string;
-  src: string;
+  /** jvm = --src 目录；js-ts 无 --src，固定为 null */
+  src: string | null;
   main: string | null;
   package: string | null;
   mainClass: string | null;
@@ -346,7 +391,9 @@ interface RunPayload {
   goldenSha256?: string | null;
   goldenBytes?: number | null;
   skeletonPath?: string;
+  skeletonSource?: string;
   runDurations?: number[];
+  nodeVersion?: string | null;
 }
 
 function emit(payload: RunPayload, raw: RawCli, cwd: string, humanLines: string[]): never {
@@ -386,11 +433,17 @@ function main(): void {
 
   const cwd = process.cwd();
   const langRaw = optional(raw, 'lang');
-  if (langRaw === null) failUsage('缺少 --lang（目前只支持 --lang jvm）');
+  if (langRaw === null) failUsage('缺少 --lang（支持 --lang ' + SUPPORTED_LANGS.join(' / ') + '）');
   if (!SUPPORTED_LANGS.includes(langRaw)) {
-    failUsage('目前只支持 --lang ' + SUPPORTED_LANGS.join(',') + '（收到 "' + langRaw + '"）');
+    failUsage('目前支持 --lang ' + SUPPORTED_LANGS.join(',') + '（收到 "' + langRaw + '"）');
   }
-  const lang = langRaw;
+  const timeoutMs = parseTimeout(raw);
+  if (langRaw === 'jvm') runJvm(raw, cwd, timeoutMs);
+  else runJsTs(raw, cwd, timeoutMs);
+}
+
+function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
+  const lang = 'jvm';
 
   const srcArg = optional(raw, 'src');
   if (srcArg === null) failUsage('缺少 --src（Kotlin 闭包目录）');
@@ -416,16 +469,6 @@ function main(): void {
     failUsage('--logs 不能位于 --src 内（日志不得写进源码目录）：--logs=' +
       (logsArg === null ? join('out', 'logs') : logsArg) + '，--src=' + srcArg +
       '；请把 --logs 指到源码目录之外（如 --logs out/logs）');
-  }
-
-  let timeoutMs = 0;
-  const timeoutRaw = optional(raw, 'timeout');
-  if (timeoutRaw !== null) {
-    const parsed = Number(timeoutRaw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      failUsage('--timeout 必须是非负整数（毫秒）：' + timeoutRaw);
-    }
-    timeoutMs = parsed;
   }
 
   mkdirSync(outAbs, { recursive: true });
@@ -603,6 +646,209 @@ function main(): void {
     'src        ' + srcArg + '（' + countKtFiles(srcAbs) + ' 个 .kt）',
     '编译       kotlinc ' + formatSeconds(compile.durationMs) + '（exit 0）',
     '运行       kotlin 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+    '稳定性     两次 stdout 逐字节一致  sha256 ' + goldenHash.slice(0, 12) + '…  ' + firstOutput.length + ' 字节',
+    'golden     ' + relPath(cwd, goldenAbs),
+    '日志       ' + logRef,
+    '结果: OK' + (warningMessages.length > 0
+      ? '（WARN ' + warningMessages.length + ' 条，不阻塞：' + oneLine(warningMessages.join('；'), 80) + '）'
+      : ''),
+  ]);
+}
+
+
+// ---------------------------------------------------------------------------
+// js-ts：node harness（无需编译；--main 所在目录作为源根做越界守卫）
+// ---------------------------------------------------------------------------
+
+function copyNodeHarnessSkeleton(outAbs: string): { skeletonAbs: string; source: string } {
+  const skeletonAbs = join(outAbs, 'harness.mjs');
+  const templateAbs = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'node-harness', 'harness.example.mjs');
+  if (isFile(templateAbs)) {
+    copyFileSync(templateAbs, skeletonAbs);
+    return { skeletonAbs, source: relPath(process.cwd(), templateAbs) };
+  }
+  writeFileSync(skeletonAbs, NODE_HARNESS_SKELETON, 'utf8');
+  return { skeletonAbs, source: '内嵌骨架（templates/node-harness/harness.example.mjs 缺失）' };
+}
+
+function runJsTs(raw: RawCli, cwd: string, timeoutMs: number): void {
+  const lang = 'js-ts';
+  if (optional(raw, 'src') !== null) {
+    failUsage('--lang js-ts 不需要 --src（harness 自包含；越界守卫按 --main 所在目录推断）');
+  }
+  if (optional(raw, 'package') !== null) {
+    failUsage('--package 仅 --lang jvm 支持（js-ts 没有 Kotlin 包名）');
+  }
+
+  const mainArg = optional(raw, 'main');
+  const outArg = optional(raw, 'out') ?? DEFAULT_OUT;
+  const outAbs = resolve(cwd, outArg);
+  const goldenAbs = join(outAbs, 'golden.json');
+  const logsArg = optional(raw, 'logs');
+  const logsAbs = logsArg === null ? resolve(cwd, join('out', 'logs')) : resolve(cwd, logsArg);
+  const logAbs = join(logsAbs, 'gen-golden.log');
+  const logRef = relPath(cwd, logAbs);
+
+  // js-ts 的源根：--main 所在目录（与 jvm 的 --src 守卫语义一致，绝不把产物写进源码/ harness 目录）
+  const mainAbs = mainArg === null ? null : resolve(cwd, mainArg);
+  const guardRoot = mainAbs === null ? null : dirname(mainAbs);
+  if (guardRoot !== null) {
+    if (isWithin(outAbs, guardRoot)) {
+      failUsage('--out 不能等于或位于 --main 所在目录内（gen-golden 只写 <out>，绝不污染 harness/源码）：--out=' +
+        outArg + '，--main=' + mainArg + '；请把 --out 指到该目录之外（如 --out out/gen-golden）');
+    }
+    if (isWithin(logsAbs, guardRoot)) {
+      failUsage('--logs 不能位于 --main 所在目录内（日志不得写进 harness/源码目录）：--logs=' +
+        (logsArg === null ? join('out', 'logs') : logsArg) + '，--main=' + mainArg +
+        '；请把 --logs 指到该目录之外（如 --logs out/logs）');
+    }
+  }
+
+  mkdirSync(outAbs, { recursive: true });
+
+  // ---- 缺 harness：复制骨架，exit 4（不设计场景） ----
+  if (mainAbs === null || !isFile(mainAbs)) {
+    const reason = mainArg === null ? '未提供 --main' : '找不到 ' + mainArg;
+    const skeleton = copyNodeHarnessSkeleton(outAbs);
+    emit({
+      ok: false, stage: 'harness',
+      message: reason + '，已复制骨架到 ' + relPath(cwd, skeleton.skeletonAbs) + '，补完场景后重跑',
+      lang, src: null, main: mainArg, package: null, mainClass: null,
+      classesDir: null, goldenPath: null, runs: 0, stable: false,
+      compile: { exitCode: null, durationMs: 0 }, run: { exitCode: null, durationMs: 0 },
+      warnings: [], logPath: null,
+      skeletonPath: relPath(cwd, skeleton.skeletonAbs),
+      skeletonSource: skeleton.source,
+    }, raw, cwd, [
+      'gen-golden  lang=' + lang,
+      'harness    ' + reason + ' → 已复制骨架：' + relPath(cwd, skeleton.skeletonAbs),
+      'TODO       按目标模块补场景（固定输入 → console.log 稳定 JSON），然后重跑本命令',
+      '结果: HARNESS（未生成 golden；场景设计归 agent）',
+    ]);
+  }
+
+  const mainRel = relPath(cwd, mainAbs);
+  const log = createLog(logAbs);
+  log.append('# harness: ' + mainAbs + '\n');
+  rmSync(goldenAbs, { force: true });
+
+  // ---- 环境检查（node --version 代替 compile 阶段） ----
+  const compile = runChild(process.execPath, ['--version'], cwd, timeoutMs);
+  const nodeVersion = compile.stdout.toString('utf8').trim().split('\n')[0] ?? '';
+  const nodeVersionField = nodeVersion === '' ? null : nodeVersion;
+  logChild(log, '运行环境（node --version）', compile);
+  if (compile.spawnError !== null || compile.exitCode !== 0) {
+    emit({
+      ok: false, stage: 'compile',
+      message: compile.spawnError ?? ('node --version 退出码 ' + String(compile.exitCode)),
+      lang, src: null, main: mainRel, package: null, mainClass: null,
+      classesDir: null, goldenPath: relPath(cwd, goldenAbs),
+      runs: 0, stable: false,
+      compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+      run: { exitCode: null, durationMs: 0 }, warnings: [], logPath: logRef,
+      nodeVersion: nodeVersionField,
+    }, raw, cwd, [
+      'gen-golden  lang=' + lang + '  ' + mainRel,
+      '环境检查失败  ' + (compile.spawnError ?? ('node --version 退出码 ' + String(compile.exitCode))) +
+        '（' + formatSeconds(compile.durationMs) + '）',
+      '日志       ' + logRef,
+      '结果: FAIL（环境检查失败，看日志）',
+    ]);
+  }
+
+  // ---- 跑两次，逐字节比较 stdout ----
+  const runDurations: number[] = [];
+  const outputs: Buffer[] = [];
+  let runExitCode: number | null = 0;
+  let runs = 0;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const run = runChild(process.execPath, [mainAbs], cwd, timeoutMs);
+    runs = attempt;
+    runDurations.push(run.durationMs);
+    logChild(log, '运行 #' + attempt + '（node）', run);
+    outputs.push(run.stdout);
+    if (run.spawnError !== null || run.exitCode !== 0) {
+      runExitCode = run.exitCode;
+      emit({
+        ok: false, stage: 'run',
+        message: run.spawnError ?? ('node 退出码 ' + String(run.exitCode)),
+        lang, src: null, main: mainRel, package: null, mainClass: null,
+        classesDir: null, goldenPath: relPath(cwd, goldenAbs),
+        runs, stable: false,
+        compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+        run: { exitCode: runExitCode, durationMs: runDurations.reduce((sum, value) => sum + value, 0) },
+        warnings: [], logPath: logRef, runDurations,
+        nodeVersion: nodeVersionField,
+      }, raw, cwd, [
+        'gen-golden  lang=' + lang + '  ' + mainRel,
+        '环境       node ' + nodeVersion + '（' + formatSeconds(compile.durationMs) + '）',
+        '运行失败   #' + attempt + '：' + (run.spawnError ?? ('node 退出码 ' + String(run.exitCode))) +
+          '（' + formatSeconds(run.durationMs) + '）',
+        '日志       ' + logRef,
+        '结果: FAIL（运行失败，看日志里的 stderr）',
+      ]);
+    }
+  }
+
+  const firstOutput = outputs[0];
+  const secondOutput = outputs[1];
+  const stable = firstOutput.equals(secondOutput);
+  const runDurationMs = runDurations.reduce((sum, value) => sum + value, 0);
+  const warnings = detectWarnings(firstOutput.toString('utf8'));
+  const warningMessages = warnings.map((warning) => warning.message);
+
+  if (!stable) {
+    emit({
+      ok: false, stage: 'stability',
+      message: '两次 stdout 不一致：' + firstOutput.length + ' vs ' + secondOutput.length + ' 字节',
+      lang, src: null, main: mainRel, package: null, mainClass: null,
+      classesDir: null, goldenPath: relPath(cwd, goldenAbs),
+      runs: 2, stable: false,
+      compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+      run: { exitCode: runExitCode, durationMs: runDurationMs },
+      warnings: warningMessages, warningDetails: warnings, logPath: logRef, runDurations,
+      nodeVersion: nodeVersionField,
+    }, raw, cwd, [
+      'gen-golden  lang=' + lang + '  ' + mainRel,
+      '环境       node ' + nodeVersion + '（' + formatSeconds(compile.durationMs) + '）',
+      '运行       node 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+      '稳定性     两次 stdout 不一致（' + firstOutput.length + ' vs ' + secondOutput.length +
+        ' 字节），本次不写 golden',
+      '日志       ' + logRef,
+      '结果: UNSTABLE（先去掉时间戳/随机数/绝对路径再重跑）',
+    ]);
+  }
+
+  // ---- 写 golden（harness stdout 原始字节） ----
+  writeFileSync(goldenAbs, firstOutput);
+  const goldenHash = sha256(firstOutput);
+
+  emit({
+    ok: true,
+    stage: 'stability',
+    message: '两次 stdout 逐字节一致',
+    lang,
+    src: null,
+    main: mainRel,
+    package: null,
+    mainClass: null,
+    classesDir: null,
+    goldenPath: relPath(cwd, goldenAbs),
+    runs: 2,
+    stable: true,
+    compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+    run: { exitCode: runExitCode, durationMs: runDurationMs },
+    warnings: warningMessages,
+    warningDetails: warnings,
+    logPath: logRef,
+    goldenSha256: goldenHash,
+    goldenBytes: firstOutput.length,
+    runDurations,
+    nodeVersion: nodeVersionField,
+  }, raw, cwd, [
+    'gen-golden  lang=' + lang + '  ' + mainRel,
+    '环境       node ' + nodeVersion + '（' + formatSeconds(compile.durationMs) + '）',
+    '运行       node 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
     '稳定性     两次 stdout 逐字节一致  sha256 ' + goldenHash.slice(0, 12) + '…  ' + firstOutput.length + ' 字节',
     'golden     ' + relPath(cwd, goldenAbs),
     '日志       ' + logRef,

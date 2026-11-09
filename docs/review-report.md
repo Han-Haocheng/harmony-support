@@ -1295,6 +1295,151 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - .gitignore 两行是 cases/*/ts/ + cases/legado/ts/ 的有意冗余，tests/stage-case.test.ts:283-287 明确断言两条都存在；撤销原 P3，不作修改。
 - **最终结论：PASS**（B-2-3 原 CONDITIONAL 条件已满足）；可提交，不推送。
 
+---
+
+# 阶段 B-3：终审（端到端 / js-ts / MCP）
+
+- 复核时间：2026-11-09 21:46–21:58 +08:00；树已冻结。
+- 被复核版本（sha256 前 12 位）：scripts/acceptance.mjs 75bf717d60d4；cli/mcp-server.ts 40b140caac36；tests/mcp-server.test.ts 48dfadc7aea4；cli/analyze-coupling.ts ed5295546080；cli/extract-closure.ts 686cf7159922；cli/pack-context.ts 1f859da58872；cli/gen-golden.ts f99f771c743f。
+- 全仓 node --test：**230 tests / 229 pass / 1 skip / 0 fail**。
+- docs-metrics --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md：**claims 17 / mismatches 0 / groupsHit 6 / exit 0**。
+
+## B3.0 交付物结论
+
+| 交付物 | 结论 | 一句话 |
+|---|---|---|
+| scripts/acceptance.mjs | **PASS** | 带 SDK 5/5 PASS（~31s）；无 SDK 4 PASS+1 SKIP；--skip-build 4+1；失败路径/确定性/用法 9 单测通过；codemod 9 诊断口径与参考产物 0 错误口径分开报告。 |
+| cases/js-ts | **PASS** | node cases/js-ts/run.mjs → G1-G4 PASS；golden/actual 297 B sha256 088634ad…；G3 lint 假绿 0、verbatim 1、parity-fix 后 0；仓库仅 harness/run/lib/README/golden/actual，无上游 GPL 源码。 |
+| cli/mcp-server.ts | **CONDITIONAL** | JSON-RPC initialize/list/call、白名单、缺参 isError、未知工具均通；17 单测通过；但 gen-golden 的 MCP schema 仍强制 --src，导致 js-ts 工具经 MCP **无法调用**（P1）。 |
+| analyze-coupling js-ts | **PASS** | modules/web：34 文件 / 3,057 行 / 可自动 212 = **6.9%**；dts 8/475、dataOnly 2/809；jvm 全仓 2,108/404,343/13.1% 不变。 |
+| closure/pack/gen-golden js-ts | **PASS** | chapterProgress：extract 1 文件/9 行；pack 880 B/232 token/1 签名；gen 297 B sha 088634ad…；jvm 回归由 acceptance/full tests 覆盖。 |
+| 文档/package | **PASS** | B-4 复核：HANDOFF:45、297 B、js-ts-candidates、backlog 17/17、README:146/HANDOFF:95 均已修正；17 入口 / 19 scripts / docs check 17/0 一致。 |
+
+总判定：**PASS**（核心流水线、acceptance、js-ts 案例、MCP、耦合口径均 PASS；B-4 的 2 句漏项已于 2026-11-09 22:15 修复并复核，docs-metrics 17/0；最终以 B-4 为准）。
+
+## B3.1 scripts/acceptance.mjs（PASS）
+
+- 带 SDK 全链：
+
+      node scripts/acceptance.mjs --sdk $SDK --hvigor $HV --out out/review/b3-acceptance
+      # exit 0
+      PASS stage       ts 22 文件 / 4,925 行
+      PASS golden      sha256 6bd4d6493892…，38,826 字节
+      PASS replay      62/62（100%），actual md5 cd8e80e130f6…
+      PASS adapt       options 43 / patches 41 / renames 9 / asConst 9 / residuals 7；
+                       diff-gate needs-review 0（type-only 169 / import-path 14）
+      PASS arkts-gate  codemod 产物 45 模块 / 9 诊断（8 硬 + 1 WARN，约定残留口径）；
+                       参考适配产物 45 模块 / 0 错误；lint 0；build SUCCESSFUL
+      # 结果 PASS（5/5），总耗时约 31.7s
+
+- 无 SDK：4 PASS + 1 SKIP，exit 0，arkts-gate 消息“缺少 --sdk/--hvigor”；--skip-build 同样 4+1 SKIP。
+- 失败路径与用法：tests/acceptance.test.ts **9/9 pass**，覆盖 golden sha 不符 FAIL、arkts-gate 9→8 FAIL、未知参数/缺值/refs 不存在/out 越界 exit 2、--help exit 0、两次运行去掉 durationMs 后报告相等、--keep 不带 stale 产物。
+- 摘要明确分开“codemod 残留口径（9=8+1）”与“参考适配产物 0 错误口径”，没有混成一个 PASS；这是 B-3 要求的关键点。
+
+## B3.2 cases/js-ts（PASS）
+
+    node cases/js-ts/run.mjs
+    # exit 0；总结果 PASS（4/4）
+    # G1  extract 1 文件/9 行；gen stable=true runs=2，2 scenarios/7 items，sha256=088634ad98c7…
+    # G2  verify-fidelity 100%（7/7 items，2/2 scenarios）；actual 与 golden 逐字节相同
+    # G4  adapt --ets changes=0；diff-gate exit 0 needs-review 0
+    # G3  lint 假绿对照 0 ERROR；verbatim probe 46 模块/1 ERROR/0 WARN；parity-fix 后 46/0/0
+
+- sha256sum cases/js-ts/golden.json cases/js-ts/actual.json：两者都是 **088634ad98c741b00d87b7cd5692c0f89bc4fa31397d45f7492ab940501892ef**，各 **297 B**。
+- cases/js-ts 目录只有 harness/lib/README/run/replay/parity-fix/golden/actual，没有上游 .ts 源码，无 GPL 源入库。
+- G3 的“lint 0 但未 import 看不到”对照与 verbatim 1 条真实错误，机制证据完整。
+
+## B3.3 cli/mcp-server.ts（PASS；P1 已在 B-4 修复）
+
+- B-4 复核确认：19/19；js-ts gen-golden（不传 src）isError=false，sha 088634ad…/297 B，产物与 cases/js-ts/golden.json 逐字节相同；jvm 缺 src、js-ts 传 src 均 isError。以下为修复前记录：
+- 原 17/17 单测通过；stdio JSON-RPC 实测：
+  - initialize → serverInfo {name:arkts-port, version:0.1.0}；
+  - tools/list → **16 个工具**，名字与 --help 的 16 个一致；
+  - tools/call analyze-coupling（root=modules/web, lang=js-ts, json=true）→ isError=false，文本含 files 34/totalLoc 3057；
+  - tools/call extract-closure 缺 entry → isError=true“缺少必填参数：entry”；
+  - tools/call 未知工具 → JSON-RPC error -32602“未知工具”；
+  - --allow analyze-coupling 后 tools/list 只剩该工具，调用 doctor → -32602“未在白名单内”。
+- **B3-P1-1：gen-golden 的 MCP schema 仍强制 --src，js-ts 经 MCP 不可用**。证据：
+
+      tools/call gen-golden {lang:"js-ts", main:"cases/js-ts/harness/chapter-progress.mjs", out:"..."}
+      # isError=true：缺少必填参数：src（--src）
+
+      tools/call gen-golden {lang:"js-ts", src:".", main:"...", out:"..."}
+      # isError=true：[exit 2] gen-golden: --lang js-ts 不需要 --src（harness 自包含）
+
+  cli/mcp-server.ts:122-127 的 ToolSpec 把 src 设为 required=true，lang 描述仍“目前只有 jvm”；而 CLI help 明确 js-ts 不需要 --src。结果：MCP 的 gen-golden 对 js-ts **两条路都走不通**——不给 src 被 schema 拦截，给 src 被 CLI 拒绝。17 单测没有覆盖 js-ts MCP 调用，因此全绿但漏掉该路径。
+  修复建议：src 改为非必填（由 CLI 按 lang 校验）；wrapper 在 src 未提供时不要拼 --src；lang 描述改 jvm/js-ts；加一条 MCP js-ts tools/call 测试（期望 isError=false、golden sha 088634ad…）。
+- P3：extract-closure 的 MCP description 仍“从 entry 抽 JVM”（lang 已支持 js-ts）；gen-golden description 仍“JVM golden…”。仅为文案，不影响调用。
+
+## B3.4 analyze-coupling js-ts / jvm（PASS）
+
+    node cli/analyze-coupling.ts --root .../modules/web --lang js-ts --json
+    # files 34 / totalLoc 3057 / coupled 19/1561 / auto 212 = 6.9% [low]
+    # dts 8/475；dataOnly 2/809；unaudited 10/1284
+    node cli/analyze-coupling.ts --root .../legado-with-MD3 --lang jvm --json
+    # files 2108 / totalLoc 404343 / auto 52839 = 13.1% [low]
+
+- 6.9% 复现，旧 83.1% 口径已被 .d.ts/纯数据单列修正；jvm 13.1% 未回归。
+
+## B3.5 closure/pack/gen-golden js-ts + jvm 回归（PASS）
+
+    node cli/extract-closure.ts --root .../modules/web --entry src/utils/chapterProgress.ts --lang js-ts
+    # exit 0；include 1 / loc 9 / unresolved 空
+    node cli/pack-context.ts --closure out/review/b3-js-closure --lang js-ts
+    # exit 0；files 1 / loc 9 / bytes 880 / estTokens 232 / signatures 1 / f32 0
+    node cli/gen-golden.ts --lang js-ts --main cases/js-ts/harness/chapter-progress.mjs
+    # exit 0；stable true；goldenSha256 088634ad…；goldenBytes 297
+
+- 三者与 cases/js-ts G1/G2 的 297 B sha 一致；jvm 回归由 acceptance 5/5、full tests、jvm 13.1% 覆盖。
+
+## B3.6 文档/package（PASS；P2 已在 B-4 修复）
+
+- B-4 复核：原 4 处与 README:146/HANDOFF:95 均已修复；docs-metrics 17/0。以下为修复前记录：
+- 17 个入口（15 cli + stage-case + acceptance）、19 个 scripts（含 acceptance/mcp/js-ts-case/test）；package.json 目标文件全部存在。
+- docs-metrics 三文档 check：claims 17 / mismatches 0 / groupsHit 6；README/HANDOFF/SKILL 的 canonical 数字（135/177/178、2,108/404,343/13.1%、21/2,880、6.9%）已对齐。
+- 修复前曾有过期/不准确句（B-4 已全部修复）：
+  1. **HANDOFF.md:45**：js-ts 仍写“⬜ 规划 / 架构已留，未跑真实模块”，与 cases/js-ts G1-G4 PASS 矛盾；应改为“✅ 机制验证（G1-G4）；规模化待纯 TS 库”。
+  2. **README.md:145 / HANDOFF.md:24**：js-ts golden 写“chapterProgress 76 B”，实际文件/报告均 **297 B**（sha 088634ad…）；应改 297 B。
+  3. **docs/js-ts-candidates.md:163/166/170**：仍写“当前 js-ts 未实现，预期 exit 2”，但实测 extract-closure js-ts exit 0（1 文件/9 行）；该文 §1-§7 是 task-23 时点快照（line 7 已声明），建议把命令块改成“现行已实现，见 cases/js-ts”，避免与 line 123/130 自相矛盾。
+  4. **docs/tooling-backlog.md:190**：仍写“15/15 入口 --help exit 0；15/15 未知参数 exit 2”，实际 17/17；应改 17/17。
+  - P3：未找到可执行的 MCP 客户端示例（README/HANDOFF/SKILL 只有“16 工具/17 单测/initialize/list/call 走通”描述）；若文档声称有示例，应补一段真实 JSON-RPC initialize+tools/call；否则删掉“示例”暗示。
+- 其余 README/HANDOFF/SKILL/backlog 的 17 入口、MCP 已完成、acceptance 5/5、19 scripts 表述与实测一致。
+
+## B3.7 最终发布建议
+
+- **代码/流水线 PASS**：acceptance 5/5、无 SDK 4+1、失败路径 9 单测；js-ts G1-G4 + 297 B sha；analyze 6.9%/13.1%；closure/pack/gen js-ts 真实 smoke；jvm 回归；全仓 230 tests（229 pass/1 skip）；docs-metrics 17/0。
+- **最终：PASS**。B-4 复核确认原 P1 + 4 P2 + P3 已修复；README:146/HANDOFF:95 的 2 句也于 2026-11-09 22:15 修复；docs-metrics 17/0。
+- 本结论为最终结论；可本地提交（不推送）。复跑命令见 B3.8/B-4。
+
+## B3.8 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test
+    node scripts/acceptance.mjs --sdk $SDK --hvigor $HV --out out/review/b3-acceptance
+    node scripts/acceptance.mjs --out out/review/b3-acceptance-nosdk
+    node cases/js-ts/run.mjs
+    node --test tests/mcp-server.test.ts tests/acceptance.test.ts
+    node cli/analyze-coupling.ts --root /mnt/d/Project/legado-with-MD3/modules/web --lang js-ts --json
+    node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/chapterProgress.ts --lang js-ts --json
+    # MCP: initialize + tools/list + tools/call analyze-coupling / gen-golden(js-ts) 见 B3.3
+    node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-MD3/.refs --coverage out/review/b3-coverage.json --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md --json
+
+## B-4 Lead 修复后的复核（2026-11-09 22:04）
+
+- 复核范围：B-3 的 1 个 P1（MCP gen-golden js-ts）+ 4 个 P2（HANDOFF:45、76 B、js-ts-candidates、backlog 15/15）+ P3（MCP 示例）。只审修复点与冻结核对，不重审全仓。
+- 独立复跑：
+  - node --test = 232 tests / 231 pass / 1 skip / 0 fail；tests/mcp-server.test.ts = 19/19 pass。
+  - MCP tools/call gen-golden js-ts（不传 src）→ isError=false，报告含 sha 088634ad…，产物与 cases/js-ts/golden.json 逐字节相同（297 B）；jvm 缺 src → isError「缺少 --src」；js-ts 传 src → isError「不能传 --src」。
+  - cases/js-ts/run.mjs = 4/4 PASS；scripts/acceptance.mjs 带 SDK = 5/5 PASS；docs-metrics 三文档 = 17 claims / 0 mismatch / groupsHit 6。
+- B-3 四项 P2 已修复（逐项核对）：HANDOFF:45 → 机制验证；README/HANDOFF 76 B → 297 B；docs/js-ts-candidates 3 处「js-ts 未实现/预期 exit 2」→ 现行已支持（chapterProgress 1 文件/9 行）；backlog:190 15/15 → 17/17；README 已补 MCP 客户端配置、initialize/tools/list 冒烟和 gen-golden jvm/js-ts 参数示例。P3 示例问题解决。
+- 原 2 句漏项已于 2026-11-09 22:15 修复（P2 resolved）；修复前记录：
+  1. README.md:146：「当前只有 JVM 系有验证案例；其余语言的适配器是规划态，接口已留好但未跑通真实模块」——与 cases/js-ts G1-G4（真实 Node harness、297 B golden、parity probe）矛盾；建议改为「JVM 全链验证 + js-ts 机制验证（cases/js-ts G1-G4）；dart/c-cpp/swift 规划态」。
+  2. HANDOFF.md:95：「其余 4 种语言：只有架构和模板，没有任何真实模块验证」——js-ts 已有真实模块验证；建议改为「其余 3 种（dart/c-cpp/swift）」或注明 js-ts 机制验证已完成。
+- 复核修复：README:146 现为「当前有 JVM 全链验证 + js-ts 机制验证…」；HANDOFF:95 现为「其余 3 种（dart/c-cpp/swift）…js-ts 已有机制验证」；docs-metrics 17/0/exit 0。
+- 最终结论：**PASS**（原 P1 + 4 P2 + P3 与后续 2 句均关闭；代码/门禁/MCP 全 PASS）。可提交，不推送。
+
+
+
 
 
 

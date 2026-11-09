@@ -8,21 +8,23 @@
  *   agent 读 --report 的 JSON 即可，不需要回读长日志。
  * - 可复跑：同样的参数得到同样的阶段顺序 / 状态 / 摘要；日志与报告路径稳定。
  *
- * 退出码：0 = 请求的阶段全部 PASS；1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误。
+ * 退出码：0 = 没有 FAIL 且没有 SKIP（PASS / WARN 都算通过；WARN 只告警）；
+ *         1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误。
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-type StageName = 'analyze' | 'adapt' | 'fidelity' | 'lint' | 'reach' | 'build';
-type StageStatus = 'PASS' | 'FAIL' | 'SKIP';
+type StageName = 'analyze' | 'adapt' | 'diff' | 'fidelity' | 'lint' | 'reach' | 'build';
+type StageStatus = 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
 
-const STAGE_ORDER: StageName[] = ['analyze', 'adapt', 'fidelity', 'lint', 'reach', 'build'];
+const STAGE_ORDER: StageName[] = ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build'];
 
 const STAGE_TITLE: Record<StageName, string> = {
   analyze: '耦合分诊',
   adapt: 'ArkTS 机械适配',
+  diff: '适配只动类型层告警',
   fidelity: '保真度门禁',
   lint: 'ArkTS 编译门禁',
   reach: '全量可达门禁',
@@ -32,6 +34,7 @@ const STAGE_TITLE: Record<StageName, string> = {
 const STAGE_TOOL: Record<StageName, string> = {
   analyze: 'analyze-coupling',
   adapt: 'adapt-arkts',
+  diff: 'diff-gate',
   fidelity: 'verify-fidelity',
   lint: 'lint-arkts',
   reach: 'reachability-probe',
@@ -51,12 +54,14 @@ const USAGE = [
   '用法：',
   '  node cli/port.ts [--project <harmony>] [--case <dir>] [--src <dir>] [--adapted <dir>]',
   '       [--actual <a.json>] [--sdk <p>] [--hvigor <p>]',
-  '       [--stages analyze,adapt,fidelity,lint,reach,build|all] [--report <path.json>]',
-  '       [--json] [--continue]',
+  '       [--stages analyze,adapt,diff,fidelity,lint,reach,build|all] [--report <path.json>]',
+  '       [--json] [--continue] [--strict-diff]',
   '',
   '阶段（固定按此顺序执行；--stages 只选子集，执行顺序不变；默认 all）：',
   '  analyze   对 --src 跑 analyze-coupling（无 --src → SKIP）',
   '  adapt     adapt-arkts：--src → --adapted（默认输出 .ets；工具未就绪 → SKIP；扫描 0 文件/残留视为失败）',
+  '  diff      diff-gate：--before（默认 --adapt-src/--src）→ --after（默认 --adapted）；',
+  '            exit 0 → PASS；exit 3 → WARN（只告警、不阻断后续）；其它 → FAIL；输入缺失 → SKIP',
   '  fidelity  verify-fidelity：--case/golden.json 对比 actual',
   '            actual 选择顺序：--actual > replay.ts 重放 > <case>/actual.json',
   '  lint      lint-arkts --project（需要 SDK + hvigor）',
@@ -64,11 +69,12 @@ const USAGE = [
   '  build     build-hap --project（需要 SDK + hvigor）',
   '',
   '输出：',
-  '  每个阶段一行：PASS/FAIL/SKIP + 关键数字 + 日志路径；日志默认写 out/logs/<stage>.log',
+  '  每个阶段一行：PASS/WARN/FAIL/SKIP + 关键数字 + 日志路径；日志默认写 out/logs/<stage>.log',
   '  报告 JSON 默认写 out/port-report.json；加 --json 时把同一份 JSON 打到 stdout',
+  '  状态口径：PASS/WARN 都算通过（WARN 只告警）；SKIP 不算通过；WARN 不会阻断后续阶段',
   '  默认遇到 FAIL 立即停止；--continue 继续跑后续阶段',
   '',
-  '退出码：0 = 请求的阶段全部 PASS；1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误',
+  '退出码：0 = 没有 FAIL 且没有 SKIP（PASS/WARN 通过）；1 = 任一 FAIL 或 SKIP；2 = 用法错误',
   '',
   '可选扩展（原契约之外，均为可选）：',
   '  --logs <dir>          日志目录（默认 out/logs）',
@@ -80,6 +86,7 @@ const USAGE = [
   '  --adapt-src <dir>     adapt 阶段的输入目录（默认同 --src；上游源码目录 != TS 转写产物目录时用）',
   '  --allow-residuals     adapt 允许 residual>0 仍 PASS（默认传 --fail-on-residual：残留即 FAIL）',
   '  --no-ets              adapt 输出保持 .ts（默认给 adapt-arkts 传 --ets）',
+  '  --strict-diff         diff 阶段把 WARN（needs-review>0）视为 FAIL',
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
   '  --help, -h            显示本帮助',
   '',
@@ -115,6 +122,7 @@ interface Ctx {
   lang: string;
   adaptSrc: string | null;
   allowResiduals: boolean;
+  strictDiff: boolean;
   replayOut: string;
   adaptReport: string;
 }
@@ -158,7 +166,7 @@ const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
 ]);
-const BOOL_OPTS = new Set(['json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'help']);
+const BOOL_OPTS = new Set(['json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'help']);
 
 // ---------------------------------------------------------------------------
 // 参数解析与校验：任何用法错误都必须 exit 2，且给出可操作的提示
@@ -457,6 +465,18 @@ function prereqAdapt(ctx: Ctx): string | null {
   return null;
 }
 
+function prereqDiff(ctx: Ctx): string | null {
+  const toolPath = join(ctx.cliDir, STAGE_TOOL.diff + '.ts');
+  if (!isFile(toolPath)) return 'cli/diff-gate.ts 未就绪（并行开发中），diff 阶段跳过';
+  const before = ctx.adaptSrc;
+  if (before === null) return '缺少 --src（或 --adapt-src）：diff 的 --before 输入目录';
+  if (!isDirectory(resolve(ctx.cwd, before))) return '--before 目录不存在：' + before;
+  const after = opt(ctx, 'adapted');
+  if (after === null) return '缺少 --adapted：diff 的 --after 输入目录';
+  if (!isDirectory(resolve(ctx.cwd, after))) return '--after 目录不存在：' + after;
+  return null;
+}
+
 function prereqFidelity(ctx: Ctx): string | null {
   const caseArg = opt(ctx, 'case');
   if (caseArg === null) return '缺少 --case（fidelity 需要 <case>/golden.json）';
@@ -511,6 +531,7 @@ function prereqBuild(ctx: Ctx): string | null {
 const STAGE_PREREQ: Record<StageName, (ctx: Ctx) => string | null> = {
   analyze: prereqAnalyze,
   adapt: prereqAdapt,
+  diff: prereqDiff,
   fidelity: prereqFidelity,
   lint: prereqLint,
   reach: prereqReach,
@@ -594,6 +615,57 @@ function runAdapt(ctx: Ctx): StageOutcome {
   } else {
     text = '适配完成（未读到 ' + relPath(ctx, ctx.adaptReport) + ' 摘要，见日志）';
   }
+  return {
+    status,
+    exitCode: run.exitCode,
+    summary: text,
+    metrics: Object.keys(metrics).length > 0 ? metrics : undefined,
+    commands: [run.command],
+    notes: [],
+    output: run.output,
+  };
+}
+
+function runDiff(ctx: Ctx): StageOutcome {
+  const before = ctx.adaptSrc as string;
+  const after = opt(ctx, 'adapted') as string;
+  const run = runChild(ctx, toolPath(ctx, 'diff'), ['--before', before, '--after', after, '--json']);
+  const parsed = asObject(parseJsonValue(run.stdout));
+  const counts = parsed ? asObject(parsed.counts) : null;
+  const typeOnly = counts ? num(counts.typeOnly) : null;
+  const importPath = counts ? num(counts.importPath) : null;
+  const needsReview = counts ? num(counts.needsReview) : null;
+  const cannotPair = counts ? num(counts.cannotPair) : null;
+  const detail = (typeOnly !== null ? 'type-only ' + typeOnly : 'type-only ?') +
+    ' / import-path ' + (importPath ?? '?') +
+    ' / needs-review ' + (needsReview ?? '?') +
+    ' / 无法配对 ' + (cannotPair ?? '?');
+
+  let status: StageStatus;
+  if (run.timedOut || run.spawnError || run.signal) status = 'FAIL';
+  else if (run.exitCode === 0) status = 'PASS';
+  else if (run.exitCode === 3) status = ctx.strictDiff ? 'FAIL' : 'WARN';
+  else status = 'FAIL';
+
+  let text: string;
+  if (status === 'PASS') {
+    text = '0 needs-review（适配只动类型层）；' + detail;
+  } else if (run.exitCode === 3 && ctx.strictDiff) {
+    text = '有 ' + (needsReview ?? '?') + ' 处 needs-review（--strict-diff 视为失败）；' + detail;
+  } else if (status === 'WARN') {
+    text = (needsReview ?? '?') + ' 处 needs-review（只告警，不阻断后续阶段）；' + detail;
+  } else {
+    text = '告警门禁失败：' + failureDetail(run);
+  }
+
+  const metrics: Record<string, number | string> = {};
+  if (typeOnly !== null) metrics.typeOnly = typeOnly;
+  if (importPath !== null) metrics.importPath = importPath;
+  if (needsReview !== null) metrics.needsReview = needsReview;
+  if (cannotPair !== null) metrics.cannotPair = cannotPair;
+  if (status === 'WARN') metrics.verdict = 'WARN';
+  if (ctx.strictDiff) metrics.strictDiff = 'true';
+
   return {
     status,
     exitCode: run.exitCode,
@@ -786,6 +858,7 @@ function runBuild(ctx: Ctx): StageOutcome {
 const STAGE_RUN: Record<StageName, (ctx: Ctx) => StageOutcome> = {
   analyze: runAnalyze,
   adapt: runAdapt,
+  diff: runDiff,
   fidelity: runFidelity,
   lint: runLint,
   reach: runReach,
@@ -887,10 +960,12 @@ function countByStatus(results: StageResult[], status: StageStatus): number {
 function buildReport(ctx: Ctx, results: StageResult[], remaining: StageName[], stoppedEarly: boolean) {
   const counts = {
     pass: countByStatus(results, 'PASS'),
+    warn: countByStatus(results, 'WARN'),
     fail: countByStatus(results, 'FAIL'),
     skip: countByStatus(results, 'SKIP'),
   };
-  const pass = counts.fail === 0 && counts.skip === 0 && counts.pass > 0;
+  // WARN 只告警：不改变 pass 真值（PASS/WARN 都算通过；SKIP 不算通过）
+  const pass = counts.fail === 0 && counts.skip === 0 && counts.pass + counts.warn > 0;
   return {
     stages: results,
     pass,
@@ -994,6 +1069,7 @@ function main(): void {
     lang,
     adaptSrc,
     allowResiduals: raw['allow-residuals'] === true,
+    strictDiff: raw['strict-diff'] === true,
     replayOut: join(logsDir, 'fidelity-replay.json'),
     adaptReport: join(logsDir, 'adapt-report.json'),
   };
@@ -1027,10 +1103,12 @@ function main(): void {
       const tail = remaining.length > 0 ? '；未运行：' + remaining.join(',') : '';
       summaryLines.push('已停止：遇到 FAIL 未继续（--continue 可继续）' + tail);
     }
-    const verdict = report.pass ? 'PASS' : (counts.fail > 0 ? 'FAIL' : 'INCOMPLETE');
+    const verdict = report.pass
+      ? (counts.warn > 0 ? 'PASS（含 WARN）' : 'PASS')
+      : (counts.fail > 0 ? 'FAIL' : 'INCOMPLETE');
     summaryLines.push(
-      '结果：' + verdict + '（PASS ' + counts.pass + ' / FAIL ' + counts.fail + ' / SKIP ' + counts.skip +
-      '）  报告：' + relPath(ctx, reportPath),
+      '结果：' + verdict + '（PASS ' + counts.pass + ' / WARN ' + counts.warn + ' / FAIL ' + counts.fail +
+      ' / SKIP ' + counts.skip + '）  报告：' + relPath(ctx, reportPath),
     );
     console.log(summaryLines.join('\n'));
   }

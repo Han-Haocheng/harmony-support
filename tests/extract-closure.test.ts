@@ -146,7 +146,7 @@ test('参数校验：缺参/未知参数/未知语言/out 指向 root → 2；en
   assert.equal(runCli([]).status, 2);
   assert.equal(runCli(['--root', KOTLIN_ROOT]).status, 2);
   assert.equal(runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--bogus']).status, 2);
-  assert.equal(runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--lang', 'js-ts']).status, 2);
+  assert.equal(runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--lang', 'dart']).status, 2);
   assert.equal(runCli(['--root', join(KOTLIN_ROOT, 'no-such-dir'), '--entry', KOTLIN_ENTRY]).status, 2);
   assert.equal(runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--out', KOTLIN_ROOT]).status, 2);
   const missing = runCli(['--root', KOTLIN_ROOT, '--entry', 'src/main/java/com/acme/app/Nope.kt']);
@@ -417,5 +417,171 @@ test('identCache 以 root 作用域化：同一进程连续跑两个工程，结
     assert.deepEqual(includePaths(reportA2), ['pkg/Entry.kt', 'pkg/Shared.kt']);
     assert.ok(indexA.identCache.size > 0);
   });
+});
+
+// ---------------------------------------------------------------- js-ts
+
+const WEB_ROOT = '/mnt/d/Project/legado-with-MD3/modules/web';
+
+const JS_FIXTURE: { path: string; content: string }[] = [
+  {
+    path: 'src/a.js',
+    content: [
+      "import b from './b'",
+      "import { utilA, utilB } from './lib/util'",
+      "import { isNative } from './platform/native'",
+      "import { aValue } from './cycle/a'",
+      "import { consumer } from './next/consumer'",
+      "const legacy = require('./cjs/legacy')",
+      '',
+      'export async function loadWidget() {',
+      "  const m = await import('./dynamic/widget')",
+      '  return m.widgetValue',
+      '}',
+      '',
+      'export default function run() {',
+      '  return b() + utilA() + utilB() + legacy.value + (isNative ? 1 : 0) + aValue + consumer',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'src/b.js',
+    content: [
+      "import { helper } from './lib/helpers'",
+      "import lodash from 'lodash'",
+      "import ghost from './missing/mod'",
+      '',
+      'export default function b() {',
+      '  return helper() + (lodash ? 1 : 0) + (ghost ? 1 : 0)',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  { path: 'src/lib/util.ts', content: ["import { format } from 'date-fns'", '', 'export function utilA(): number { return 2 }', 'export const utilB = (): number => 3', ''].join('\n') },
+  { path: 'src/lib/helpers/index.ts', content: 'export function helper(): number { return 1 }\n' },
+  { path: 'src/dynamic/widget.ts', content: 'export const widgetValue = 42\n' },
+  { path: 'src/cjs/legacy.js', content: 'module.exports = { value: 2 }\n' },
+  {
+    path: 'src/platform/native.ts',
+    content: ["import { Platform } from 'react-native'", '', "export const isNative = Platform.OS === 'ios'", ''].join('\n'),
+  },
+  { path: 'src/platform/unreferenced.js', content: 'const href = window.location.href\nmodule.exports = { href }\n' },
+  { path: 'src/cycle/a.ts', content: ["import { bValue } from './b'", '', 'export const aValue = bValue + 1', ''].join('\n') },
+  { path: 'src/cycle/b.ts', content: ["import { aValue } from './a'", '', 'export const bValue = aValue + 1', ''].join('\n') },
+  { path: 'src/next/consumer.ts', content: ["import { impl } from './impl.js'", '', 'export const consumer = impl', ''].join('\n') },
+  { path: 'src/next/impl.ts', content: 'export const impl = 1\n' },
+];
+
+function withJsFixture(fn: (root: string, workDir: string) => void): void {
+  const root = mkdtempSync(join(tmpdir(), 'arkts-jsfix-'));
+  // workDir 必须放在工程外：--out 位于 --root 内会被守卫拒绝（这是被测行为之一）
+  const workDir = mkdtempSync(join(tmpdir(), 'arkts-jswork-'));
+  for (const file of JS_FIXTURE) {
+    const target = join(root, file.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.content, 'utf8');
+  }
+  try {
+    fn(root, workDir);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function jsReport(root: string, entry: string, extra: string[] = []): Report {
+  const result = runCli(['--root', root, '--lang', 'js-ts', '--entry', entry, '--json', ...extra]);
+  assert.equal(result.status, 0, 'js-ts CLI 退出码应为 0，stderr：' + result.stderr);
+  return JSON.parse(result.stdout) as Report;
+}
+
+test('js-ts 闭包：ESM/CJS/动态 import/循环依赖/目录 index/扩展名互换 + 耦合边界', () => {
+  withJsFixture((root) => {
+    const report = jsReport(root, 'src/a.js');
+    assert.equal(report.lang, 'js-ts');
+    assert.equal(report.entryPackage, '');
+    assert.equal(report.packageComplete, false);
+    assert.deepEqual(pathsOf(report, 'include'), [
+      'src/a.js',
+      'src/b.js',
+      'src/cjs/legacy.js',
+      'src/cycle/a.ts',
+      'src/cycle/b.ts',
+      'src/dynamic/widget.ts',
+      'src/lib/helpers/index.ts',
+      'src/lib/util.ts',
+      'src/next/consumer.ts',
+      'src/next/impl.ts',
+    ]);
+    // 命中 react-native 的文件是 coupled boundary，不深入；没人引用的耦合文件不出现
+    assert.deepEqual(pathsOf(report, 'coupled'), ['src/platform/native.ts']);
+    assert.equal(report.files.some((file) => file.path === 'src/platform/unreferenced.js'), false);
+    assert.equal(report.totals.include, 10);
+    assert.equal(report.totals.coupled, 1);
+    // 循环依赖各出现一次
+    const perPath = new Map<string, number>();
+    for (const file of report.files) perPath.set(file.path, (perPath.get(file.path) ?? 0) + 1);
+    for (const count of perPath.values()) assert.equal(count, 1);
+    // 未解析：相对导入断链记 internal，npm 包记 external
+    assert.deepEqual(report.unresolved.map((row) => row.kind + ':' + row.symbol).sort(), [
+      'external:date-fns',
+      'external:lodash',
+      'internal:./missing/mod',
+    ]);
+    // boundary 证据 + 被需要的导出名
+    assert.equal(report.boundaries.length, 1);
+    const boundary = report.boundaries[0];
+    assert.equal(boundary.file, 'src/platform/native.ts');
+    assert.ok(boundary.reason.includes('react-native'));
+    assert.ok(boundary.evidence.some((line) => line.includes("from 'react-native'")));
+    assert.deepEqual(boundary.symbols.map((symbol) => symbol.name), ['isNative']);
+    assert.deepEqual(boundary.neededBy, [{ file: 'src/a.js', symbols: ['isNative'] }]);
+  });
+});
+
+test('js-ts 的 --out：复制 include、保留越界守卫与受管清单，不复制 boundary', () => {
+  withJsFixture((root, workDir) => {
+    const outDir = join(workDir, 'copy');
+    const result = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/a.js', '--out', outDir]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = jsReport(root, 'src/a.js');
+    for (const rel of pathsOf(report, 'include')) assert.ok(existsSync(join(outDir, rel)), '缺少复制产物 ' + rel);
+    assert.equal(existsSync(join(outDir, 'src/platform/native.ts')), false, 'boundary 不应被复制');
+    const manifest = JSON.parse(readFileSync(join(outDir, '.extract-closure-manifest.json'), 'utf8')) as { files: string[] };
+    assert.equal(manifest.files.length, 10);
+    // 越界守卫对 js-ts 同样生效
+    const inside = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/a.js', '--out', join(root, 'out')]);
+    assert.equal(inside.status, 2);
+    assert.equal(existsSync(join(root, 'out')), false);
+  });
+});
+
+test('js-ts 确定性 + 语言参数校验：两次 --json 逐字节相同；不支持的语言 exit 2、.kt 入口 exit 1', () => {
+  withJsFixture((root) => {
+    const first = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/a.js', '--json']);
+    const second = runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/a.js', '--json']);
+    assert.equal(first.status, 0);
+    assert.equal(second.status, 0);
+    assert.equal(first.stdout, second.stdout);
+    assert.equal(runCli(['--root', root, '--lang', 'dart', '--entry', 'src/a.js']).status, 2);
+    writeFileSync(join(root, 'src/NotJs.kt'), 'package demo\n\nclass NotJs\n', 'utf8');
+    assert.equal(runCli(['--root', root, '--lang', 'js-ts', '--entry', 'src/NotJs.kt']).status, 1);
+  });
+});
+
+test('js-ts smoke：modules/web 真实入口（缺目录时跳过）', { skip: !existsSync(WEB_ROOT) }, () => {
+  const result = runCli(['--root', WEB_ROOT, '--lang', 'js-ts', '--entry', 'src/utils/souce.ts', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as Report;
+  assert.equal(report.lang, 'js-ts');
+  const include = pathsOf(report, 'include');
+  assert.ok(include.includes('src/utils/souce.ts'));
+  assert.ok(include.includes('src/utils/utils.ts'), '相对导入 ./utils 应解析到 src/utils/utils.ts');
+  assert.ok(include.includes('src/source.d.ts'), '相对导入 ../source 应解析到 src/source.d.ts');
+  // 真实工程里不应出现「内部可解析符号混进 unresolved」；npm 包按契约记 external
+  assert.equal(report.unresolved.filter((row) => row.kind === 'internal').length, 0);
+  assert.ok(report.unresolved.some((row) => row.kind === 'external'));
+  for (const rel of include) assert.ok(existsSync(join(WEB_ROOT, rel)), '报告路径应真实存在：' + rel);
 });
 

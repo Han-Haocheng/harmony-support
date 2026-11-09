@@ -13,15 +13,15 @@
 
 **方向（用户 2026-11-09 定）**：尽可能把流程变成确定性工具 + 少量固定 SKILL；token 花在一次性工具上，不花在每次 APK 移植的重复重写上。agent 只做判断与例外，机械动作交给 CLI。
 
-### 工具（全部实测可用，15 个入口 = 14 个 cli/*.ts + 1 个脚本）
+### 工具（全部实测可用，17 个入口 = 15 个 cli/*.ts + 2 个脚本）
 
 | 工具 | 作用 | 实测证据 |
 |---|---|---|
-| `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2,108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 → **83.1%** |
+| `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2,108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 / 3,057 行 → **6.9%**（.d.ts 8/475、纯数据 2/809 单列；旧口径 83.1% 已废弃） |
 | `cli/doctor.ts` | 环境/工程预检（13 项） | legado 环境 13/13 PASS；空 deviceTypes / 空版本号 / 缺 module.json5 均 FAIL |
-| `cli/extract-closure.ts` | 从 entry 抽 JVM 依赖闭包 | legado：21 include / 2,880 行 + 1 boundary；internal unresolved 0；--out 需在 root 外，受管清单清理旧产物 |
-| `cli/pack-context.ts` | 生成转写上下文包 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens；确定性 |
-| `cli/gen-golden.ts` | 编译 + 跑两次稳定性门禁 + 写 golden | legado golden sha256 与案例一致；随机输出 exit 3、缺 harness exit 4 |
+| `cli/extract-closure.ts` | 从 entry 抽 JVM/js-ts 依赖闭包 | jvm：21 include / 2,880 行 + 1 boundary，internal 0；js-ts：modules/web souce.ts 3 include / 295 行，external @vueuse/shared，internal 0；--out 需在 root 外 |
+| `cli/pack-context.ts` | 生成转写上下文包 | jvm：22 文件 / 2,898 行 → 21,244 B；js-ts：modules/web/src 29 文件 / 2,859 行 / 51 签名；确定性、可分片 |
+| `cli/gen-golden.ts` | 编译/运行 + 跑两次稳定性门禁 + 写 golden | jvm：legado golden sha256 与案例一致；js-ts：node harness 两次（chapterProgress 297 B）；随机 exit 3、缺 harness exit 4 |
 | `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL |
 | `cli/adapt-arkts.ts` | ArkTS 机械适配 codemod | legado：43 Options / 41 Patch / 9 as const / 9 对改名；残留 8 条硬错误（4 个人工点）；规则 3 只改类型位置 |
 | `cli/diff-gate.ts` | 适配只动类型层告警 | codemod 产物 0 needs-review；人工适配抓到 2 处运行时改动（exit 3） |
@@ -29,18 +29,20 @@
 | `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |
 | `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
 | `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL；unsigned HAP（未配置签名） |
-| `cli/port.ts` | 一条命令编排 6 阶段门禁 | 全链 6/6 PASS（已适配产物）；baseline 7 残留默认 FAIL；日志/JSON 报告 |
+| `cli/port.ts` | 一条命令编排 7 阶段门禁 | 全链 7/7 PASS（已适配产物）；baseline 7 残留默认 FAIL；diff 阶段 WARN（needs-review 只告警，--strict-diff 失败）；日志/JSON 报告 |
 | `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
 | `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
+| `scripts/acceptance.mjs` | 端到端发布回归 | 5 阶段：stage→golden→replay→adapt→arkts-gate；无 SDK 4 PASS+1 SKIP；带 SDK 5/5 PASS（~31s） |
+| `cli/mcp-server.ts` | MCP 薄包装（JSON-RPC over stdio） | 16 个工具；17 单测；initialize/tools/list/tools/call 手工走通 |
 
-MCP 仍未实现。
+MCP 已实现（薄包装，只转发现有 CLI）。
 
 ### 语言适配器
 
 | 语言 | 状态 | 说明 |
 |---|---|---|
 | jvm（Kotlin/Java） | ✅ 已验证 | 唯一跑通全流程的语言 |
-| js-ts | ⬜ 规划 | 架构已留，未跑真实模块 |
+| js-ts | 🟡 机制验证 | extract-closure/pack-context/gen-golden 已支持 --lang js-ts；cases/js-ts G1-G4 PASS；规模化待选纯 TS 库 |
 | dart | ⬜ 规划 | 整包迁移应走 flutter_flutter 重编 |
 | c-cpp | ⚠️ 受限 | 只建议纯算法库 |
 | swift | ⬜ 规划 | |
@@ -78,10 +80,10 @@ MCP 仍未实现。
 
 ## 5. 未完成项（按优先级）
 
-1. **端到端回归固化**：`node --test` 已覆盖 156 项单测；还缺一条「stage-case → gen-golden → replay → adapt → reach → build」的可复跑验收脚本（依赖 SDK/hvigor，可设跳过）
-2. **第二个语言的适配器验证**：建议选 js-ts（成本最低，ArkTS 是 TS 超集）
+1. **端到端回归已固化**：`scripts/acceptance.mjs`（5 阶段、无 SDK 自动 SKIP、带 SDK 全链 5/5 PASS）；后续只需在发布前跑一次
+2. **第二个语言的适配器验证**：js-ts 工具侧已支持；机制案例 `cases/js-ts` 已落盘（G1-G4 PASS，`node cases/js-ts/run.mjs`）；规模化案例需换纯 TS 库（modules/web 现行可自动仅 6.9%）
 3. **diff-gate 接入 port**：目前适配后手动跑；可选做成 port 的 WARN 阶段（exit 3 记 WARN，不 FAIL）
-4. **MCP server**：薄包装现有 CLI
+4. ~~MCP server~~ ✅ 已完成（`cli/mcp-server.ts`，17 单测）
 5. **真机运行 / ArkUI 渲染等价**：不在自动化范围，需人验
 
 ## 6. 已知未验证风险
@@ -90,7 +92,7 @@ MCP 仍未实现。
 - **ArkUI 渲染层等价**：UI 是重写的，与 Compose 的视觉/交互一致性没测
 - **浮点边界**：52 处 `// F32:` 标记在 TS 转写产物里，合成场景一个都没触发；真实字体度量下可能触发
 - **codemod 是轻量词法实现**：不覆盖模板字面量内部、嵌套对象类型、re-export/namespace import 的跨文件改名（这些进 residual，宁可不改坏）
-- **其余 4 种语言**：只有架构和模板，没有任何真实模块验证
+- **其余 3 种语言（dart / c-cpp / swift）**：只有架构和模板，没有任何真实模块验证；js-ts 已有机制验证（cases/js-ts G1-G4）
 - **WARN 级 arkts-* 解析依赖 hvigor 日志格式**：升级 hvigor 时需同步 lint/probe/explain 三处解析
 
 ## 7. 环境依赖

@@ -14,7 +14,7 @@ Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转�
 5. 不再手工串命令：优先 port；语义转写一次一个模块，上下文只放 pack + 本 skill。
 
 ## 工具状态（2026-11-09 v2）
-✅ 已实现（15 个入口）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / docs-metrics + `scripts/stage-case.mjs`。adapt 规则 3 P0 与 lint 缓存 P1 已由 Lead 复跑；最终以 `docs/review-report.md` 为准。
+✅ 已实现（17 个入口 = 15 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / docs-metrics / mcp-server + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
 所有入口 `--help` exit 0、未知参数 exit 2；port/doctor 已按 fail-closed 收口（空值/缺前置不放过）。
 
 ## 固定命令序列
@@ -39,6 +39,13 @@ node cli/extract-closure.ts --root <project> --entry <file.kt> [--lang jvm] [--o
 node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--max-bytes 200000] [--exclude <glob>] [--json] [--report <path>]
 ```
 读 Markdown 包（文件清单/签名/F32 标记）做转写准备；不要重读整份源码。
+### 3b js-ts 分支（可跳过语义转写）
+```bash
+node cli/extract-closure.ts --root <web> --lang js-ts --entry <entry.ts> --out ../out/closure
+node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
+node cli/gen-golden.ts --lang js-ts --main <harness.mjs> --out out/gen-golden
+```
+golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4；golden/actual 已提交）。真实 Vite/Vue 项目的 `@/` 别名目前记 external，闭包可能偏小。
 ### 4 产 golden（agent 判断场景）
 ```bash
 node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
@@ -71,7 +78,7 @@ node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [-
 ```bash
 node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all --report out/port-report.json [--json] [--continue]
 ```
-**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。
+阶段顺序：analyze→adapt→diff→fidelity→lint→reach→build。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。
 ### 11 构建
 ```bash
 node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]
@@ -83,6 +90,12 @@ node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--
 | 保真 | 100%（逐项全等；MISSING 也算 FAIL） | 回第 5 步，按 DIFF 定位 |
 | ArkTS | lint 0 + 全量可达 0；**含 WARN 级 arkts-*** | explain-errors + rules 修，禁止改语义 |
 | 构建 | BUILD SUCCESSFUL | 查 `rules/pitfalls.md` |
+
+## 发布回归（一条命令）
+```bash
+node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
+```
+5 阶段硬断言：stage 22/4,925、golden sha256、replay 62/62、adapt 43/41/9/9/7、arkts-gate 两种口径（codemod 9 诊断 vs 参考 0 错误 + build）。无 SDK 自动 SKIP arkts-gate；证据变了就 FAIL。
 
 ## 案例复现（外部证据）
 案例依赖外部 `.refs` 的 TS 产物（GPL 派生，不入库）：`node scripts/stage-case.mjs --refs <refs> --case cases/legado`；`--check` 校验 sha256；`cases/*/ts/` 已在 `.gitignore`。

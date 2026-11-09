@@ -212,7 +212,7 @@ test('参数校验与退出码：用法错误 2，闭包目录不存在/不是�
     assert.equal(runCli(['--closure', join(closureDir, 'nope')]).status, 2);
     const fileAsClosure = join(closureDir, 'alpha/Alpha.kt');
     assert.equal(runCli(['--closure', fileAsClosure]).status, 2);
-    assert.equal(runCli(['--closure', closureDir, '--lang', 'js-ts']).status, 2);
+    assert.equal(runCli(['--closure', closureDir, '--lang', 'dart']).status, 2);
     assert.equal(runCli(['--closure', closureDir, '--max-bytes', '0']).status, 2);
     assert.equal(runCli(['--closure', closureDir, '--max-bytes', 'abc']).status, 2);
     assert.equal(runCli(['--closure', closureDir, '--bogus']).status, 2);
@@ -446,4 +446,165 @@ test('输出模式：--json 只打 JSON；--report 与 --json 一致；人类摘
     assert.equal(stdoutMode.status, 0);
     assert.ok(stdoutMode.stdout.startsWith('# 转写上下文包'));
   });
+});
+
+// ---------------------------------------------------------------- js-ts
+
+const WEB_SRC = '/mnt/d/Project/legado-with-MD3/modules/web/src';
+
+const JS_PACK_FILES: { path: string; content: string }[] = [
+  {
+    path: 'src/lib/a.ts',
+    content: [
+      '// F32: 浮点保真标记',
+      'export const ratio = 0.5',
+      '',
+      'export function add(a: number, b: number): number { return a + b }',
+      '',
+      'export interface Shape {',
+      '  area(): number',
+      '}',
+      '',
+      "export type Mode = 'a' | 'b'",
+      '',
+      'export class Widget {',
+      '  constructor(public size: number) {}',
+      '}',
+      '',
+      'export default class Panel {}',
+      '',
+      'const internalNotExported = 1',
+      '',
+      'export async function load(',
+      '  id: string,',
+      '  options: { deep: boolean } = { deep: false },',
+      '): Promise<number> {',
+      '  return internalNotExported + id.length + (options.deep ? 1 : 0)',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'src/plain.js',
+    content: [
+      'export const plain = 1',
+      '',
+      'export default function boot() {',
+      '  return plain',
+      '}',
+      '',
+    ].join('\n'),
+  },
+  { path: 'src/node_modules/dep/index.ts', content: 'export const vendored = 1\n' },
+  { path: 'src/deep/node_modules/dep.ts', content: 'export const vendored = 2\n' },
+];
+
+function withJsPackFixture(fn: (closureDir: string, workDir: string) => void): void {
+  const root = mkdtempSync(join(tmpdir(), 'arkts-jspack-'));
+  const closureDir = join(root, 'closure');
+  const workDir = mkdtempSync(join(tmpdir(), 'arkts-jspack-work-'));
+  mkdirSync(closureDir, { recursive: true });
+  for (const file of JS_PACK_FILES) {
+    const target = join(closureDir, file.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.content, 'utf8');
+  }
+  try {
+    fn(closureDir, workDir);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function jsPackReport(closureDir: string, extra: string[] = []): PackReport {
+  const result = runCli(['--closure', closureDir, '--lang', 'js-ts', '--json', ...extra]);
+  assert.equal(result.status, 0, 'js-ts pack 退出码应为 0，stderr：' + result.stderr);
+  return JSON.parse(result.stdout) as PackReport;
+}
+
+test('js-ts 上下文包：export function/class/interface/type/const、默认导出、多行参数、F32、排除 node_modules', () => {
+  withJsPackFixture((closureDir, workDir) => {
+    const outPath = join(workDir, 'context.md');
+    const result = runCli(['--closure', closureDir, '--lang', 'js-ts', '--out', outPath, '--json']);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout) as PackReport;
+    const markdown = readFileSync(outPath, 'utf8');
+
+    assert.deepEqual(report.files.map((file) => file.path), ['src/lib/a.ts', 'src/plain.js']);
+    assert.equal(report.files.some((file) => file.path.includes('node_modules')), false, 'node_modules 不应被扫描');
+    assert.equal(markdown.includes('node_modules'), false);
+    // a.ts：7 条导出签名；plain.js：2 条；非导出声明不计
+    assert.equal(report.totals.signatures, 9);
+    assert.equal(report.totals.memberSignatures, 0);
+    assert.equal(report.files[0].signatures, 7);
+    assert.equal(report.files[1].signatures, 2);
+
+    // 各类导出形态
+    assert.ok(markdown.includes('export const ratio'));
+    assert.ok(markdown.includes('export function add(a: number, b: number): number'));
+    assert.ok(markdown.includes('export interface Shape'));
+    assert.ok(markdown.includes('export type Mode'));
+    assert.ok(markdown.includes('export class Widget'));
+    assert.ok(markdown.includes('export default class Panel'));
+    // 多行参数折叠成一行、保留返回类型
+    assert.ok(markdown.includes('export async function load(id: string, options: { deep: boolean } = { deep: false }): Promise<number>'));
+    assert.ok(markdown.includes('export const plain'));
+    assert.ok(markdown.includes('export default function boot()'));
+    // 非导出声明不出现；函数体不出现
+    assert.equal(markdown.includes('internalNotExported'), false);
+    // fence 语言标记
+    assert.ok(markdown.includes(FENCE + 'ts'));
+    assert.ok(markdown.includes(FENCE + 'js'));
+
+    // F32：文件:行 + 行内容
+    assert.equal(report.totals.f32, 1);
+    assert.deepEqual(report.f32Markers, [{ file: 'src/lib/a.ts', line: 1, text: '// F32: 浮点保真标记' }]);
+    assert.ok(markdown.includes('## F32 标记（1 处）'));
+    assert.ok(markdown.includes('- src/lib/a.ts:1: // F32: 浮点保真标记'));
+    // 规则链接与 token 口径不变
+    assert.ok(markdown.includes('rules/arkts-restrictions.md'));
+    assert.ok(markdown.includes('adapters/jvm.md'));
+    assert.ok(markdown.includes('bytes / 3.8'));
+  });
+});
+
+test('js-ts 上下文包：确定性 + 分片仍工作', () => {
+  withJsPackFixture((closureDir, workDir) => {
+    const first = runCli(['--closure', closureDir, '--lang', 'js-ts', '--json']);
+    const second = runCli(['--closure', closureDir, '--lang', 'js-ts', '--json']);
+    assert.equal(first.status, 0);
+    assert.equal(second.status, 0);
+    assert.equal(first.stdout, second.stdout);
+
+    const outPath = join(workDir, 'sharded.md');
+    const shardRun = runCli(['--closure', closureDir, '--lang', 'js-ts', '--out', outPath, '--max-bytes', '250', '--json']);
+    assert.equal(shardRun.status, 0, shardRun.stderr);
+    const report = JSON.parse(shardRun.stdout) as PackReport;
+    assert.ok(report.shards.length >= 2, '小阈值应产生多个分片，实际 ' + report.shards.length);
+    const main = readFileSync(outPath, 'utf8');
+    for (const file of report.files) assert.ok(main.includes('| ' + file.path + ' |'));
+    const joined = report.shards.map((shard) => readFileSync(join(dirname(outPath), shard.file), 'utf8')).join('\n');
+    for (const file of report.files) assert.ok(joined.includes('### ' + file.path), '分片未覆盖 ' + file.path);
+    const total = Buffer.byteLength(main, 'utf8') + report.shards.reduce((sum, shard) => sum + shard.bytes, 0);
+    assert.equal(report.totals.bytes, total);
+  });
+});
+
+test('js-ts smoke：modules/web/src 真实上下文包（缺目录时跳过）', { skip: !existsSync(WEB_SRC) }, () => {
+  const result = runCli(['--closure', WEB_SRC, '--lang', 'js-ts', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as PackReport;
+  assert.equal(report.lang, 'js-ts');
+  assert.ok(report.totals.files >= 20, '实测应扫到 20+ 文件，实际 ' + report.totals.files);
+  assert.ok(report.files.some((file) => file.path === 'utils/chapterProgress.ts'));
+  const chapter = report.files.find((file) => file.path === 'utils/chapterProgress.ts');
+  assert.ok((chapter?.signatures ?? 0) >= 1);
+  // utils.ts 里是 export const 箭头函数（多行参数）——签名必须抽到参数
+  const utils = report.files.find((file) => file.path === 'utils/utils.ts');
+  assert.ok((utils?.signatures ?? 0) >= 4);
+  const markdown = runCli(['--closure', WEB_SRC, '--lang', 'js-ts']).stdout;
+  assert.ok(markdown.includes('export const paragraphAtPosition = (paragraphs: ReadonlyArray<'));
+  assert.ok(markdown.includes('export const isNullOrBlank = (string: string | null | undefined | number)'));
+  assert.equal(markdown.includes('node_modules'), false);
 });
