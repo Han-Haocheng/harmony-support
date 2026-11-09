@@ -19,10 +19,14 @@
 ### 第 0 步：分诊（必做，5 分钟）
 
 ```bash
-node cli/analyze-coupling.ts --root <android-project>
+node cli/analyze-coupling.ts --list-langs                    # 支持哪些语言
+node cli/analyze-coupling.ts --root <project> --lang <id>    # 算覆盖率
 ```
 
 输出"可自动覆盖率"。**低于 15% 就不要投入**——UI 才是大头，逻辑转完应用也跑不起来。
+
+语言不在支持矩阵里？先写适配器：`adapters/languages.json` 加一节 + `templates/<lang>-harness/`，
+再拿一个真实模块跑通全流程，结果写进 `cases/`。
 
 ### 第 1 步：抽闭包
 
@@ -81,6 +85,18 @@ node cli/build-hap.ts --project <harmony-project>
 | 保真度 | **100%** | 回第 3 步，按 diff 逐页定位 |
 | ArkTS | **0 错误** | 按规则清单修，禁止改语义 |
 | 构建 | BUILD SUCCESSFUL | 查 pitfalls.md |
+
+## 语言适配器
+
+| 语言 | 状态 | 备注 |
+|---|---|---|
+| jvm（Kotlin/Java） | ✅ 已验证 | 2,900 行 → 100% 保真 |
+| js-ts（RN/小程序/Hybrid） | ⬜ 待接入 | ArkTS 是 TS 超集，可跳过语义转写 |
+| dart（Flutter） | ⬜ 待接入 | 整包迁移优先用 flutter_flutter 重编 |
+| c-cpp（NDK） | ⚠️ 受限 | 只建议纯算法库 |
+| swift（iOS） | ⬜ 待接入 | |
+
+详见 `adapters/README.md`。
 
 ## 已验证案例
 

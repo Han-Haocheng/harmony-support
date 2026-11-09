@@ -1,7 +1,9 @@
 # arkts-port
 
-把 Android（Kotlin/Java）源码级迁移到 HarmonyOS（ArkTS/ArkUI）的**可验证**流水线。
+把**各类源码**（Kotlin/Java、JS/TS、Dart、C/C++、Swift）迁移到 HarmonyOS（ArkTS/ArkUI）的**可验证**流水线。
 目标不是"一键转 HAP"，而是**让每一步转换都有可量化的证据**。
+
+工具与语言无关，语言差异由 `adapters/` 下的适配器提供（见 [adapters/README.md](adapters/README.md)）。
 
 ## 为什么需要它
 
@@ -23,11 +25,23 @@ GitHub 上 `apk2hap`、`kotlin to arkts`、`arkts transpiler` 的搜索结果都
 
 结论：**逻辑可以转，UI/平台必须写**。工具的价值是把"能转的"转干净、转可验证，把"不能转的"标清楚。
 
+## 支持的语言
+
+| 语言 | 出 golden | 语义转写 | 状态 |
+|---|---|---|---|
+| **Kotlin / Java（JVM）** | ✅ kotlinc | Kotlin → TS | ✅ **已验证** |
+| **JS / TS（RN、小程序、Hybrid）** | ✅ node | 可跳过（ArkTS 是 TS 超集） | ⬜ 待接入 |
+| **Dart（Flutter）** | ✅ dart | Dart → TS | ⬜ 待接入 |
+| **C / C++（NDK）** | ✅ clang | C → TS | ⚠️ 受限（只建议纯算法库） |
+| **Swift（iOS）** | ✅ swiftc | Swift → TS | ⬜ 待接入 |
+| C#（Unity） | ❌ | — | 不适用（走 Unity 官方鸿蒙支持） |
+| 闭源/混淆 APK | ❌ | — | 不适用（法律风险） |
+
 ## 流水线
 
 ```
-上游源码
-   │ ① analyze-coupling   算可自动覆盖率，决定值不值得做
+上游源码（任意受支持语言）
+   │ ① analyze-coupling   算可自动覆盖率（--lang 选语言），决定值不值得做
    ▼
 依赖闭包
    │ ② extract-closure    抽出无平台依赖的最小闭包
@@ -52,6 +66,7 @@ HAP
 
 ```
 cli/                确定性工具（人、CI、MCP 共用）
+adapters/           语言适配器（耦合正则、golden 运行方式）
 rules/              ArkTS 限制清单、踩坑、API 映射
 skills/arkts-port/  流程化说明（给 agent 用）
 cases/              已验证案例的可复现记录
@@ -61,8 +76,11 @@ templates/          各类模板（golden harness 等）
 ## 快速开始
 
 ```bash
-# 1. 先算值不值得转
-node cli/analyze-coupling.ts --root /path/to/android/project
+# 0. 看支持哪些语言
+node cli/analyze-coupling.ts --list-langs
+
+# 1. 先算值不值得转（不给 --lang 时按扩展名自动识别）
+node cli/analyze-coupling.ts --root /path/to/project --lang jvm
 
 # 2. 有 golden 之后做保真度比对
 node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual actual.json
@@ -81,7 +99,8 @@ node cli/build-hap.ts --project /path/to/harmony
 
 - **UI 层不自动**：Compose → ArkUI 是重写，工具只保证逻辑层
 - **只有能"跑出 golden"的模块才可信**：不能执行的模块（渲染、手势）不进流水线
-- **v1 只覆盖 JVM 系**（Kotlin/Java）。JS/TS 方向后续加（ArkTS 是 TS 超集，适配成本最低）
+- **当前只有 JVM 系有验证案例**；其余语言的适配器是规划态，接口已留好但未跑通真实模块
+- **不是所有源码都适合转**：判断标准是「能不能跑出 golden」。跑不起来的（UI、渲染、手势）不进流水线
 
 ## 实现状态（诚实清单）
 
