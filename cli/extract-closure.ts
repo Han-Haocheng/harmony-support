@@ -1,0 +1,1220 @@
+#!/usr/bin/env node
+/**
+ * 抽取 JVM（Kotlin / Java）依赖闭包：从 entry 出发做传递闭包，把「能编译的纯逻辑」和
+ * 「必须人工处理的平台耦合」分开，输出机器可读报告。对应流水线第 ② 步。
+ *
+ * 用法：
+ *   node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]
+ *        [--out <dir>] [--report <path.json>] [--json] [--no-package-complete]
+ *   node cli/extract-closure.ts --help
+ *
+ * 退出码：0 成功（unresolved 非空仍为 0，但一定会报告）；1 entry 不存在/无法解析；2 参数错误。
+ *
+ * 分类：
+ *   include  闭包内的纯逻辑文件（--out 时按原相对路径复制）
+ *   coupled  命中 adapters/languages.json 的 platformPatterns，记为 boundary，不再深入
+ *   test     测试源集（src/test、src/androidTest、src/ohosTest、test/、androidTest/），不进闭包
+ *   平台 import 只被注解使用（如 @Stable）或完全未使用 → 记入 removableImports，不算耦合
+ *   （对应 adapters/jvm.md「只用到注解的 → 去掉注解」）
+ *
+ * 同包引用：Kotlin/Java 同 package 的符号可以不带 import 直接用，正则穷举不可靠，
+ * 所以默认做 package 补全 —— 闭包只要碰到某个 package 的纯逻辑文件，就把该 package 其余的
+ * 纯逻辑文件一并纳入，保证抽出的闭包可编译。--no-package-complete 退回严格引用闭包（更小，可能缺同包符号）。
+ *
+ * 限制（诚实边界）：不做类型推断；不解析字符串字面量内的符号；Kotlin 只展开带花括号的模板表达式；
+ * 不展开 "$name" 简单模板；对完全限定名（inline FQN，如 io.x.Y.z()）不做引用解析。
+ */
+import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, copyFileSync, statSync, unlinkSync, rmdirSync } from 'node:fs';
+import { dirname, join, relative, resolve, extname, isAbsolute, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// ---------------------------------------------------------------- 类型
+
+export interface LangConfig {
+  name: string;
+  extensions: string[];
+  platformPatterns: string[];
+  goldenRunner: string;
+  harnessTemplate: string;
+  semanticStage: string;
+  status: string;
+  note?: string;
+}
+
+export interface ImportRef {
+  /** import 的完整限定名（star import 保留尾部 .*） */
+  fqn: string;
+  star: boolean;
+  alias: string | null;
+  line: number;
+}
+
+export interface Decl {
+  name: string;
+  kind: 'class' | 'interface' | 'object' | 'enum' | 'typealias' | 'fun' | 'val' | 'var' | 'annotation';
+  line: number;
+  visibility: 'public' | 'private';
+}
+
+export interface PlatformHit {
+  line: number;
+  text: string;
+  patternIndex: number;
+  fqn: string | null;
+}
+
+export interface RemovableImport {
+  symbol: string;
+  usage: 'annotation-only' | 'unused';
+}
+
+export interface FileInfo {
+  rel: string;
+  pkg: string;
+  imports: ImportRef[];
+  decls: Decl[];
+  loc: number;
+  isTest: boolean;
+  coupled: boolean;
+  platformHits: PlatformHit[];
+  removable: RemovableImport[];
+}
+
+export type Via = 'entry' | 'import' | 'star-import' | 'same-package' | 'package-peer';
+
+export interface Dep {
+  rel: string;
+  via: Via;
+  symbol: string | null;
+}
+
+export interface ProjectIndex {
+  root: string;
+  lang: string;
+  cfg: LangConfig;
+  files: Map<string, FileInfo>;
+  byPkg: Map<string, Map<string, string[]>>;
+  byQualified: Map<string, string[]>;
+  byFileKey: Map<string, string[]>;
+  packages: Set<string>;
+  scanned: number;
+  /** 本工程独占的标识符缓存（按 index 作用域化，避免连续跑两个 root 时串味）。 */
+  identCache: Map<string, Set<string>>;
+}
+
+export interface FileRow {
+  path: string;
+  loc: number;
+  role: 'include' | 'coupled' | 'test';
+  coupled: boolean;
+  pkg: string;
+  vias: Via[];
+}
+
+export interface BoundaryDeclaration {
+  name: string;
+  kind: Decl['kind'];
+  line: number;
+  /** 闭包是否真的需要它（false = 与需要的声明同处耦合文件、抽模块时可一并评估） */
+  needed: boolean;
+}
+
+export interface BoundaryRow {
+  file: string;
+  reason: string;
+  evidence: string[];
+  patterns: number[];
+  /** 闭包需要的声明（= 手工抽模块必须带出的最小集合） */
+  symbols: Decl[];
+  /** 该耦合文件的全部 public 顶层声明，needed 标记是否被闭包需要 */
+  declarations: BoundaryDeclaration[];
+  neededBy: { file: string; symbols: string[] }[];
+}
+
+export interface UnresolvedRow {
+  symbol: string;
+  fromFile: string;
+  reason: string;
+  kind: 'external' | 'internal';
+}
+
+export interface ManualExtractionRow {
+  symbol: string;
+  kind: Decl['kind'];
+  declaredIn: string;
+  neededBy: string[];
+  reason: string;
+}
+
+export interface ClosureReport {
+  entry: string;
+  entryPackage: string;
+  root: string;
+  lang: string;
+  packageComplete: boolean;
+  files: FileRow[];
+  totals: {
+    files: number;
+    loc: number;
+    include: number;
+    coupled: number;
+    test: number;
+    includeLoc: number;
+    coupledLoc: number;
+  };
+  boundaries: BoundaryRow[];
+  unresolved: UnresolvedRow[];
+  removableImports: { symbol: string; fromFile: string; usage: 'annotation-only' | 'unused' }[];
+  manualExtractions: ManualExtractionRow[];
+  scannedFiles: number;
+}
+
+export interface ExtractOptions {
+  root: string;
+  entry: string;
+  lang?: string;
+  packageComplete?: boolean;
+}
+
+// ---------------------------------------------------------------- 常量
+
+const LANG_CONFIG_PATH = fileURLToPath(new URL('../adapters/languages.json', import.meta.url));
+
+/** 已实现解析器的语言。契约要求 jvm；其它语言等适配器实现后再接。 */
+const SUPPORTED_LANGS = ['jvm'];
+
+const SKIP_DIR_NAMES = new Set([
+  'build', 'out', 'dist', 'target', 'node_modules', '.git', '.gradle', '.idea', '.hvigor',
+  'oh_modules', '.cxx', 'coverage', '.direnv', '.kotlin', 'generated',
+]);
+
+/** 测试源集目录名。生产闭包永不进入；entry 落在测试源集时仍可解析，但角色记 test。 */
+const TEST_DIR_NAMES = new Set(['test', 'tests', 'androidTest', 'ohosTest', 'testFixtures']);
+
+const DECL_MODIFIERS = [
+  'public', 'private', 'protected', 'internal', 'open', 'abstract', 'sealed', 'data', 'enum',
+  'annotation', 'value', 'inline', 'expect', 'actual', 'final', 'const', 'lateinit', 'override',
+  'suspend', 'operator', 'infix', 'tailrec', 'external', 'vararg', 'static', 'transient',
+  'volatile', 'native', 'synchronized', 'default', 'strictfp', 'noinline', 'crossinline', 'reified',
+];
+
+const MODIFIER_PREFIX = '(?:(?:' + DECL_MODIFIERS.join('|') + ')\\s+)*';
+
+const DECL_RE = new RegExp(
+  '^(' + MODIFIER_PREFIX + ')' +
+  '((?:@[A-Za-z_][A-Za-z0-9_]*(?:\\s*\\([^)]*\\))?\\s+)*)' +
+  '(class|interface|object|typealias|fun|val|var|record)\\s+([\\s\\S]+)$',
+);
+
+const IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/g;
+
+const BACKTICK = String.fromCharCode(96);
+
+// ---------------------------------------------------------------- 源码预处理
+
+/**
+ * 把注释与字符串字面量的内容替换成空格（长度、换行不变），保留 Kotlin/Java 的
+ * 带花括号模板表达式（里面是代码）。注释嵌套按 Kotlin 规则处理（Java 不嵌套，嵌套化处理无害）。
+ */
+export function stripCommentsAndStrings(src: string): string {
+  const out: string[] = new Array(src.length);
+  for (let k = 0; k < src.length; k++) out[k] = src[k];
+  const n = src.length;
+  const blank = (k: number): void => {
+    if (k < n && src[k] !== '\n' && src[k] !== '\r') out[k] = ' ';
+  };
+  type Frame = { kind: 'code' | 'str' | 'raw' | 'char'; braces: number };
+  const frames: Frame[] = [{ kind: 'code', braces: 0 }];
+  let i = 0;
+  while (i < n) {
+    const top = frames[frames.length - 1];
+    const ch = src[i];
+    const next = i + 1 < n ? src[i + 1] : '';
+    if (top.kind === 'code') {
+      if (ch === '/' && next === '/') {
+        while (i < n && src[i] !== '\n') { blank(i); i++; }
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        let depth = 0;
+        while (i < n) {
+          if (src[i] === '/' && src[i + 1] === '*') { depth++; blank(i); blank(i + 1); i += 2; continue; }
+          if (src[i] === '*' && src[i + 1] === '/') {
+            depth--; blank(i); blank(i + 1); i += 2;
+            if (depth === 0) break;
+            continue;
+          }
+          blank(i); i++;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        if (src[i + 1] === '"' && src[i + 2] === '"') {
+          frames.push({ kind: 'raw', braces: 0 }); blank(i); blank(i + 1); blank(i + 2); i += 3; continue;
+        }
+        frames.push({ kind: 'str', braces: 0 }); blank(i); i++; continue;
+      }
+      if (ch === "'") { frames.push({ kind: 'char', braces: 0 }); blank(i); i++; continue; }
+      if (ch === '{') { top.braces++; i++; continue; }
+      if (ch === '}') {
+        if (top.braces > 0) { top.braces--; i++; continue; }
+        if (frames.length > 1) { frames.pop(); blank(i); i++; continue; }
+        i++; continue;
+      }
+      i++; continue;
+    }
+    if (top.kind === 'str' || top.kind === 'char') {
+      if (ch === '\\') { blank(i); blank(i + 1); i += 2; continue; }
+      if (top.kind === 'str' && ch === '"') { frames.pop(); blank(i); i++; continue; }
+      if (top.kind === 'char' && ch === "'") { frames.pop(); blank(i); i++; continue; }
+      if (top.kind === 'str' && ch === '$' && next === '{') {
+        blank(i); blank(i + 1); i += 2; frames.push({ kind: 'code', braces: 0 }); continue;
+      }
+      blank(i); i++; continue;
+    }
+    // raw string（三引号）
+    if (ch === '$' && next === '{') {
+      blank(i); blank(i + 1); i += 2; frames.push({ kind: 'code', braces: 0 }); continue;
+    }
+    if (ch === '"' && src[i + 1] === '"' && src[i + 2] === '"') {
+      frames.pop(); blank(i); blank(i + 1); blank(i + 2); i += 3; continue;
+    }
+    blank(i); i++; continue;
+  }
+  return out.join('');
+}
+
+/** 行首下标表，用于把字符下标换成行号。 */
+function lineStarts(code: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < code.length; i++) if (code[i] === '\n') starts.push(i + 1);
+  return starts;
+}
+
+function lineAt(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid; else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+/** 物理行数（与 wc -l 对齐：末尾换行不多算一行）。 */
+export function countLines(src: string): number {
+  if (src.length === 0) return 0;
+  let n = 1;
+  for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 10) n++;
+  if (src.endsWith('\n')) n--;
+  return n;
+}
+
+function stripLeadingGenerics(text: string): string {
+  if (text[0] !== '<') return text;
+  let depth = 0;
+  let i = 0;
+  for (; i < text.length; i++) {
+    if (text[i] === '<') depth++;
+    else if (text[i] === '>') { depth--; if (depth === 0) { i++; break; } }
+  }
+  return text.slice(i).trimStart();
+}
+
+function identifierOf(text: string): string | null {
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith(BACKTICK)) {
+    const end = trimmed.indexOf(BACKTICK, 1);
+    if (end > 1) return trimmed.slice(1, end);
+    return null;
+  }
+  const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(trimmed);
+  return m ? m[0] : null;
+}
+
+function nameOfCallable(rest: string): string | null {
+  const text = stripLeadingGenerics(rest.trim());
+  const cut = text.search(/[(=:{ \t]/);
+  const signature = cut === -1 ? text : text.slice(0, cut);
+  const parts = signature.split('.');
+  return identifierOf(parts[parts.length - 1].trim());
+}
+
+function nameOfProperty(rest: string): string | null {
+  const text = rest.trim();
+  if (text.startsWith('(')) return null; // 解构声明
+  const cut = text.search(/[=:( \t]/);
+  const spec = cut === -1 ? text : text.slice(0, cut);
+  const parts = spec.split('.');
+  return identifierOf(parts[parts.length - 1].trim());
+}
+
+function kindFromKeyword(keyword: string, modifiers: string): Decl['kind'] {
+  if (keyword === 'class') {
+    if (/\benum\b/.test(modifiers)) return 'enum';
+    if (/\bannotation\b/.test(modifiers)) return 'annotation';
+    return 'class';
+  }
+  if (keyword === 'record') return 'class';
+  if (keyword === 'interface') return 'interface';
+  if (keyword === 'object') return 'object';
+  if (keyword === 'typealias') return 'typealias';
+  if (keyword === 'fun') return 'fun';
+  if (keyword === 'val') return 'val';
+  return 'var';
+}
+
+/** 解析一行顶层声明；不是声明返回 null。 */
+function parseDeclLine(line: string): Decl | null {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return null;
+  const modifierMatch = new RegExp('^' + MODIFIER_PREFIX).exec(trimmed);
+  const modifiers = modifierMatch ? modifierMatch[0] : '';
+  const afterModifiers = trimmed.slice(modifiers.length);
+  if (afterModifiers.startsWith('@interface')) {
+    const name = identifierOf(afterModifiers.slice('@interface'.length));
+    if (!name) return null;
+    return { name, kind: 'annotation', line: 0, visibility: /\bprivate\b/.test(modifiers) ? 'private' : 'public' };
+  }
+  if (trimmed.startsWith('@')) return null; // 注解行（声明在别的行）
+  if (/^(package|import)\s/.test(trimmed)) return null;
+  const m = DECL_RE.exec(trimmed);
+  if (!m) return null;
+  const keyword = m[3];
+  let rest = m[4];
+  let kind = kindFromKeyword(keyword, modifiers);
+  if (keyword === 'fun' && /^interface\s+/.test(rest)) {
+    kind = 'interface';
+    rest = rest.replace(/^interface\s+/, '');
+  }
+  const name = kind === 'fun' ? nameOfCallable(rest)
+    : (kind === 'val' || kind === 'var') ? nameOfProperty(rest)
+      : identifierOf(rest);
+  if (!name) return null;
+  const visibility = /\bprivate\b/.test(modifiers) ? 'private' : 'public';
+  return { name, kind, line: 0, visibility };
+}
+
+export function isTestPath(rel: string): boolean {
+  for (const part of rel.split('/')) if (TEST_DIR_NAMES.has(part)) return true;
+  return false;
+}
+
+function isImportLine(line: string): boolean {
+  return /^[ \t]*import\s+/.test(line);
+}
+
+/** import 路径：a.b.C 或 a.b.*（每段都要以字母/下划线开头，末段允许 *）。 */
+const IMPORT_PATH = '[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_*][A-Za-z0-9_]*)*';
+
+function importFqn(line: string): string | null {
+  const m = new RegExp('^[ \\t]*import\\s+(?:static\\s+)?(' + IMPORT_PATH + ')').exec(line);
+  return m ? m[1] : null;
+}
+
+/** 符号名是 ASCII 标识符，只需转义正则元字符（不含大括号，避免模板字面量歧义）。 */
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+}
+
+/** 只在注解位置（或完全未使用）出现的符号 → 去掉注解/删 import 即可，不算平台耦合。 */
+function removableUsage(codeWithoutImports: string, simpleName: string): RemovableImport | null {
+  const name = escapeRe(simpleName);
+  const usage = new RegExp('\\b' + name + '\\b', 'g');
+  const total = (codeWithoutImports.match(usage) ?? []).length;
+  if (total === 0) return { symbol: simpleName, usage: 'unused' };
+  const annotated = new RegExp('@(?:[A-Za-z_][A-Za-z0-9_]*:)?\\s*' + name + '\\b', 'g');
+  const annotations = (codeWithoutImports.match(annotated) ?? []).length;
+  if (annotations === total) return { symbol: simpleName, usage: 'annotation-only' };
+  return null;
+}
+
+export interface CouplingResult {
+  coupled: boolean;
+  hits: PlatformHit[];
+  removable: RemovableImport[];
+}
+
+export function evaluateCoupling(code: string, cfg: LangConfig): CouplingResult {
+  const lines = code.split('\n');
+  const codeWithoutImports = lines.filter((line) => !isImportLine(line)).join('\n');
+  const patterns = cfg.platformPatterns.map((pattern) => new RegExp(pattern));
+  const hits: PlatformHit[] = [];
+  const removable = new Map<string, RemovableImport>();
+  for (let pi = 0; pi < patterns.length; pi++) {
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      if (line.trim().length === 0) continue;
+      if (!patterns[pi].test(line)) continue;
+      const text = line.trim();
+      const fqn = isImportLine(line) ? importFqn(line) : null;
+      hits.push({ line: li + 1, text, patternIndex: pi, fqn });
+      if (fqn) {
+        const simple = fqn.split('.').pop() ?? '';
+        if (simple && simple !== '*' && !removable.has(fqn)) {
+          const usage = removableUsage(codeWithoutImports, simple);
+          if (usage) removable.set(fqn, { symbol: fqn, usage: usage.usage });
+        }
+      }
+    }
+  }
+  let nonImportHit = false;
+  const hardImports = new Set<string>();
+  for (const hit of hits) {
+    if (hit.fqn === null) { nonImportHit = true; continue; }
+    if (!removable.has(hit.fqn)) hardImports.add(hit.fqn);
+  }
+  const removableOut = [...removable.values()].filter((item) => !hardImports.has(item.symbol));
+  return { coupled: nonImportHit || hardImports.size > 0, hits, removable: removableOut };
+}
+
+/** 解析单个文件：package / imports / 顶层声明（带行号与可见性）/ 耦合判定。 */
+export function parseSource(rel: string, src: string, cfg: LangConfig): FileInfo {
+  const code = stripCommentsAndStrings(src);
+  const starts = lineStarts(code);
+  const pkgMatch = /^[ \t]*package\s+([A-Za-z_][A-Za-z0-9_.]*)/m.exec(code);
+  const pkg = pkgMatch ? pkgMatch[1] : '';
+
+  const imports: ImportRef[] = [];
+  const importRe = new RegExp('^[ \\t]*import\\s+(?:static\\s+)?(' + IMPORT_PATH + ')(?:\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*))?', 'gm');
+  let m: RegExpExecArray | null;
+  while ((m = importRe.exec(code)) !== null) {
+    const fqn = m[1];
+    imports.push({ fqn, star: fqn.endsWith('.*'), alias: m[2] ?? null, line: lineAt(starts, m.index) });
+  }
+
+  const lines = code.split('\n');
+  const decls: Decl[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (braceDepth === 0 && parenDepth === 0) {
+      const decl = parseDeclLine(line);
+      if (decl) { decl.line = li + 1; decls.push(decl); }
+    }
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = braceDepth > 0 ? braceDepth - 1 : 0;
+      else if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = parenDepth > 0 ? parenDepth - 1 : 0;
+    }
+  }
+
+  const coupling = evaluateCoupling(code, cfg);
+  return {
+    rel, pkg, imports, decls, loc: countLines(src), isTest: isTestPath(rel),
+    coupled: coupling.coupled, platformHits: coupling.hits, removable: coupling.removable,
+  };
+}
+
+// ---------------------------------------------------------------- 工程扫描与索引
+
+function walkSourceFiles(root: string, exts: Set<string>): string[] {
+  const out: string[] = [];
+  const stack: string[] = [''];
+  while (stack.length > 0) {
+    const relDir = stack.pop() as string;
+    const absDir = relDir === '' ? root : join(root, relDir);
+    let entries;
+    try { entries = readdirSync(absDir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const relPath = relDir === '' ? entry.name : relDir + '/' + entry.name;
+      if (entry.isDirectory()) {
+        if (!SKIP_DIR_NAMES.has(entry.name)) stack.push(relPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!exts.has(extname(entry.name).toLowerCase())) continue;
+      out.push(relPath);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+export function loadLangConfig(lang: string): LangConfig {
+  if (!existsSync(LANG_CONFIG_PATH)) throw new Error('找不到 adapters/languages.json：' + LANG_CONFIG_PATH);
+  const all = JSON.parse(readFileSync(LANG_CONFIG_PATH, 'utf8')) as Record<string, LangConfig>;
+  const cfg = all[lang];
+  if (!cfg) throw new Error('未知语言：' + lang + '（可用：' + Object.keys(all).join(', ') + '）');
+  return cfg;
+}
+
+export function scanProject(root: string, lang: string): ProjectIndex {
+  const cfg = loadLangConfig(lang);
+  const exts = new Set(cfg.extensions.map((item) => item.toLowerCase()));
+  const rels = walkSourceFiles(root, exts);
+  const files = new Map<string, FileInfo>();
+  const byPkg = new Map<string, Map<string, string[]>>();
+  const byQualified = new Map<string, string[]>();
+  const byFileKey = new Map<string, string[]>();
+  const packages = new Set<string>();
+  const push = (map: Map<string, string[]>, key: string, rel: string): void => {
+    const list = map.get(key);
+    if (list) { if (!list.includes(rel)) list.push(rel); } else map.set(key, [rel]);
+  };
+  for (const rel of rels) {
+    let src: string;
+    try { src = readFileSync(join(root, rel), 'utf8'); } catch { continue; }
+    const info = parseSource(rel, src, cfg);
+    files.set(rel, info);
+    if (info.pkg) packages.add(info.pkg);
+    let pkgMap = byPkg.get(info.pkg);
+    if (!pkgMap) { pkgMap = new Map<string, string[]>(); byPkg.set(info.pkg, pkgMap); }
+    const base = rel.split('/').pop() as string;
+    const fileBase = base.slice(0, base.length - extname(base).length);
+    if (info.pkg) push(byFileKey, info.pkg.replace(/\./g, '/') + '/' + fileBase, rel);
+    for (const decl of info.decls) {
+      if (decl.visibility === 'private') continue;
+      push(pkgMap, decl.name, rel);
+      if (info.pkg) push(byQualified, info.pkg + '.' + decl.name, rel);
+    }
+  }
+  for (const nameMap of byPkg.values()) for (const list of nameMap.values()) list.sort();
+  return { root, lang, cfg, files, byPkg, byQualified, byFileKey, packages, scanned: files.size, identCache: new Map() };
+}
+
+function chooseFile(rels: string[] | undefined, index: ProjectIndex, fromRel: string): string | null {
+  if (!rels || rels.length === 0) return null;
+  const prod = rels.filter((rel) => {
+    const info = index.files.get(rel);
+    return info !== undefined && !info.isTest;
+  });
+  if (prod.length === 0) return null;
+  if (prod.length === 1) return prod[0];
+  const fromPkg = index.files.get(fromRel)?.pkg;
+  const samePkg = prod.filter((rel) => index.files.get(rel)?.pkg === fromPkg).sort();
+  if (samePkg.length > 0) return samePkg[0];
+  return prod.slice().sort()[0];
+}
+
+export interface Resolution {
+  rel: string;
+  how: 'symbol' | 'member' | 'file';
+}
+
+export function resolveImport(index: ProjectIndex, fqn: string, fromRel: string): Resolution | null {
+  const direct = chooseFile(index.byQualified.get(fqn), index, fromRel);
+  if (direct) return { rel: direct, how: 'symbol' };
+  const parts = fqn.split('.');
+  for (let k = parts.length - 1; k >= 1; k--) {
+    const qual = parts.slice(0, k).join('.');
+    const hit = chooseFile(index.byQualified.get(qual), index, fromRel);
+    if (hit) return { rel: hit, how: 'member' };
+  }
+  const fileKey = parts.slice(0, -1).join('/') + '/' + parts[parts.length - 1];
+  const byFile = chooseFile(index.byFileKey.get(fileKey), index, fromRel);
+  if (byFile) return { rel: byFile, how: 'file' };
+  return null;
+}
+
+function identifiersOf(index: ProjectIndex, rel: string): Set<string> {
+  // 缓存挂在 index 上：同一个 root 重复抽取可以命中，换 root 不会读到别的工程的文件内容
+  const cached = index.identCache.get(rel);
+  if (cached) return cached;
+  let src = '';
+  try { src = readFileSync(join(index.root, rel), 'utf8'); } catch { /* 读不到按空处理 */ }
+  const idents = new Set<string>();
+  const code = stripCommentsAndStrings(src);
+  let m: RegExpExecArray | null;
+  IDENT_RE.lastIndex = 0;
+  while ((m = IDENT_RE.exec(code)) !== null) idents.add(m[0]);
+  index.identCache.set(rel, idents);
+  return idents;
+}
+
+// ---------------------------------------------------------------- 闭包
+
+function sortVias(set: Set<Via>): Via[] {
+  const order: Via[] = ['entry', 'import', 'star-import', 'same-package', 'package-peer'];
+  return order.filter((via) => set.has(via));
+}
+
+export function extractClosure(index: ProjectIndex, entryRel: string, options: ExtractOptions): ClosureReport {
+  const packageComplete = options.packageComplete !== false;
+  const entryInfo = index.files.get(entryRel);
+  if (!entryInfo) throw new Error('entry 不在工程索引里：' + entryRel + '（检查 --root 与扩展名）');
+  if (!entryInfo.pkg) throw new Error('无法解析 entry：缺少 package 声明 —— ' + entryRel);
+
+  const rows = new Map<string, FileRow>();
+  const vias = new Map<string, Set<Via>>();
+  const edges: { from: string; to: string; via: Via; symbol: string | null }[] = [];
+  const unresolved: UnresolvedRow[] = [];
+  const unresolvedSeen = new Set<string>();
+  const removableImports: { symbol: string; fromFile: string; usage: 'annotation-only' | 'unused' }[] = [];
+  const queue: string[] = [entryRel];
+  const visited = new Set<string>();
+  const completedPkgs = new Set<string>();
+
+  const addVia = (rel: string, via: Via): void => {
+    const set = vias.get(rel) ?? new Set<Via>();
+    set.add(via);
+    vias.set(rel, set);
+  };
+  addVia(entryRel, 'entry');
+
+  const addUnresolved = (row: UnresolvedRow): void => {
+    const key = row.fromFile + '\u0000' + row.symbol;
+    if (unresolvedSeen.has(key)) return;
+    unresolvedSeen.add(key);
+    unresolved.push(row);
+  };
+
+  const isInternalLike = (fqn: string, fromFile: string): boolean => {
+    const parts = fqn.split('.');
+    for (let k = parts.length - 1; k >= 2; k--) {
+      if (index.packages.has(parts.slice(0, k).join('.'))) return true;
+    }
+    const fromPkg = index.files.get(fromFile)?.pkg ?? '';
+    const fromParts = fromPkg.split('.');
+    if (fromParts.length >= 3) {
+      const head = fromParts.slice(0, 3).join('.');
+      if (fqn === head || fqn.startsWith(head + '.')) return true;
+    }
+    return false;
+  };
+
+  const directDeps = (rel: string, info: FileInfo): Dep[] => {
+    const idents = identifiersOf(index, rel);
+    const deps: Dep[] = [];
+    const seen = new Set<string>();
+    const add = (target: string, via: Via, symbol: string | null): void => {
+      if (target === rel) return;
+      const key = target + '\u0000' + via + '\u0000' + (symbol ?? '');
+      if (seen.has(key)) return;
+      seen.add(key);
+      deps.push({ rel: target, via, symbol });
+    };
+    for (const imp of info.imports) {
+      if (imp.star) {
+        const pkg = imp.fqn.slice(0, -2);
+        const names = index.byPkg.get(pkg);
+        if (names) {
+          const used = [...names.keys()].filter((name) => idents.has(name)).sort();
+          let expanded = 0;
+          for (const name of used) {
+            const target = chooseFile(names.get(name), index, rel);
+            if (target && target !== rel) { add(target, 'star-import', name); expanded++; }
+          }
+          if (expanded === 0) {
+            addUnresolved({
+              symbol: imp.fqn, fromFile: rel, kind: 'internal',
+              reason: 'star import 未展开出任何被使用的工程内符号（' + pkg + '）',
+            });
+          }
+          continue;
+        }
+        const kind = isInternalLike(pkg + '.X', rel) ? 'internal' : 'external';
+        addUnresolved({
+          symbol: imp.fqn, fromFile: rel, kind,
+          reason: kind === 'internal' ? '工程内包未收录（' + pkg + '）' : '外部依赖（' + pkg + '）',
+        });
+        continue;
+      }
+      const resolution = resolveImport(index, imp.fqn, rel);
+      if (resolution) {
+        add(resolution.rel, 'import', imp.fqn.split('.').pop() as string);
+        continue;
+      }
+      if (info.removable.some((item) => item.symbol === imp.fqn)) continue;
+      const kind = isInternalLike(imp.fqn, rel) ? 'internal' : 'external';
+      addUnresolved({
+        symbol: imp.fqn, fromFile: rel, kind,
+        reason: kind === 'internal'
+          ? '工程内包存在，但符号未在索引中找到（可解析的内部符号不应出现在这里）'
+          : '外部依赖（' + imp.fqn.split('.').slice(0, 2).join('.') + '）',
+      });
+    }
+    const ownNames = new Set(info.decls.map((decl) => decl.name));
+    const samePkg = index.byPkg.get(info.pkg);
+    if (samePkg) {
+      for (const name of [...samePkg.keys()].sort()) {
+        if (ownNames.has(name)) continue;
+        if (!idents.has(name)) continue;
+        const target = chooseFile(samePkg.get(name), index, rel);
+        if (target) add(target, 'same-package', name);
+      }
+    }
+    return deps;
+  };
+
+  while (queue.length > 0) {
+    const rel = queue.shift() as string;
+    if (visited.has(rel)) continue;
+    visited.add(rel);
+    const info = index.files.get(rel);
+    if (!info) continue;
+    const isEntry = rel === entryRel;
+    // 测试源集文件角色记 test（即使它是 entry，也仍要展开依赖，便于看清测试入口的引用面）
+    const role: FileRow['role'] = info.isTest
+      ? 'test'
+      : (info.coupled && !isEntry ? 'coupled' : 'include');
+    rows.set(rel, { path: rel, loc: info.loc, role, coupled: info.coupled, pkg: info.pkg, vias: [] });
+    const descend = role === 'include' || (role === 'test' && isEntry);
+    if (!descend) continue;
+
+    for (const item of info.removable) removableImports.push({ symbol: item.symbol, fromFile: rel, usage: item.usage });
+    const deps = directDeps(rel, info);
+    for (const dep of deps) {
+      edges.push({ from: rel, to: dep.rel, via: dep.via, symbol: dep.symbol });
+      addVia(dep.rel, dep.via);
+      if (!visited.has(dep.rel)) queue.push(dep.rel);
+    }
+    if (packageComplete) {
+      const pkgs = [info.pkg];
+      for (const dep of deps) {
+        const depInfo = index.files.get(dep.rel);
+        if (depInfo && !depInfo.coupled && !depInfo.isTest) pkgs.push(depInfo.pkg);
+      }
+      for (const pkg of pkgs) {
+        if (completedPkgs.has(pkg)) continue;
+        completedPkgs.add(pkg);
+        const names = index.byPkg.get(pkg);
+        if (!names) continue;
+        for (const name of [...names.keys()].sort()) {
+          for (const peer of names.get(name) as string[]) {
+            const peerInfo = index.files.get(peer);
+            if (!peerInfo || peerInfo.coupled || peerInfo.isTest) continue;
+            if (visited.has(peer)) continue;
+            addVia(peer, 'package-peer');
+            queue.push(peer);
+          }
+        }
+      }
+    }
+  }
+
+  const files = [...rows.values()].sort((a, b) => a.path.localeCompare(b.path));
+  for (const row of files) row.vias = sortVias(vias.get(row.path) ?? new Set<Via>());
+
+  const boundaries: BoundaryRow[] = [];
+  for (const row of files) {
+    if (row.role !== 'coupled') continue;
+    const info = index.files.get(row.path) as FileInfo;
+    const removableSet = new Set(info.removable.map((item) => item.symbol));
+    const hardHits = info.platformHits.filter((hit) => hit.fqn === null || !removableSet.has(hit.fqn));
+    const evidence = [...new Set(hardHits.map((hit) => hit.text))].sort();
+    const patterns = [...new Set(hardHits.map((hit) => hit.patternIndex))].sort((a, b) => a - b);
+    const fqns = [...new Set(hardHits.map((hit) => hit.fqn).filter((fqn): fqn is string => fqn !== null))].sort();
+    const nonImport = hardHits.filter((hit) => hit.fqn === null);
+    const symbolNames = new Set<string>();
+    const byFile = new Map<string, Set<string>>();
+    for (const edge of edges) {
+      if (edge.to !== row.path || edge.symbol === null) continue;
+      symbolNames.add(edge.symbol);
+      const set = byFile.get(edge.from) ?? new Set<string>();
+      set.add(edge.symbol);
+      byFile.set(edge.from, set);
+    }
+    const symbols = info.decls.filter((decl) => symbolNames.has(decl.name)).sort((a, b) => a.line - b.line);
+    const declarations: BoundaryDeclaration[] = info.decls
+      .filter((decl) => decl.visibility === 'public')
+      .sort((a, b) => a.line - b.line)
+      .map((decl) => ({ name: decl.name, kind: decl.kind, line: decl.line, needed: symbolNames.has(decl.name) }));
+    const neededBy: { file: string; symbols: string[] }[] = [];
+    for (const from of [...byFile.keys()].sort()) {
+      neededBy.push({ file: from, symbols: [...(byFile.get(from) as Set<string>)].sort() });
+    }
+    const reasonParts: string[] = [];
+    if (fqns.length > 0) reasonParts.push('平台 import：' + fqns.join(', '));
+    if (nonImport.length > 0) reasonParts.push('平台 API 命中 ' + nonImport.length + ' 处');
+    reasonParts.push('platformPatterns[' + patterns.join(',') + ']（adapters/languages.json#' + index.lang + '）');
+    boundaries.push({ file: row.path, reason: reasonParts.join('；'), evidence, patterns, symbols, declarations, neededBy });
+  }
+  boundaries.sort((a, b) => a.file.localeCompare(b.file));
+
+  const manualExtractions: ManualExtractionRow[] = [];
+  for (const boundary of boundaries) {
+    for (const decl of boundary.symbols) {
+      const neededBy: string[] = [];
+      for (const item of boundary.neededBy) if (item.symbols.includes(decl.name)) neededBy.push(item.file);
+      manualExtractions.push({
+        symbol: decl.name,
+        kind: decl.kind,
+        declaredIn: boundary.file,
+        neededBy: neededBy.sort(),
+        reason: '闭包需要该声明，但它声明在耦合文件（boundary）里。按 adapters/jvm.md，把它抽成独立纯逻辑模块后即可 include。',
+      });
+    }
+  }
+  manualExtractions.sort((a, b) => (a.symbol + a.declaredIn).localeCompare(b.symbol + b.declaredIn));
+
+  unresolved.sort((a, b) => (a.fromFile + '\u0000' + a.symbol).localeCompare(b.fromFile + '\u0000' + b.symbol));
+  removableImports.sort((a, b) => (a.fromFile + '\u0000' + a.symbol).localeCompare(b.fromFile + '\u0000' + b.symbol));
+
+  const include = files.filter((row) => row.role === 'include');
+  const coupledRows = files.filter((row) => row.role === 'coupled');
+  const testRows = files.filter((row) => row.role === 'test');
+  const totals = {
+    files: files.length,
+    loc: files.reduce((sum, row) => sum + row.loc, 0),
+    include: include.length,
+    coupled: coupledRows.length,
+    test: testRows.length,
+    includeLoc: include.reduce((sum, row) => sum + row.loc, 0),
+    coupledLoc: coupledRows.reduce((sum, row) => sum + row.loc, 0),
+  };
+
+  return {
+    entry: entryRel,
+    entryPackage: entryInfo.pkg,
+    root: index.root,
+    lang: index.lang,
+    packageComplete,
+    files,
+    totals,
+    boundaries,
+    unresolved,
+    removableImports,
+    manualExtractions,
+    scannedFiles: index.scanned,
+  };
+}
+
+// ---------------------------------------------------------------- CLI
+
+const USAGE = [
+  'extract-closure —— 从 entry 抽 JVM（Kotlin/Java）最小可编译依赖闭包（流水线 ②）',
+  '',
+  '用法：',
+  '  node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]',
+  '       [--out <dir>] [--report <path.json>] [--json] [--no-package-complete]',
+  '',
+  '参数：',
+  '  --root <dir>       必填，工程根目录（全工程扫描一次，用于建 package/import/声明索引）',
+  '  --entry <file>     必填，闭包入口（相对 --root 或绝对路径），.kt/.java',
+  '  --lang <id>        适配器语言，当前只实现 jvm（默认 jvm）',
+  '  --out <dir>        把 include 文件按原相对路径复制到该目录；不能等于或位于 --root 内',
+  '                     会按目录里的 .extract-closure-manifest.json 清理上次写过、本次不再',
+  '                     include 的旧文件；没有清单时不动任何文件，也不删非本工具写的文件',
+  '  --force            仅调试用：允许 --out 位于 --root 内（默认 exit 2）',
+  '  --report <file>    把 JSON 报告写到文件',
+  '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
+  '  --no-package-complete  关闭 package 补全，只保留严格引用闭包（更小，可能缺同包符号）',
+  '  --help             显示本帮助（退出码 0）',
+  '',
+  '分类：',
+  '  include   闭包内纯逻辑文件（--out 复制这些）',
+  '  coupled   命中 adapters/languages.json#jvm.platformPatterns，记为 boundary，不再深入、不复制',
+  '  test      测试源集，不进闭包',
+  '  平台 import 只用于注解（如 @Stable）或完全未使用 → 记入 removableImports，按 adapters/jvm.md 去掉即可',
+  '',
+  '报告 JSON：',
+  '  {entry, entryPackage, root, lang, packageComplete, scannedFiles,',
+  '   files[{path,loc,role,coupled,pkg,vias}], totals{files,loc,include,coupled,test,includeLoc,coupledLoc},',
+  '   boundaries[{file,reason,evidence,patterns,symbols,declarations,neededBy}],',
+  '   unresolved[{symbol,fromFile,reason,kind}], removableImports[{symbol,fromFile,usage}],',
+  '   manualExtractions[{symbol,kind,declaredIn,neededBy,reason}]}',
+  '  boundaries[].symbols + manualExtractions 就是「手工抽取模块」的来源映射：',
+  '  耦合文件里被闭包需要的每个声明，都能定位到 声明名 + 来源文件 + 谁需要它。',
+  '',
+  '退出码：0 成功（unresolved 非空仍为 0，但会报告）；1 entry 不存在/无法解析；2 参数错误',
+  '',
+  '限制：不做类型推断；不解析字符串字面量内的符号；Kotlin 只展开带花括号的模板表达式；不解析 inline FQN。',
+  '',
+  '示例：',
+  '  node cli/extract-closure.ts --root /path/to/android \\',
+  '       --entry app/src/main/java/x/Reader.kt \\',
+  '       --out out/closure/src --report out/closure/report.json',
+].join('\n');
+
+interface CliArgs {
+  root?: string;
+  entry?: string;
+  lang: string;
+  out?: string;
+  report?: string;
+  json: boolean;
+  packageComplete: boolean;
+  force: boolean;
+  help: boolean;
+}
+
+const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'force']);
+const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report']);
+
+class UsageError extends Error {}
+
+function parseArgs(argv: string[]): CliArgs {
+  const args: CliArgs = { lang: 'jvm', json: false, packageComplete: true, force: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith('-')) throw new UsageError('多余的参数：' + token);
+    const name = token === '-h' ? 'h' : token.replace(/^--?/, '');
+    if (BOOL_FLAGS.has(name)) {
+      if (name === 'json') args.json = true;
+      else if (name === 'help' || name === 'h') args.help = true;
+      else if (name === 'force') args.force = true;
+      else args.packageComplete = false;
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name)) throw new UsageError('未知参数：' + token);
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith('--')) throw new UsageError('参数缺值：' + token);
+    i++;
+    if (name === 'root') args.root = value;
+    else if (name === 'entry') args.entry = value;
+    else if (name === 'lang') args.lang = value;
+    else if (name === 'out') args.out = value;
+    else args.report = value;
+  }
+  return args;
+}
+
+function fail(message: string, code: number): never {
+  console.error('extract-closure: ' + message);
+  process.exit(code);
+}
+
+function comparePath(pathText: string): string {
+  return process.platform === 'win32' ? pathText.toLowerCase() : pathText;
+}
+
+function samePath(a: string, b: string): boolean {
+  return comparePath(a) === comparePath(b);
+}
+
+/** child 是否等于或位于 parent 之内（大小写按平台归一，避免 Windows 盘符/大小写绕过）。 */
+function isInsideOrEqual(parent: string, child: string): boolean {
+  const p = comparePath(parent);
+  const c = comparePath(child);
+  const prefix = p.endsWith(sep) ? p : p + sep;
+  return c === p || c.startsWith(prefix);
+}
+
+/** --out 目录里的受管清单：只清理「上次本工具写过」的文件，绝不碰任意用户文件。 */
+const OUT_MANIFEST = '.extract-closure-manifest.json';
+
+function isSafeRelPath(rel: string): boolean {
+  if (typeof rel !== 'string' || rel.length === 0) return false;
+  if (rel.startsWith('/') || rel.startsWith('\\')) return false;
+  if (/^[A-Za-z]:/.test(rel)) return false;
+  return rel.split(/[\\/]/).every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+function readOutManifest(outDir: string): string[] {
+  const manifestPath = join(outDir, OUT_MANIFEST);
+  if (!existsSync(manifestPath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as { tool?: unknown; files?: unknown };
+    if (parsed.tool !== 'extract-closure' || !Array.isArray(parsed.files)) return [];
+    return parsed.files.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
+}
+
+function writeOutManifest(outDir: string, planned: Set<string>): void {
+  const payload = { tool: 'extract-closure', version: 1, files: [...planned].sort() };
+  writeFileSync(join(outDir, OUT_MANIFEST), JSON.stringify(payload, null, 2) + '\n', 'utf8');
+}
+
+function pruneEmptyParents(startDir: string, stopDir: string): void {
+  let current = startDir;
+  while (!samePath(current, stopDir) && isInsideOrEqual(stopDir, current)) {
+    let entries: string[];
+    try { entries = readdirSync(current); } catch { return; }
+    if (entries.length > 0) return;
+    try { rmdirSync(current); } catch { return; }
+    current = dirname(current);
+  }
+}
+
+/** 删除上次清单里、本次不再 include 的旧产物；返回被删的相对路径（排序）。 */
+function cleanStaleOutputs(outDir: string, planned: Set<string>): string[] {
+  const removed: string[] = [];
+  for (const rel of readOutManifest(outDir)) {
+    if (planned.has(rel)) continue;
+    if (!isSafeRelPath(rel)) continue;
+    const dest = resolve(outDir, rel);
+    if (!isInsideOrEqual(outDir, dest) || samePath(dest, outDir)) continue;
+    if (!existsSync(dest) || !statSync(dest).isFile()) continue;
+    try { unlinkSync(dest); } catch { continue; }
+    removed.push(rel);
+    pruneEmptyParents(dirname(dest), outDir);
+  }
+  return removed.sort();
+}
+
+function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string | null, copied: number, removed: number): string {
+  const lines: string[] = [];
+  lines.push('extract-closure: ' + report.entry);
+  lines.push('package ' + report.entryPackage + '  |  lang ' + report.lang + '  |  package 补全 ' + (report.packageComplete ? 'on' : 'off'));
+  lines.push('扫描 ' + report.scannedFiles + ' 个源文件 / ' + elapsedMs.toFixed(0) + ' ms');
+  lines.push('');
+  lines.push('闭包 ' + report.totals.files + ' 文件 / ' + report.totals.loc + ' 行：'
+    + 'include ' + report.totals.include + '（' + report.totals.includeLoc + ' 行）'
+    + ' / coupled ' + report.totals.coupled + '（' + report.totals.coupledLoc + ' 行）'
+    + ' / test ' + report.totals.test);
+  const include = report.files.filter((row) => row.role === 'include');
+  lines.push('');
+  lines.push('include（--out 会按这些相对路径复制）：');
+  const shown = include.length > 60 ? include.slice(0, 60) : include;
+  for (const row of shown) lines.push('  ' + String(row.loc).padStart(6) + '  ' + row.path + '  [' + row.vias.join(',') + ']');
+  if (include.length > shown.length) lines.push('  ...（共 ' + include.length + ' 个，完整清单见 --json/--report）');
+  const test = report.files.filter((row) => row.role === 'test');
+  if (test.length > 0) {
+    lines.push('');
+    lines.push('test（仅入口在测试源集时出现，不进闭包）：');
+    for (const row of test) lines.push('  ' + String(row.loc).padStart(6) + '  ' + row.path);
+  }
+  if (report.boundaries.length > 0) {
+    lines.push('');
+    lines.push('boundaries（平台耦合，不深入；需要人工处理的边界）：');
+    for (const boundary of report.boundaries) {
+      lines.push('  ' + boundary.file);
+      lines.push('      reason: ' + boundary.reason);
+      if (boundary.evidence.length > 0) {
+        const evidence = boundary.evidence.length > 4 ? boundary.evidence.slice(0, 4) : boundary.evidence;
+        lines.push('      证据: ' + evidence.join(' | '));
+        if (boundary.evidence.length > evidence.length) lines.push('            ...（共 ' + boundary.evidence.length + ' 行）');
+      }
+      if (boundary.symbols.length > 0) {
+        lines.push('      闭包需要的声明: ' + boundary.symbols.map((decl) => decl.name + '(' + decl.kind + '@L' + decl.line + ')').join(', '));
+      }
+      if (boundary.declarations.length > boundary.symbols.length) {
+        const others = boundary.declarations.filter((decl) => !decl.needed).map((decl) => decl.name + '(L' + decl.line + ')');
+        lines.push('      同文件其它声明（未被闭包需要，抽模块时可选）: ' + others.slice(0, 12).join(', '));
+      }
+      if (boundary.neededBy.length > 0) {
+        lines.push('      被引用: ' + boundary.neededBy.map((item) => item.file + ' → ' + item.symbols.join('+')).join(' | '));
+      }
+    }
+  }
+  if (report.manualExtractions.length > 0) {
+    lines.push('');
+    lines.push('manualExtractions（耦合文件里被闭包需要的声明 → 手工抽成独立模块的来源映射）：');
+    for (const item of report.manualExtractions) {
+      lines.push('  ' + item.symbol + ' (' + item.kind + ')  ←  ' + item.declaredIn + '   需要方: ' + item.neededBy.join(', '));
+    }
+  }
+  if (report.removableImports.length > 0) {
+    lines.push('');
+    lines.push('removableImports（只用于注解/未使用的平台 import，按 adapters/jvm.md 去掉即可）：');
+    for (const item of report.removableImports) {
+      lines.push('  ' + item.symbol + '  [' + item.usage + ']  ←  ' + item.fromFile);
+    }
+  }
+  if (report.unresolved.length > 0) {
+    const internal = report.unresolved.filter((row) => row.kind === 'internal');
+    const external = report.unresolved.filter((row) => row.kind === 'external');
+    lines.push('');
+    lines.push('unresolved：' + report.unresolved.length + ' 条（internal ' + internal.length + ' / external ' + external.length + '）');
+    const sample = report.unresolved.slice(0, 10);
+    for (const row of sample) lines.push('  [' + row.kind + '] ' + row.symbol + '  ←  ' + row.fromFile);
+    if (report.unresolved.length > sample.length) lines.push('  ...（完整清单见 --json/--report）');
+    if (internal.length > 0) {
+      console.error('extract-closure: 警告：unresolved 里有 ' + internal.length + ' 条 internal 符号（可解析的内部符号不应出现在这里）');
+    }
+  }
+  if (outDir !== null) {
+    lines.push('');
+    lines.push('--out 已复制 ' + copied + ' 个 include 文件到 ' + outDir
+      + (removed > 0 ? '（清理旧产物 ' + removed + ' 个）' : ''));
+  }
+  return lines.join('\n');
+}
+
+function main(): void {
+  let args: CliArgs;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error('extract-closure: ' + error.message);
+      console.error('用 --help 看用法');
+      process.exit(2);
+    }
+    throw error;
+  }
+  if (args.help) { console.log(USAGE); return; }
+  if (!args.root) { console.error('extract-closure: 缺少 --root'); console.error('用 --help 看用法'); process.exit(2); }
+  if (!args.entry) { console.error('extract-closure: 缺少 --entry'); console.error('用 --help 看用法'); process.exit(2); }
+  if (!SUPPORTED_LANGS.includes(args.lang)) {
+    fail('当前只实现 ' + SUPPORTED_LANGS.join('/') + '，不支持 --lang ' + args.lang, 2);
+  }
+  const root = resolve(args.root as string);
+  if (!existsSync(root) || !statSync(root).isDirectory()) fail('--root 不是目录：' + root, 2);
+  const lang = args.lang;
+  const cfg = loadLangConfig(lang);
+  const exts = new Set(cfg.extensions.map((item) => item.toLowerCase()));
+
+  const entryArg = args.entry as string;
+  let entryAbs = isAbsolute(entryArg) ? resolve(entryArg) : resolve(root, entryArg);
+  if (!existsSync(entryAbs) && existsSync(resolve(entryArg))) entryAbs = resolve(entryArg);
+  if (!existsSync(entryAbs) || !statSync(entryAbs).isFile()) fail('entry 不存在：' + entryAbs, 1);
+  if (!exts.has(extname(entryAbs).toLowerCase())) fail('entry 扩展名不支持：' + entryAbs + '（支持 ' + [...exts].join(' ') + '）', 1);
+  const entryRel = relative(root, entryAbs).split(sep).join('/');
+  if (entryRel.startsWith('..') || isAbsolute(entryRel)) fail('entry 不在 --root 内：' + entryAbs, 1);
+
+  let outDir: string | null = null;
+  if (args.out) {
+    outDir = resolve(args.out);
+    if (existsSync(outDir) && !statSync(outDir).isDirectory()) fail('--out 是文件而不是目录：' + outDir, 2);
+    if (samePath(outDir, root)) fail('--out 不能等于 --root（会覆盖上游源码）', 2);
+    if (isInsideOrEqual(root, outDir)) {
+      if (!args.force) {
+        fail('--out 不能位于 --root 内（会把文件写进上游源码树）；确需如此请加 --force', 2);
+      }
+      console.error('extract-closure: 警告：--out 位于 --root 内（--force），可能污染上游源码树：' + outDir);
+    } else if (isInsideOrEqual(outDir, root)) {
+      fail('--out 不能是 --root 的父目录（会覆盖上游源码）', 2);
+    }
+  }
+  const reportPath = args.report ? resolve(args.report) : null;
+
+  const t0 = Date.now();
+  let report: ClosureReport | null = null;
+  try {
+    const index = scanProject(root, lang);
+    report = extractClosure(index, entryRel, { root, entry: entryRel, lang, packageComplete: args.packageComplete });
+  } catch (error) {
+    fail((error as Error).message, 1);
+  }
+  if (report === null) fail('闭包提取失败', 1);
+  const elapsedMs = Date.now() - t0;
+  const finalReport = report;
+
+  const entryRow = finalReport.files.find((row) => row.path === entryRel);
+  if (entryRow && entryRow.role === 'test') console.error('extract-closure: 提示：entry 在测试源集里，闭包角色记为 test');
+  if (entryRow && entryRow.coupled) console.error('extract-closure: 提示：entry 自身命中平台耦合正则，仍会解析，平台依赖需人工处理');
+
+  const json = JSON.stringify(finalReport, null, 2) + '\n';
+  if (reportPath !== null) {
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, json, 'utf8');
+  }
+  let copied = 0;
+  let removed = 0;
+  if (outDir !== null) {
+    mkdirSync(outDir, { recursive: true });
+    const planned = new Set<string>();
+    for (const row of finalReport.files) if (row.role === 'include') planned.add(row.path);
+    removed = cleanStaleOutputs(outDir, planned).length;
+    for (const rel of [...planned].sort()) {
+      const from = join(root, rel);
+      const to = join(outDir, rel);
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(from, to);
+      copied++;
+    }
+    writeOutManifest(outDir, planned);
+  }
+  if (args.json) {
+    process.stdout.write(json);
+    return;
+  }
+  console.log(humanSummary(finalReport, elapsedMs, outDir, copied, removed));
+  if (reportPath !== null) console.log('\n报告已写入 ' + reportPath);
+}
+
+const invokedDirectly = (() => {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try { return pathToFileURL(resolve(argv1)).href === import.meta.url; } catch { return false; }
+})();
+
+if (invokedDirectly) main();

@@ -6,3 +6,8 @@ out/
 
 # DSH 面板数据
 .dsh-ops/
+
+# cases 的外部证据（GPL 派生的 TS 转写产物，不入库）
+# 用 node scripts/stage-case.mjs --refs <外部 .refs> 一键复制 + sha256 校验
+cases/*/ts/
+cases/legado/ts/

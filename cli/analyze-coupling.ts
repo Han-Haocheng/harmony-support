@@ -9,7 +9,7 @@
  *
  * 不给 --lang 时按扩展名自动识别（混合工程会按文件各自归属统计）。
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,20 +27,66 @@ interface LangConfig {
 const configPath = fileURLToPath(new URL('../adapters/languages.json', import.meta.url));
 const LANGS = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, LangConfig>;
 
+const USAGE = [
+  '用法：',
+  '  node cli/analyze-coupling.ts --root <dir> [--lang <id>] [--json] [--top 15]',
+  '  node cli/analyze-coupling.ts --list-langs',
+  '',
+  '分诊：统计源码中「未耦合原平台」的代码占比，决定值不值得走自动转写流水线。',
+  '不给 --lang 时按扩展名自动识别（混合工程按文件各自归属统计）。',
+  '',
+  '参数：',
+  '  --root <dir>   源码根目录（默认当前目录；必须存在）',
+  '  --lang <id>    只统计一种语言（见 --list-langs；未知语言 exit 2）',
+  '  --top <n>      模块排序取前 n 个（默认 15，正整数）',
+  '  --json         输出机器可读 JSON（不打印人类摘要）',
+  '  --list-langs   列出 adapters/languages.json 支持的语言与状态',
+  '  --help, -h     显示本帮助',
+  '',
+  '退出码：0 = 统计完成；2 = 用法错误（含 --root 不存在 / 没有匹配文件）',
+].join('\n');
+
+const VALUE_OPTS = new Set(['root', 'lang', 'top']);
+const BOOL_OPTS = new Set(['json', 'list-langs', 'help']);
+
+function failUsage(message: string): never {
+  console.error('analyze-coupling: ' + message);
+  console.error('用法见：node cli/analyze-coupling.ts --help');
+  process.exit(2);
+}
+
 function parseArgs(argv: string[]): Record<string, string | boolean> {
   const args: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (!a.startsWith('--')) continue;
-    const key = a.slice(2);
+    const token = argv[i];
+    if (token === '-h' || token === '--help') { args.help = true; continue; }
+    if (!token.startsWith('--')) failUsage('无法识别的参数：' + token);
+    const eq = token.indexOf('=');
+    if (eq > 2) {
+      const key = token.slice(2, eq);
+      const value = token.slice(eq + 1);
+      if (!VALUE_OPTS.has(key)) failUsage('未知参数：--' + key);
+      if (value === '') failUsage('参数 --' + key + ' 不能为空');
+      args[key] = value;
+      continue;
+    }
+    const key = token.slice(2);
+    if (BOOL_OPTS.has(key)) { args[key] = true; continue; }
+    if (!VALUE_OPTS.has(key)) failUsage('未知参数：--' + key);
     const next = argv[i + 1];
-    if (next === undefined || next.startsWith('--')) args[key] = true;
-    else { args[key] = next; i++; }
+    if (next === undefined || next === '' || next.startsWith('--')) failUsage('参数 --' + key + ' 缺少取值');
+    args[key] = next;
+    i++;
   }
   return args;
 }
 
 const args = parseArgs(process.argv.slice(2));
+
+if (args.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
 
 if (args['list-langs']) {
   for (const [id, cfg] of Object.entries(LANGS)) {
@@ -51,10 +97,20 @@ if (args['list-langs']) {
 }
 
 const rootDir = String(args.root ?? process.cwd());
+try {
+  if (!statSync(rootDir).isDirectory()) failUsage('--root 不是目录：' + rootDir);
+} catch {
+  failUsage('--root 不存在：' + rootDir);
+}
 const onlyLang = args.lang === undefined ? null : String(args.lang);
 if (onlyLang !== null && !LANGS[onlyLang]) {
-  console.error('未知语言：' + onlyLang + '（可用：' + Object.keys(LANGS).join(', ') + '）');
-  process.exit(2);
+  failUsage('未知语言：' + onlyLang + '（可用：' + Object.keys(LANGS).join(', ') + '）');
+}
+let topCount = 15;
+if (args.top !== undefined) {
+  const parsed = Number(args.top);
+  if (!Number.isInteger(parsed) || parsed < 1) failUsage('--top 必须是正整数：' + String(args.top));
+  topCount = parsed;
 }
 
 // 扩展名 → 语言 id
@@ -96,6 +152,8 @@ function walk(dir: string): void {
 }
 
 walk(rootDir);
+// 确定性顺序：不依赖 readdir 顺序，保证同输入同输出（报告可 diff）
+rows.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 if (rows.length === 0) {
   console.error('没有匹配到任何源文件：' + rootDir + '（检查 --lang 或 adapters/languages.json）');
   process.exit(2);
@@ -117,7 +175,7 @@ function summarize(filter: (r: Row) => boolean) {
   };
 }
 
-const langsPresent = [...new Set(rows.map((r) => r.lang))];
+const langsPresent = [...new Set(rows.map((r) => r.lang))].sort();
 const overall = summarize(() => true);
 const perLang = langsPresent.map((lang) => ({ lang, name: LANGS[lang].name, ...summarize((r) => r.lang === lang) }));
 
@@ -138,34 +196,39 @@ const result = {
   ...overall,
   perLanguage: perLang,
   topModules: [...buckets.entries()]
-    .sort((a, b) => b[1].loc - a[1].loc)
-    .slice(0, Number(args.top ?? 15))
+    .sort((a, b) => b[1].loc - a[1].loc || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, topCount)
     .map(([pkg, v]) => ({ pkg, loc: v.loc, files: v.files, couplingPct: Math.round(v.coupledLoc * 100 / Math.max(v.loc, 1)) })),
-  largestPureFiles: rows.filter((r) => !r.coupled).sort((a, b) => b.loc - a.loc).slice(0, 20).map((r) => ({ loc: r.loc, path: r.rel, lang: r.lang })),
+  largestPureFiles: rows.filter((r) => !r.coupled).sort((a, b) => b.loc - a.loc || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)).slice(0, 20).map((r) => ({ loc: r.loc, path: r.rel, lang: r.lang })),
 };
 
 if (args.json) {
   console.log(JSON.stringify(result, null, 1));
-  process.exit(0);
+  // 用 exitCode 而非 process.exit：大 JSON 走管道时避免截断
+  process.exitCode = 0;
+} else {
+  printHumanReport();
 }
 
-console.log('根目录: ' + result.root);
-console.log('语言: ' + result.languages.map((l) => l + '(' + LANGS[l].status + ')').join(', '));
-console.log('文件 ' + result.files + '，总行数 ' + result.totalLoc);
-console.log('耦合原平台 ' + result.coupledFiles + ' 个文件 / ' + result.coupledLoc + ' 行');
-console.log('可自动转写 ' + result.autoConvertibleLoc + ' 行 = ' + result.autoConvertiblePct + '%  [' + result.verdict + ']');
-if (perLang.length > 1) {
+function printHumanReport(): void {
+  console.log('根目录: ' + result.root);
+  console.log('语言: ' + result.languages.map((l) => l + '(' + LANGS[l].status + ')').join(', '));
+  console.log('文件 ' + result.files + '，总行数 ' + result.totalLoc);
+  console.log('耦合原平台 ' + result.coupledFiles + ' 个文件 / ' + result.coupledLoc + ' 行');
+  console.log('可自动转写 ' + result.autoConvertibleLoc + ' 行 = ' + result.autoConvertiblePct + '%  [' + result.verdict + ']');
+  if (perLang.length > 1) {
+    console.log('');
+    console.log('按语言：');
+    for (const p of perLang) console.log('  ' + p.lang.padEnd(7) + p.autoConvertiblePct + '%   ' + p.files + ' 文件 / ' + p.totalLoc + ' 行');
+  }
   console.log('');
-  console.log('按语言：');
-  for (const p of perLang) console.log('  ' + p.lang.padEnd(7) + p.autoConvertiblePct + '%   ' + p.files + ' 文件 / ' + p.totalLoc + ' 行');
-}
-console.log('');
-console.log('模块级耦合率（前 ' + result.topModules.length + '）：');
-for (const m of result.topModules) {
-  console.log('  ' + String(m.loc).padStart(7) + ' 行  耦合 ' + String(m.couplingPct).padStart(3) + '%  ' + m.pkg);
-}
-console.log('');
-console.log('最大的纯逻辑文件（转写候选）：');
-for (const f of result.largestPureFiles.slice(0, 10)) {
-  console.log('  ' + String(f.loc).padStart(6) + '  [' + f.lang + '] ' + f.path);
+  console.log('模块级耦合率（前 ' + result.topModules.length + '）：');
+  for (const m of result.topModules) {
+    console.log('  ' + String(m.loc).padStart(7) + ' 行  耦合 ' + String(m.couplingPct).padStart(3) + '%  ' + m.pkg);
+  }
+  console.log('');
+  console.log('最大的纯逻辑文件（转写候选）：');
+  for (const f of result.largestPureFiles.slice(0, 10)) {
+    console.log('  ' + String(f.loc).padStart(6) + '  [' + f.lang + '] ' + f.path);
+  }
 }

@@ -11,15 +11,29 @@
 
 ## 2. 当前状态（2026-11-09）
 
-### 工具（全部实测可用）
+**方向（用户 2026-11-09 定）**：尽可能把流程变成确定性工具 + 少量固定 SKILL；token 花在一次性工具上，不花在每次 APK 移植的重复重写上。agent 只做判断与例外，机械动作交给 CLI。
+
+### 工具（全部实测可用，15 个入口 = 14 个 cli/*.ts + 1 个脚本）
 
 | 工具 | 作用 | 实测证据 |
 |---|---|---|
-| `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 → **83.1%** |
-| `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）** |
-| `cli/lint-arkts.ts` | 常规编译门禁 | harmony 工程 **0 错误** |
-| `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 自测：无人 import 的文件注入 `as const`，普通构建 0 错误、探针抓到 |
-| `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL |
+| `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2,108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 → **83.1%** |
+| `cli/doctor.ts` | 环境/工程预检（13 项） | legado 环境 13/13 PASS；空 deviceTypes / 空版本号 / 缺 module.json5 均 FAIL |
+| `cli/extract-closure.ts` | 从 entry 抽 JVM 依赖闭包 | legado：21 include / 2,880 行 + 1 boundary；internal unresolved 0；--out 需在 root 外，受管清单清理旧产物 |
+| `cli/pack-context.ts` | 生成转写上下文包 | legado 闭包 22 文件 / 2,898 行 → 21,244 B ≈ 5,591 tokens；确定性 |
+| `cli/gen-golden.ts` | 编译 + 跑两次稳定性门禁 + 写 golden | legado golden sha256 与案例一致；随机输出 exit 3、缺 harness exit 4 |
+| `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL |
+| `cli/adapt-arkts.ts` | ArkTS 机械适配 codemod | legado：43 Options / 41 Patch / 9 as const / 9 对改名；残留 8 条硬错误（4 个人工点）；规则 3 只改类型位置 |
+| `cli/diff-gate.ts` | 适配只动类型层告警 | codemod 产物 0 needs-review；人工适配抓到 2 处运行时改动（exit 3） |
+| `cli/explain-errors.ts` | 错误 → file:line + 源码 + 修法锚点 | 178 条基线：177 条定位，file="?" 单列 |
+| `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |
+| `cli/reachability-probe.ts` | 全量可达门禁（临时副本注入探针） | 参考工程 45 模块 / 0 错误；注入 globalThis 抓到 WARN 假 PASS |
+| `cli/build-hap.ts` | 构建 HAP | harmony 工程 BUILD SUCCESSFUL；unsigned HAP（未配置签名） |
+| `cli/port.ts` | 一条命令编排 6 阶段门禁 | 全链 6/6 PASS（已适配产物）；baseline 7 残留默认 FAIL；日志/JSON 报告 |
+| `scripts/stage-case.mjs` | 案例外部证据一键就位/校验 | 22 文件 / 4,925 行；sha256 校验；`cases/legado/ts` 已 gitignore |
+| `cli/docs-metrics.ts` | canonical metrics + 文档数字检查 | README/HANDOFF 数字漂移可检测；`--check` 有 mismatch 时 exit 1 |
+
+MCP 仍未实现。
 
 ### 语言适配器
 
@@ -35,13 +49,17 @@
 
 | 项 | 数值 |
 |---|---|
-| Kotlin 闭包 | 21 文件 / 约 2,900 行 |
-| TS 转写产物 | 22 文件 / 4,925 行 |
+| Kotlin 闭包 | **22 模块 / 2,898 行**（21 个上游文件 + 手工抽取 ParagraphDecoration.kt） |
+| 含 harness 的源码 | 23 文件 / 3,097 行（另 Main.kt 199 行） |
+| TS 语义转写产物 | 22 文件 / **4,925 行** |
+| ArkTS 适配产物 | 22 文件 / **5,597 行**（类型层新增） |
 | 场景 / 页数 | 16 / 62 |
 | **语义保真度** | **100%（62/62 逐字全等）** |
-| ArkTS 错误（7 个可达模块） | 135 |
-| ArkTS 错误（全量 22 模块可达） | **177** |
-| ArkTS 错误（适配后） | **0** |
+| ArkTS 错误（入口 7 模块可达） | 135 |
+| ArkTS 错误（全量 22 模块可达） | **178 原始 = 硬 177 + 1 条 WARN**（多出 42 条分布在 8 个未检查文件） |
+| codemod 自动量 | 43 XxxOptions + 41 XxxPatch + 9 处 as const + 9 对同名 type+const（9 个 XxxValue 声明：8 type + 1 interface） |
+| codemod 后残留 | **8 条硬错误（4 个人工点）** → 人工修完 **0** |
+| 构建 | BUILD SUCCESSFUL，**unsigned HAP**（未配置 signingConfig） |
 
 ## 4. 关键决策与理由（别推翻，除非有证据）
 
@@ -53,28 +71,34 @@
 | **MCP 放最后** | 先把确定性 CLI 做稳，MCP 只做薄包装；否则逻辑分叉成两份 |
 | **语言用适配器** | 流水线阶段语言无关，只有三个钩子（耦合正则 / golden 运行 / harness 模板）随语言变 |
 | **诚实边界** | 工具必须输出"可自动覆盖率"和"必须人工的部分"，不做全自动的幻觉 |
+| **机械适配做成 codemod** | 177 硬错误中绝大多数是 4 类机械变换；每次上游同步重跑即可，不再逐条人工修 |
+| **适配只动类型层要有自动证据** | diff-gate 把改动分为 type-only / import-path / needs-review；人工运行时改动必须被标出 |
+| **门禁 fail-closed** | WARN 级 arkts-* 也计入 0 错误；port 的 adapt 默认 strict；verify-fidelity 缺场景算 FAIL；doctor 缺前置 exit 2 |
+| **案例外部证据 stage，不入库 GPL 派生代码** | scripts/stage-case.mjs 从外部 .refs 复制 22 文件并校验 sha256；仓库保持干净 |
 
 ## 5. 未完成项（按优先级）
 
-1. **`adapt-arkts` codemod**（最高优先）
-   177 处错误全是机械的：43 个 `XxxOptions` + 41 个 `XxxPatch` + 9 组类型改名 + 9 处 `as const`。
-   做成 codemod 后每次上游同步都能自动跑。规则清单在 `rules/arkts-restrictions.md`。
-2. **`extract-closure`**：目前靠手工抽闭包，见 `templates/kotlin-harness/README.md`
-3. **第二个语言的适配器验证**：建议选 js-ts（成本最低，ArkTS 是 TS 超集）
-4. **MCP server**：薄包装上面 5 个 CLI
+1. **端到端回归固化**：`node --test` 已覆盖 156 项单测；还缺一条「stage-case → gen-golden → replay → adapt → reach → build」的可复跑验收脚本（依赖 SDK/hvigor，可设跳过）
+2. **第二个语言的适配器验证**：建议选 js-ts（成本最低，ArkTS 是 TS 超集）
+3. **diff-gate 接入 port**：目前适配后手动跑；可选做成 port 的 WARN 阶段（exit 3 记 WARN，不 FAIL）
+4. **MCP server**：薄包装现有 CLI
+5. **真机运行 / ArkUI 渲染等价**：不在自动化范围，需人验
 
 ## 6. 已知未验证风险
 
 - **真机运行**：只验证到「编译通过 + 分页数据一致」，没有设备跑过
 - **ArkUI 渲染层等价**：UI 是重写的，与 Compose 的视觉/交互一致性没测
-- **浮点边界**：52 处 `// F32:` 标记在合成场景里一个都没触发，真实字体度量下可能触发
+- **浮点边界**：52 处 `// F32:` 标记在 TS 转写产物里，合成场景一个都没触发；真实字体度量下可能触发
+- **codemod 是轻量词法实现**：不覆盖模板字面量内部、嵌套对象类型、re-export/namespace import 的跨文件改名（这些进 residual，宁可不改坏）
 - **其余 4 种语言**：只有架构和模板，没有任何真实模块验证
+- **WARN 级 arkts-* 解析依赖 hvigor 日志格式**：升级 hvigor 时需同步 lint/probe/explain 三处解析
 
 ## 7. 环境依赖
 
 | 项 | 要求 |
 |---|---|
-| Node | ≥ 22（用原生 TS type stripping，无构建步骤） |
+| Node | ≥ 22（用原生 TS type stripping，无构建步骤）；当前验证 **26.13.0** |
+| Kotlin | kotlinc / kotlin（gen-golden 用）；当前验证 **2.4.21** |
 | OpenHarmony SDK | 7.0-Release / API 26，目录必须是 `$OHOS_BASE_SDK_HOME/26.0.0/{ets,js,native,toolchains,previewer}` |
 | hvigor | 6.26.x，从 `https://repo.harmonyos.com/npm/` 取 |
 | 构建坑 | 见 `rules/pitfalls.md`（SDK 目录、版本号字符串、deviceTypes 无 phone） |
@@ -82,14 +106,21 @@
 legado 环境里的现成路径：
 - SDK：`/mnt/d/Project/legado-with-MD3/.ohos-sdk/linux`
 - hvigor：`/mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules`
+- 案例外部证据：`/mnt/d/Project/legado-with-MD3/.refs`
 
 ## 8. 新会话怎么接手
 
 1. 读：`README.md` → `adapters/README.md` → `skills/arkts-port/SKILL.md` → `rules/arkts-restrictions.md`
 2. 跑一遍验证环境还在：
    ```bash
+   node cli/doctor.ts --project /mnt/d/Project/legado-with-MD3/.refs/arkts-check \
+     --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux \
+     --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules
    node cli/analyze-coupling.ts --list-langs
-   node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual cases/legado/actual.json
+   node scripts/stage-case.mjs --refs /mnt/d/Project/legado-with-MD3/.refs
+   node cases/legado/replay.ts > out/actual.json
+   node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual out/actual.json
+   node --test
    ```
 3. 从第 5 节的优先级 1 开始做
 
@@ -102,3 +133,7 @@ legado 环境里的现成路径：
 | `htk007/harmonyos-ai-migration-rules` | AI 规则包（只有提示词，无工具） |
 | `efflora-harmonyos-migration-bench` | 迁移评测基准（只测 agent） |
 | `skip.dev` | Swift→Android 的商业转译产品，验证了"转译+原生产物"这个模式 |
+
+## 10. 固定命令速查
+
+完整命令序列、token 纪律与三道门禁见 `skills/arkts-port/SKILL.md`。不要在这里复制第二份，避免漂移。

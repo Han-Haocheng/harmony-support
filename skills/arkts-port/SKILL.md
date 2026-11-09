@@ -1,103 +1,95 @@
 # arkts-port
+Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
 
-把 Android 源码迁移到 HarmonyOS 的可验证流水线。**核心纪律：没有 golden 对照的转换不予采信。**
+## 何时用 / 不用
+- 用：纯逻辑模块；需要证明「转对了」；上游会反复同步。
+- 不用：UI（Compose→ArkUI 重写）、反射/插件化、渲染/手势/动画等跑不出 golden 的模块。
+- 覆盖率 <15% 不做自动转换（只做人写移植）。
 
-## 什么时候用
+## Token 纪律
+1. 先 doctor/分诊，再 extract-closure；只读闭包内文件，不读整棵源码树。
+2. 先 pack-context 再转写：读上下文包（legado 闭包 21,244 B ≈ 5.6k token），不读 138 KB 源码。
+3. 只读包 / 报告 / DIFF，不复读全文日志；完整日志落盘 `out/logs/`，需要时再 grep。
+4. explain-errors 替代手写脚本；只处理 residuals / needs-review。
+5. 不再手工串命令：优先 port；语义转写一次一个模块，上下文只放 pack + 本 skill。
 
-- 要把一个 Android/Kotlin 工程的**纯逻辑部分**迁到鸿蒙
-- 需要向别人证明"转对了"，而不是"看起来对"
-- 上游还在演进，需要反复同步
+## 工具状态（2026-11-09 v2）
+✅ 已实现（15 个入口）：doctor / analyze-coupling / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / docs-metrics + `scripts/stage-case.mjs`。adapt 规则 3 P0 与 lint 缓存 P1 已由 Lead 复跑；最终以 `docs/review-report.md` 为准。
+所有入口 `--help` exit 0、未知参数 exit 2；port/doctor 已按 fail-closed 收口（空值/缺前置不放过）。
 
-## 什么时候不要用
-
-- UI 层迁移（Compose → ArkUI）：本流水线不覆盖，必须人写
-- 依赖反射/动态加载的模块（Rhino、插件化）：ArkTS 禁止，转不了
-- 不能执行、没有确定输入输出的模块（渲染、手势、动画）
-
-## 流程
-
-### 第 0 步：分诊（必做，5 分钟）
-
+## 固定命令序列
+### 0 环境预检（必做）
 ```bash
-node cli/analyze-coupling.ts --list-langs                    # 支持哪些语言
-node cli/analyze-coupling.ts --root <project> --lang <id>    # 算覆盖率
+node cli/doctor.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--case <dir>] [--json] [--report <path>]
+```
+退出码 0 = 无 FAIL（WARN 允许）；有 FAIL 先修环境，不带病跑门禁。
+### 1 分诊
+```bash
+node cli/analyze-coupling.ts --list-langs
+node cli/analyze-coupling.ts --root <project> --lang <jvm|js-ts|dart|c-cpp|swift> [--json] [--top 15]
+```
+`verdict=low`（<15%）→ 停。
+### 2 抽闭包
+```bash
+node cli/extract-closure.ts --root <project> --entry <file.kt> [--lang jvm] [--out <dir>] [--report <path.json>] [--json]
+```
+只读报告 `files/role/boundaries`；`coupled` 文件不要逐个读。`--out` 必须指向 `--root` 之外的目录（默认拒绝）；重跑会按受管清单清理旧产物。
+### 3 转写上下文包
+```bash
+node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--max-bytes 200000] [--exclude <glob>] [--json] [--report <path>]
+```
+读 Markdown 包（文件清单/签名/F32 标记）做转写准备；不要重读整份源码。
+### 4 产 golden（agent 判断场景）
+```bash
+node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
+```
+场景覆盖空/满/超长/多段/特殊字符；exit 3 = 两次输出不一致，exit 4 = 缺 harness（先写 Main.kt）。
+### 5 语义转写（agent 主战场）
+Kotlin → TS：逐行等价；禁 any/unknown/as const/globalThis；浮点累加点标 `// F32:`；保留类名方法名；用可擦除语法。规则只查 `rules/arkts-restrictions.md`。
+### 6 保真门禁（必须 100%）
+```bash
+node cli/verify-fidelity.ts --golden <golden.json> --actual <actual.json> [--key scenario] [--items pages] [--field text] [--json]
+```
+FAIL / MISSING → 只读 DIFF 行定位，不回读全文。
+### 7 ArkTS 机械适配
+```bash
+node cli/adapt-arkts.ts --src <ts-dir> --out <ets-dir> --ets --report out/adapt-report.json [--json] [--fail-on-residual]
+```
+只看 `report.residuals`；`crossfile-type-ref` / `rename-uncertain` 要人工看（值 import 的跨文件类型引用不会自动改名；改成 import type 或手工处理）；修完**重跑第 6 步**。
+### 8 残余错误定位
+```bash
+node cli/explain-errors.ts --log <hvigor.log|errors.json> [--root <ets-root>] [--max 20] [--rule arkts-*] [--json] [--report <path>]
+```
+输出 = 规则 / file:line:col / 源码片段 / 修法锚点；`file="?"` 单列；不再自己写扫描脚本。
+### 9 编译门禁（两步都要，必须 0）
+```bash
+node cli/lint-arkts.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
+node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [--entry pages/Index.ets] [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
+```
+第二步不可省：入口可达只检查一部分文件，全量可达才看得到全部。**WARN 级 arkts-* 也算违规**（globalThis 实测 WARN）。lint 默认每次干净构建（清 .hvigor/cache 与模块 build，约 6-7s），门禁/CI 禁止 `--no-clean`；失败先跑第 8 步 explain-errors。
+### 10 一键门禁（可选，推荐）
+```bash
+node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all --report out/port-report.json [--json] [--continue]
+```
+**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。
+### 11 构建
+```bash
+node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]
 ```
 
-输出"可自动覆盖率"。**低于 15% 就不要投入**——UI 才是大头，逻辑转完应用也跑不起来。
-
-语言不在支持矩阵里？先写适配器：`adapters/languages.json` 加一节 + `templates/<lang>-harness/`，
-再拿一个真实模块跑通全流程，结果写进 `cases/`。
-
-### 第 1 步：抽闭包
-
-选定一个模块，抽出它依赖的最小文件集。判据：**这些文件能独立编译、独立运行**。
-参考 `templates/kotlin-harness/`：把闭包放进一个无 Android 依赖的目录，用 `kotlinc` 单独编译。
-
-### 第 2 步：产 golden
-
-写一个 harness（`main`）驱动目标逻辑，输入固定场景，输出 JSON。
-**这一步是整个流水线的地基**：拿不到 golden 就没有验收标准，后面的工作全是盲转。
-
-### 第 3 步：语义转写
-
-把闭包 Kotlin → TypeScript。要求写进 prompt：
-
-- 算法语义逐行等价，循环边界/早退条件/比较运算符都不许"优化"
-- 禁止 `any`（ArkTS 也禁）
-- 保留类名方法名，便于逐行对照
-- 浮点累加点标 `// F32:`
-- 用可擦除语法（便于 Node 直接跑）
-
-### 第 4 步：保真度门禁
-
-```bash
-node cli/verify-fidelity.ts --golden golden.json --actual actual.json
-```
-
-**必须 100%**。不到 100% 就回到第 3 步修，不要进下一步。
-
-### 第 5 步：ArkTS 适配
-
-按 `rules/arkts-restrictions.md` 的 7 类规则修。修完**必须重跑第 4 步**，确认保真度没退化。
-
-### 第 6 步：编译门禁（两步都要过）
-
-```bash
-node cli/lint-arkts.ts --project <harmony-project>          # 常规构建
-node cli/reachability-probe.ts --project <harmony-project>   # 全量可达（临时副本，不污染工程）
-```
-
-**必须 0 错误**。第二步不能省：ArkTS 只检查从 entry 可达的模块，
-实测 22 个模块里入口只引到 7 个，漏检了 42 个错误。
-
-### 第 7 步：构建
-
-```bash
-node cli/build-hap.ts --project <harmony-project>
-```
-
-## 门禁速查
-
-| 阶段 | 通过条件 | 不通过怎么办 |
+## 三道门禁
+| 门禁 | 通过条件 | 不通过 |
 |---|---|---|
-| 分诊 | 可自动覆盖率 ≥ 15% | 放弃自动转换，只做人写移植 |
-| golden | 能跑出稳定 JSON | 换模块，或先补可执行测试 |
-| 保真度 | **100%** | 回第 3 步，按 diff 逐页定位 |
-| ArkTS | **0 错误** | 按规则清单修，禁止改语义 |
-| 构建 | BUILD SUCCESSFUL | 查 pitfalls.md |
+| 保真 | 100%（逐项全等；MISSING 也算 FAIL） | 回第 5 步，按 DIFF 定位 |
+| ArkTS | lint 0 + 全量可达 0；**含 WARN 级 arkts-*** | explain-errors + rules 修，禁止改语义 |
+| 构建 | BUILD SUCCESSFUL | 查 `rules/pitfalls.md` |
 
-## 语言适配器
+## 案例复现（外部证据）
+案例依赖外部 `.refs` 的 TS 产物（GPL 派生，不入库）：`node scripts/stage-case.mjs --refs <refs> --case cases/legado`；`--check` 校验 sha256；`cases/*/ts/` 已在 `.gitignore`。
 
-| 语言 | 状态 | 备注 |
-|---|---|---|
-| jvm（Kotlin/Java） | ✅ 已验证 | 2,900 行 → 100% 保真 |
-| js-ts（RN/小程序/Hybrid） | ⬜ 待接入 | ArkTS 是 TS 超集，可跳过语义转写 |
-| dart（Flutter） | ⬜ 待接入 | 整包迁移优先用 flutter_flutter 重编 |
-| c-cpp（NDK） | ⚠️ 受限 | 只建议纯算法库 |
-| swift（iOS） | ⬜ 待接入 | |
+## agent 只做判断
+- 做：模块是否纯逻辑/能否产 golden；场景设计；语义转写；residuals/needs-review 判断；覆盖率不足时决定放弃。
+- 不做：手工串命令、复读日志、逐条复制错误、重做 codemod 适配、UI 重写、真机验证、把 diff-gate 当语义证明。
 
-详见 `adapters/README.md`。
-
-## 已验证案例
-
-`cases/legado/`：Kotlin 分页算法 2,900 行 → TS 4,925 行 → ArkTS，62/62 页逐字全等，编译 0 错误。
+## 环境与参考
+Node ≥22（实测 26.13.0）；`OHOS_BASE_SDK_HOME`、`HVIGOR_HOME` 见 HANDOFF §7；规则 `rules/arkts-restrictions.md`、`rules/pitfalls.md`、`rules/api-mapping.md`；适配器 `adapters/README.md`；案例 `cases/legado/README.md`。

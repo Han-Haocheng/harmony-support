@@ -1,0 +1,1300 @@
+# 独立复核报告（阶段 A：证据复跑与数字口径）
+
+- 复核人：reviewer-gate（task-5）
+- 时间：2026-11-09 18:05–18:30 +08:00
+- 仓库：`/mnt/d/Project/arkts-port`，HEAD `133e777`（被复核的 5 个 CLI 均为 HEAD 版本，无本地改动）
+- 环境：Node **v26.13.0**；**kotlinc-jvm 2.4.21（JRE 27.0.1.0.3）**；OpenHarmony SDK `/mnt/d/Project/legado-with-MD3/.ohos-sdk/linux`（26.0.0）；hvigor `/mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules`
+- 纪律：不信任作者回报，只以自己复跑的输出为准。所有会写盘/触发构建的复跑都在 `out/review/` 的干净副本上进行，未改动 `.refs` 原件，未做任何 git 写操作。
+
+---
+
+## 0. 结论摘要
+
+| 项 | 结论 |
+|---|---|
+| 5 个 CLI 的公开声明 | **全部可复跑（PASS）**：13.1%、62/62、0 错误、45 模块/0 错误、BUILD SUCCESSFUL |
+| 135 / 177 / 42 / 8 文件 | **可独立重建**：我重建了适配前工程，7 模块可达 = **135**，22 模块全量 = **177**，差 42 分布在 **8** 个文件 |
+| 178（错误 JSON） | = **177 个硬错误 + 1 个 WARN 级 `arkts-no-globalthis`**；JSON 里 `file:"?"` 就是这条 WARN 丢了位置（实际位置 `ReaderPaginator.ets:1544:5`） |
+| 62 页 / 4,925 行 | 均可复现；且 **Kotlin golden 与 TS replay 都能逐字节重建** |
+| 21 vs 22 文件 | 文档的 “21” **错误**；实际依赖闭包 **22 个 .kt / 2,898 行**（另 harness `Main.kt` 199 行） |
+| 9 组类型改名 | 文档的 “9” **正确**：8 个 `export type *Value` + 1 个 `export interface ReaderInlineImagePlaceholderValue`；阶段 A 曾漏数 interface，B-2-1 已更正 |
+| 门禁 | 发现 **2 个 P1 可假通过路径**（verify-fidelity 的 JSON 模式；lint/probe 对 WARN 级规则不计入错误） |
+| cases/legado | **不能自复现**：缺 `ts/` 快照；补上 baseline TS 后 actual.json 逐字节一致（见 §6） |
+
+---
+
+## 1. 复核方法与边界
+
+1. **只读作者证据，自己重跑**：`.refs` 下保留的 `arkts-check`、`arkts-adapt-baseline`、`pag-exp` 是作者证据；我把它们复制到 `out/review/` 再跑，避免构建产物污染原件。
+2. **适配前工程是重建的，不是原始副本**：`.refs/arkts-adapt-baseline` 只有 22 个 `.ts`，没有保存适配前能直接构建的工程。我按适配产物的 import 风格（相对路径不带 `.ts` 后缀）把这 22 个文件放进 `arkts-check` 的副本生成 `.ets`，重建出“适配前”状态；先跑全量得 177（与文档一致），再从入口去掉 `parityprobe/Probe` 的 import 得 135（与文档一致）。两条独立路径都对上，说明重建可信，但“135 对应哪 7 个模块”是重建验证，不是原始工程回放。
+3. **JVM 侧是完整重跑**：用本机 `kotlinc` 重新编译 Kotlin 闭包并运行 `Main`，产出与 `cases/legado/golden.json` 逐字节比较。
+4. **证据指纹**（详见附录 B）：golden `6bd4d649…`、actual `a435fbf0…`；baseline TS 聚合 `6bcbeebd…`、adapted TS 聚合 `5f1c6197…`、parity ETS 聚合 `f5da4523…`。
+
+---
+
+## 2. 五个 CLI 的复跑结果
+
+### 2.1 analyze-coupling（声明 13.1%）
+
+```bash
+node cli/analyze-coupling.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json
+# files=2108 totalLoc=404343 coupledFiles=1524 coupledLoc=351504
+# autoConvertibleLoc=52839 autoConvertiblePct=13.1 verdict=low
+```
+
+- 与 HANDOFF 的 **2108 文件 / 404,343 行 / 13.1%** 完全一致；两次运行 JSON 的 sha256 相同（`c3c1127f…`），同机确定性 OK。
+- README 核心结论的 **2076 文件 / 400,718 行 / 13%** 也能复现，但它是**另一套口径**：只扫 `app/src/main/java` + `modules/book/src/main/java` + `modules/rhino/src/main/java`（1967+78+31=2076 文件；384039+13980+2699=400718 行），这正是旧证据脚本 `.refs/coupling.py` 的 roots；CLI 扫全仓时多出 `app/src/comic`(12/1589)、`app/src/testComic`(8/566)、`app/src/androidTestComic`(5/812)、`app/src/debug`(4/415)、`app/src/core`(1/33)、`baselineProfile`(2/210)，合计正好 **32 文件 / 3,625 行**。
+- 两套口径的可自动覆盖率都四舍五入为 **13.1%**；全仓耦合行占比 351504/404343 = **86.9%**（文档 “87%”）。不是数值矛盾，是分母没写清。
+- 口径注意：CLI 的 `loc = src.split('\n').length`，对以换行结尾的文件比 `wc -l` 多 1 行/文件；同一份 22 文件 TS，`wc -l` 是 4,925，CLI 口径会是 4,947。
+
+### 2.2 verify-fidelity（声明 62/62）
+
+```bash
+node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual cases/legado/actual.json
+# 保真度: 100%  (62/62)
+# 场景全等: 16/16
+# 门禁: PASS   (exit 0)
+```
+
+- `golden.json` 16 场景 / 62 页，`actual.json` 16 / 62，全部 `pageCount` 相等。
+- 我额外做了**全字段**比对（text、elements、heightPx、scrollExtentPx）：**0 处差异**。所以“逐字全等”不只是 text 字段相等。
+- **P1 缺陷（JSON 模式可假通过）**：从 actual 里删掉一个场景后
+  - 人读模式：打印 `保真度: 100% (60/60)`、`场景全等: 15/16`，随后在第 93 行 `d.firstDiffs` 抛 `TypeError`（exit 1，非正常 FAIL）；
+  - `--json` 模式：`{"totalItems":60,"sameItems":60,"fidelityPct":100,"sameScenarios":15,"totalScenarios":16,"pass":true}`，**exit 0**。
+  - 根因：缺失场景不产生任何 totalItems，`pass` 只判断 `pct === 100`，没有把 `sameScenarios === totalScenarios` 和 `status === 'missing'` 纳入判定。CI 若用 `--json`，整页场景丢失也会绿。
+- 额外场景（actual 多出 golden 没有的 scenario）会被静默忽略并 PASS；可接受但应在文档说明（P3）。
+- 普通坏页（改一个 text）→ exit 1，正常 FAIL。
+
+### 2.3 lint-arkts（声明 0 错误）
+
+```bash
+node cli/lint-arkts.ts --project out/review/arkts-check --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules
+# ArkTS 错误数: 0
+# 门禁: PASS   (exit 0)
+```
+
+- 与声明一致；构建日志里只有 `Function may throw exceptions` 的 WARN，无 Error。
+- **P1 缺陷（WARN 级规则不计入门禁）**：在 0 错误的副本里给 `ChineseLineBreaker.ets` 追加 `export const __GLOBAL_PROBE = globalThis;`，再跑：
+  ```
+  ArkTS 错误数: 0
+  按规则分类:
+       1  arkts-no-globalthis
+  门禁: PASS        (exit 0)
+  # hvigor: BUILD SUCCESSFUL
+  ```
+  即 `globalThis`（rules/arkts-restrictions.md 明列、适配阶段专门删掉的规则）是 WARN，工具只统计 `Error Message:` 行，因此既不出错也不拦门禁。同理，适配前 135/177 两次运行的**规则直方图都比“错误数”多 1**（见 §4）。
+- **P2 缺陷（基础设施失败无法区分）**：`--hvigor /tmp/nope-hvigor` 时输出 `ArkTS 错误数: 0` + `门禁: FAIL`，没有任何原因；`--project /nope-proj` 同样。exit 1 是 fail-closed 的，但输出会让人误以为“0 个 ArkTS 错误”。
+- 会往被检查工程写 `.arkts-lint.log`（只读工程会静默跳过），可接受。
+
+### 2.4 reachability-probe（声明 45 模块 / 0 错误）
+
+```bash
+node cli/reachability-probe.ts --project out/review/arkts-check --sdk … --hvigor …
+# 探针模块数: 45
+# ArkTS 错误数: 0（全量可达）
+# 门禁: PASS   (exit 0)
+```
+
+- 数字完全复现。**但 45 的构成要说明**：工程共 46 个 `.ets`，扣除入口 `pages/Index.ets` 后是 45，其中包括工程里已有的手工探针 `parityprobe/Probe.ets`；真正的应用模块是 44 个。
+- **P2 证据质量问题**：`pages/Index.ets:12-13` 同时 import 了 `paginateBlocks` 和 `parityProbeModuleCount`，而 `parityprobe/Probe.ets` import 了全部 22 个 parity 模块。也就是说**这个工程本来就全量可达**，普通 `lint-arkts` 已经会检查全部 22 个模块；在这个工程上 probe 不产生额外覆盖。所以“45/0”不能证明“探针能抓到普通构建漏掉的问题”，只能证明探针在已全量工程上不误报。
+- **探针的核心价值我用自测独立验证了**：在 0 错误的副本里（a）从 Index 去掉 `parityprobe/Probe` 的 import/调用，（b）新增无人 import 的 `unused/Broken.ets`（`export const BAD_CONST = { a: 1 } as const;`）：
+  - 普通 `lint-arkts`：**0 错误，门禁 PASS**（假通过）；
+  - `reachability-probe`：**46 模块，2 错误**（`arkts-no-as-const` + `arkts-no-untyped-obj-literals`），**门禁 FAIL**。
+  - 与 `rules/arkts-restrictions.md` 的自测声明一致；建议把这个自测固化成自动化用例（现在作者证据里没有留原始输出）。
+- `--hvigor /tmp/nope-hvigor` 同样输出 `ArkTS 错误数: 0（全量可达）` + `门禁: FAIL`，无原因（P2，同 2.3）。
+
+### 2.5 build-hap（声明 BUILD SUCCESSFUL）
+
+```bash
+node cli/build-hap.ts --project out/review/arkts-check --sdk … --hvigor …
+# BUILD SUCCESSFUL in 826 ms
+# 产物：entry/build/default/outputs/default/entry-default-unsigned.hap（825,227 B）
+```
+
+- 构建声明成立；但 hvigor 明确警告 `No signingConfig found for product default`，产物是 **unsigned HAP**。README 第 60 行写 “构建 + 签名” 不准确。
+- `--project /nonexistent-dir-xyz` → exit 1，**没有任何输出**（P3：没有工程存在性校验，失败原因丢失）。
+- SDK 校验（`<sdk>/26.0.0/ets`）和 hvigor 校验（hvigor.js 存在）做得比另外两个门禁好。
+- `--mode` 未校验；本环境无签名配置，release/签名路径未验证（不阻塞）。
+
+---
+
+## 3. 135 / 177 / 178 的口径重建（关键）
+
+### 3.1 重建方法
+
+1. 复制 `out/review/arkts-check`（适配后、0 错误）为 `out/review/arkts-baseline`；
+2. 把 `.refs/arkts-adapt-baseline` 的 22 个 `.ts` 复制到 `parity/<same>.ets`，仅做一件事：把相对 import 的 `.ts` 后缀去掉（与适配后 ETS 的 import 风格一致）；
+3. 构建副本：`node cli/lint-arkts.ts --project out/review/arkts-baseline …`。
+
+### 3.2 结果（两次构建，均为我自己跑出）
+
+| 状态 | 可达 parity 模块 | `ArkTS 错误数` | 规则直方图（含 WARN） |
+|---|---|---|---|
+| 入口保留 `parityprobe/Probe` import | 22 | **177** | untyped 98 / obj-as-types 50 / unique-names 18 / as-const 9 / globalthis 1(WARN) / aliases 1 / any-unknown 1 = **178 条诊断** |
+| 入口去掉 `parityprobe/Probe` import | **7** | **135** | untyped 67 / obj-as-types 42 / unique-names 16 / as-const 8 / globalthis 1(WARN) / aliases 1 / any-unknown 1 = **136 条诊断** |
+
+- 7 模块 = `ReaderPaginator` 的传递闭包，实测正好 7 个：`ChineseLineBreaker`、`ParagraphDecoration`、`ReaderPaginator`、`ReaderBookmarkBadge`、`ReaderEmphasisUnderlineRun`、`ReaderPage`、`ReaderCharacterStyle`。这 7 个文件的错误数之和 = **135**。
+- 22 - 7 = 15 个未检查文件；其中 **8 个有错误、合计 42**，另外 7 个 0 错误。这 8 个文件与条数：
+  `ReaderPageColorTransform` 13、`ReaderTextBackgroundRun` 9、`ReaderTipValue` 6、`ReaderUnderlineRun` 5、`ReaderBackgroundBounds` 4、`ReaderNineSliceLayout` 3、`ReaderImageCachePolicy` 1、`ReaderImageDrawLayout` 1 → 合计 42。
+- **177 = 135 + 42**，且与 `.refs/arkts-adapt-errors-with-full-reachability.json` 中带位置的 **177 条逐条一致**（code/file/line/col 全等，diff=0）。
+- 178 的来源：JSON = 上述 177 条 + 1 条 `{"code":"arkts-no-globalthis","file":"?","line":0,"col":0}`。这条就是构建日志里的 WARN：
+  ```
+  ArkTS:WARN File: .../parity/layout/ReaderPaginator.ets:1544:5
+   "globalThis" is not supported (arkts-no-globalthis)
+  ```
+  写 JSON 的解析器没取到 `File:` 位置（日志格式是 “WARN File: … 换行 消息”，不是 “Error Message: … At File: …”），所以落成 `?`。**它不是第 178 个错误，而是 177 个硬错误之外的第 178 条诊断。**
+- 因此：HANDOFF 的 “177” 是**硬错误数**，JSON 的 178 是**诊断数（含 1 WARN）**；两者都对，但必须写清口径。文档把 globalThis 算进 177 的规则表（见 §9）是混淆来源。
+- rules 文档的逐规则数字（67+42+41+16+8+1+1+1=177）**不是任何一次构建的直方图**：67/42/16/8 是 135 那次的值，41 是另算的 copy-patch 调用点，再加 1 个 globalthis。177 次构建的实际直方图是 **98/50/18/9**（+1 WARN），见上表。
+
+---
+
+## 4. 数字口径统一表
+
+| # | 指标 | 文档位置与值 | 我的复跑值 | 口径 / 命令 | 判定 |
+|---|---|---|---|---|---|
+| 1 | legado JVM 全仓 | HANDOFF/README：2108 文件 / 404,343 行 / 13.1% | 2108 / 404,343 / 13.1%（耦合 1524 文件 / 351,504 行） | CLI，root=legado 全仓，`--lang jvm` | ✅ |
+| 2 | README 核心结论 | 2076 文件 / 400,718 行 / 13%（87% 耦合） | 2076 / 400,718 / 13.1%（耦合 348,225 行 = 86.9%） | 仅 3 个 java root（旧 coupling.py 口径）；非全仓 | ⚠️ 数值对，口径未标注 |
+| 3 | 入口可达模块 | rules：22 模块中入口只引到 7 个 | **7**（ReaderPaginator 传递闭包） | 重建工程 + import 图 | ✅ |
+| 4 | 入口可达错误 | HANDOFF/rules：135 | **135**（构建实测） | 去掉 Probe import 后构建 | ✅ |
+| 5 | 全量可达模块 | 22 | **22**（parity ETS 22 个） | 文件计数 + probe import 列表 | ✅ |
+| 6 | 全量可达错误 | HANDOFF/rules：177 | **177**（构建实测） | 保留 Probe import 后构建 | ✅ |
+| 7 | 错误 JSON | `.refs/…full-reachability.json`：178 条 | **177 硬错误 + 1 条 globalthis WARN** | 与构建日志逐条 diff=0；`?`=丢位置的 WARN | ⚠️ 口径需写明 |
+| 8 | 漏检错误/文件 | 42 / 8 个文件 | **42 / 8 个文件**（另 7 个未检查文件 0 错误） | 177-135；按 file 分组 | ✅ |
+| 9 | 适配后错误 | 0 | **0**（lint 0，probe 0） | 在 arkts-check 副本上构建 | ✅（WARN 规则除外，见 P1-2） |
+| 10 | 语义保真 | 62/62，16 场景 100% | **62/62，16/16，全字段 0 diff** | verify-fidelity + 自写全字段比对 | ✅ |
+| 11 | golden 可重建 | cases README：kotlinc → golden.json | **逐字节相同**：sha256 `6bd4d649…` | kotlinc 2.4.21 编译 23 个 .kt + 运行 Main | ✅（本机工具链） |
+| 12 | actual 可重建 | cases README：replay.ts → actual.json | **逐字节相同**：sha256 `a435fbf0…` | baseline TS 22 文件 + cases replay.ts | ✅（补 ts/ 后） |
+| 13 | 适配后保真不退化 | 100% | **逐字节相同 actual.json** | adapted TS 22 文件 + `.refs/pag-exp/replay.ts` | ✅ |
+| 14 | Kotlin 闭包 | HANDOFF/cases：21 文件 / 约 2,900 行 | **22 文件 / 2,898 行**（wc）；+Main.kt 199 行 = 23 文件 / 3,097 行 | 22 个闭包 .kt 逐文件 wc 求和（不含 Main.kt） | ❌ 21 错 |
+| 15 | TS 转写产物 | 22 文件 / 4,925 行 | **22 / 4,925**（wc -l）；CLI 口径 4,947 | baseline TS 目录 | ✅（注明 wc 口径） |
+| 16 | 适配后 TS/ETS | 未记 | 22 / 5,597（wc -l） | `.refs/pag-exp/ts`、parity ETS | 供参考 |
+| 17 | 场景 / 页数 | 16 / 62 | **16 / 62** | golden/actual | ✅ |
+| 18 | codemod 工作量 | 43 Options + 41 Patch + 9 as const | **43 / 41 / 9** | `.refs/arkts-adapt-tools/check2.mjs` + grep | ✅ |
+| 19 | 类型改名组数 | 9 组 | **9 组**：8 个 `export type *Value` + 1 个 `export interface ...Value`（`ReaderInlineImagePlaceholderValue`） | adapted TS 中 type+interface Value 计数 | ✅ 9 正确（阶段 A 只数 type，B-2-1 更正） |
+| 20 | 探针模块数 | 45 模块 / 0 错误 | **45 / 0**（44 应用模块 + 1 个工程内 Probe） | reachability-probe 实测 | ✅（构成需注明） |
+| 21 | HAP 构建 | BUILD SUCCESSFUL | **BUILD SUCCESSFUL**，unsigned HAP 825,227 B | build-hap 实测 | ✅（“签名”❌） |
+
+---
+
+## 5. Findings（严重级 / 证据 / 建议）
+
+### P1-1 verify-fidelity 的 JSON 模式在场景缺失时假通过
+
+- **证据**
+  ```bash
+  node cli/verify-fidelity.ts --golden cases/legado/golden.json \
+    --actual out/review/actual-missing-scenario.json --json
+  # exit 0
+  # {"totalItems":60,"sameItems":60,"fidelityPct":100,
+  #  "sameScenarios":15,"totalScenarios":16,"pass":true,
+  #  "missing":[{"scenario":"s16_stress_punct","status":"missing"}]}
+  ```
+  人读模式同一输入：先打印 `保真度: 100% (60/60)` / `场景全等: 15/16`，随后 `TypeError: d.firstDiffs is not iterable`（node 退出码 1，但不是门禁的 FAIL 输出）。
+- **影响**：整场景缺失时，机器门禁报告 PASS（exit 0）；人读输出先显示 100% 再崩溃，也会误导定位。任务书要求“必须 100%”，15/16 不应通过。
+- **建议**：`pass = pct === 100 && sameScenarios === totalScenarios && details.every(d => d.status !== 'missing')`；missing 分支补 `firstDiffs: []`；并增加一个“场景缺失必须 FAIL”的测试。
+
+### P1-2 lint-arkts / reachability-probe 不统计 WARN 级 ArkTS 规则，门禁可假通过
+
+- **证据**（0 错误副本 + 一行 `globalThis`）
+  ```
+  ArkTS 错误数: 0
+  按规则分类:
+       1  arkts-no-globalthis
+  门禁: PASS        # exit 0；hvigor BUILD SUCCESSFUL
+  ```
+  另：135 那次构建 “错误数 135” 但规则直方图和 136；177 那次 “177” 但直方图和 178——工具自身输出已暴露口径不一致。
+- **影响**：`globalThis` 是 `rules/arkts-restrictions.md` 明列的禁止项，也是适配阶段专门删除的规则；上游同步若重新引入，构建与门禁都会绿。177/135 的“全部是语法规则错误”表述也把 1 条 WARN 混进了“错误”。
+- **建议**：把规则诊断分成 errors / warnings 两类；对 `rules/` 中列为禁止的 WARN 级 code（至少 `arkts-no-globalthis`）默认判 FAIL（可加 `--allow-warn` 显式放行）；输出同时打印“硬错误 N / 规则告警 M”，避免 N 与直方图和对不上。
+
+### P2-1 arkts-check 证据工程本身已全量可达，探针证据不能证明其价值
+
+- **证据**：`pages/Index.ets:12-13` import `paginateBlocks` + `parityProbeModuleCount`；`parityprobe/Probe.ets:2-23` import 全部 22 个 parity 模块。普通 lint 因此已经检查全部模块。
+- **影响**：存档的“45 模块 / 0 错误”无法区分是 lint 还是 probe 的功劳；reviewer 无法从证据判断 probe 是否必要。
+- **建议**：证据工程分两份，或在 README/证据说明里注明“该工程为全量可达特例”；把 §2.4 的自测（unimported file：lint 0 / probe 2）固化成可复跑脚本并保留输出。
+
+### P2-2 基础设施失败与 0 错误不可区分
+
+- **证据**：`--hvigor /tmp/nope-hvigor` 时 lint 输出 `ArkTS 错误数: 0` + `门禁: FAIL`；probe 输出 `探针模块数: 45 / ArkTS 错误数: 0（全量可达）` + `门禁: FAIL`；均无失败原因。`build-hap --project /nonexistent` exit 1 且零输出。
+- **影响**：CI 日志里会被误读成“0 个 ArkTS 错误但门禁失败”，排查成本高。
+- **建议**：spawnSync 后先检查 `res.error` / `res.status === null`，打印 hvigor 路径、exit code、stderr 摘要；门禁区分为“工具失败(exit 3)”与“有 ArkTS 错误(exit 1)”。
+
+### P2-3 cases/legado 不能自复现（缺 ts/）
+
+- **证据**：`node cases/legado/replay.ts` → `ERR_MODULE_NOT_FOUND: …/cases/legado/ts/layout/ReaderPaginator.ts`。
+- **影响**：README 声称 cases 是“已验证案例的可复现记录”，但仓库内没有可执行的转写产物；唯一路径是外部 `.refs`。
+- **建议**：把 baseline 22 个 TS（4,925 行）作为 `cases/legado/ts/` 入库，并加 `cases/legado/package.json = {"type":"module"}`；补上后我实测 actual.json 逐字节一致（§6）。
+
+### P2-4 README “构建 + 签名” 与实际不符
+
+- **证据**：hvigor 输出 `WARN: No signingConfig found for product default`，产物 `entry-default-unsigned.hap`。
+- **建议**：改成“构建（未配置 signingConfig 时产出 unsigned HAP）”。
+
+### P2-5 README 两套分母未标注
+
+- **证据**：README:24 的 2076/400,718 与 README:109 的 2108/404,343 并存，两者都复现，但前者只含 3 个 java root；差值 32 文件/3,625 行。
+- **建议**：在 README:24 标注口径，或统一用 CLI 全仓数字（13.1%）。
+
+### P2-6 rules 文档的逐规则数字与类型改名数不准确
+
+- **证据**：适配前 135 构建直方图 = 67/42/16/8/1/1/1（+1 WARN）；177 构建 = 98/50/18/9/1/1/1（+1 WARN）。文档表格写 67 + 42 + 41 + 16 + 8 + 1 + 1 + 1 = 177，其中 41 是另一个维度（copy-patch 调用点），不是规则计数；unique-names 实际 18（文档 16），as-const 实际 9（文档 8）。类型改名实测 **9 组**（8 个 `export type *Value` + 1 个 `export interface ...Value`；`check2.mjs` 的 RENAMES 列表只覆盖 type 改名，故显示 8），文档写 9 正确（阶段 A 只数了 type，B-2-1 已更正）。
+- **建议**：表格改成“177 次构建直方图：98/50/18/9/1/1/1（另 globalThis 1 条 WARN）”，并单列“43 Options / 41 Patch 是 codemod 覆盖量，不是 ArkTS 错误分类”。
+
+### P2-7 5 个 CLI 都没有 `--help`
+
+- **证据**：`verify-fidelity/lint-arkts/reachability-probe/build-hap --help` 均 exit 2 + 一行 usage（stderr）；`analyze-coupling --help` **把 --help 当未知参数忽略，扫描当前目录并 exit 0**（输出 “文件 7，总行数 916 … 100%”）。
+- **影响**：不满足“参数校验 + --help + 可复跑”的交付要求；`--help` 误触扫描在 CI 里会浪费一次全扫。
+- **建议**：统一加 `--help/-h`（打印 usage、exit 0）；未知参数报错 exit 2，不要静默忽略。
+
+### P3 级问题（不阻塞，但建议记录）
+
+- **P3-1** analyze-coupling 的 JSON 内嵌绝对 `root`；topModules/largestPureFiles 只按 loc 排序，同分项的顺序取决于 `readdirSync` 顺序 → 跨机器/跨文件系统不能保证逐字节一致。建议 `--json` 增加 `--root-label` 或把 root 写成相对值；排序加 path 作为第二键。
+- **P3-2** loc 口径：`split('\n').length` = `wc -l` + 1/文件；即 4,925/4,947。所有“行数”需注明是 wc 还是 split。
+- **P3-3** build-hap 不校验 `--project` 存在性（exit 1 零输出）；建议与 SDK/hvigor 一样先校验。
+- **P3-4** verify-fidelity 人读模式在 missing 场景下 TypeError；修复 P1-1 时一并修。
+- **P3-5** 参数格式只支持空格分隔（`--golden=x` 不识别），文档示例未说明；可接受，建议 usage 写明。
+- **P3-6** `lint-arkts`/`reachability-probe` 不校验 SDK 目录与 hvigor 是否存在（build-hap 有校验），失败表现见 P2-2。
+
+---
+
+## 6. cases/legado 自复现检查
+
+### 6.1 现状
+
+```bash
+$ node cases/legado/replay.ts
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module
+  '/mnt/d/Project/arkts-port/cases/legado/ts/layout/ReaderPaginator.ts'
+```
+
+- 缺 `cases/legado/ts/`；`replay.ts` 的 import 是 `./ts/...`。
+- `cases/legado/replay.ts` 用的是**适配前**的类型名 `ReaderTextAlignment`（`.refs/pag-exp/replay.ts` 才改成 `ReaderTextAlignmentValue`）。因此 `cases/legado/ts/` 必须放 **baseline 快照**，不能放适配后的 `.refs/pag-exp/ts`。
+- `golden.json` / `actual.json` 与 `.refs/pag-exp/` 同名文件 sha256 相同，说明 cases 里的两份数据是原样拷贝。
+
+### 6.2 补 ts/ 后完全可复现（我实测）
+
+```bash
+mkdir -p out/review/case-run
+cp -a /mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline out/review/case-run/ts
+cp cases/legado/replay.ts out/review/case-run/replay.ts
+echo '{"type":"module"}' > out/review/case-run/package.json
+(cd out/review/case-run && node replay.ts > actual.json)
+# sha256(out/review/case-run/actual.json)
+#   = a435fbf086748c8b8711f35865909776c9d0a72b130fda7997bcab811854ec34
+#   = cases/legado/actual.json   （逐字节相同）
+node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual out/review/case-run/actual.json
+# 保真度: 100% (62/62) / 场景全等: 16/16 / 门禁: PASS
+```
+
+- Kotlin 侧同样逐字节可重建：
+  ```bash
+  cp -a .refs/pag-exp/src/{layout,model,style,Main.kt} out/review/kotlin-src/
+  kotlinc out/review/kotlin-src -d out/review/kotlin-out
+  kotlin -cp out/review/kotlin-out io.legado.app.feature.reader.core.layout.Main \
+    > out/review/kotlin-golden.json
+  # sha256(kotlin-golden.json) = 6bd4d649… = cases/legado/golden.json
+  ```
+  本机 kotlinc 2.4.21 / JDK 27 与产出 golden 完全一致，说明 golden 不是手写的、也不依赖某台旧机器。
+- 适配后保真不退化也已验证：`.refs/pag-exp/replay.ts`（import 适配后 ts）在 `.refs/pag-exp` 下运行，输出同样等于 `cases/legado/actual.json`（sha256 `a435fbf0…`）。
+
+### 6.3 结论
+
+`cases/legado` 只差一个 **22 文件 / 4,925 行的 baseline TS 快照** + 一个 `package.json` 就能完全自复现；当前 `replay.ts` 本身不需要改（它对应 baseline 类型），但 README 的复现步骤需要写清 cwd 和 ts/ 来源。外部 `.refs` 依赖应改成可选（仅用于重新生成快照，不用于日常复跑）。
+
+---
+
+## 7. 外部绝对路径与工具链依赖
+
+| 路径 / 工具 | 用途 | 是否仓库内 | 备注 |
+|---|---|---|---|
+| `/mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline` | 22 个 baseline TS（4,925 行），cases 的缺失快照 | ❌ | 应复制进 `cases/legado/ts/` |
+| `/mnt/d/Project/legado-with-MD3/.refs/pag-exp/ts` | 22 个适配后 TS（5,597 行）+ replay | ❌ | 适配后保真复跑 |
+| `/mnt/d/Project/legado-with-MD3/.refs/pag-exp/src` + `Main.kt` | Kotlin golden 重生成 | ❌ | kotlinc 可重编，23 个 .kt |
+| `/mnt/d/Project/legado-with-MD3/.refs/arkts-check` | 0 错误 ArkTS 工程（22 parity ETS） | ❌ | lint/probe/build 的验收对象 |
+| `.ohos-sdk/linux/26.0.0/{ets,js,native,toolchains,…}` | OpenHarmony SDK | ❌ | 由 `--sdk`/`OHOS_BASE_SDK_HOME` 传入 |
+| `.ohos-tools/node_modules/@ohos/hvigor` | 构建器 | ❌ | 由 `--hvigor`/`HVIGOR_HOME` 传入 |
+| `kotlinc` 2.4.21 / JDK 27 | golden 重生成 | 系统工具 | HANDOFF §7 漏写 Kotlin/JDK 版本 |
+| `/mnt/d/Project/legado-with-MD3/app/src/main/java/...` | 上游闭包抽取说明 | ❌ | cases README 的步骤 1 |
+
+- 5 个 CLI 本身没有硬编码的 `.refs` 路径（`languages.json` 用相对 `import.meta.url`），可移植性 OK；`lint-arkts`/`build-hap` 有 `NODE_HOME ?? '/usr/bin'` 的 Linux 默认值。
+- 真正的外部依赖集中在**证据工程**和**工具链**；建议在仓库加 `docs/evidence-manifest.md`（路径 + 22 文件 sha256 + 复跑命令），不要依赖机器上恰好存在的 `.refs`。
+
+---
+
+## 8. 文档需要改的具体句子（阶段 A 可确定）
+
+| 文件:行（复核时） | 现句 | 建议 |
+|---|---|---|
+| README.md:23 | ArkTS 语法适配：135 处错误 → 0，且保真度不退化 | 改成“**177 处错误**（入口可达 7 模块时 135；补齐全量后 177）→ 0；适配后 replay 仍逐字节等于 golden” |
+| README.md:24 | 上游可自动覆盖率：**13%**（2076 文件 / 400,718 行中，87% 直接耦合 Android 框架） | 标注口径：“旧脚本 3 个 java root = 2076 / 400,718；CLI 全仓 = 2108 / 404,343；两者均 13.1%（耦合 86.9%）” |
+| README.md:60 | `│ ⑦ build-hap          构建 + 签名` | 改成“构建（未配置 signingConfig 时产出 unsigned HAP）” |
+| README.md:72 | `cases/              已验证案例的可复现记录` | 改成“cases/ 案例记录（当前缺 ts/ 快照，补齐后可逐字节复现）” |
+| README.md:86 | `--actual actual.json` | 改成 `--actual cases/legado/actual.json` |
+| README.md:119 | “adapt-arkts codemod（收益最大，135 处错误可自动修）” | “177 处（7 个入口可达模块内 135，另 42 处分布在 8 个从未检查的文件里）” |
+| HANDOFF.md:38 | Kotlin 闭包：21 文件 / 约 2,900 行 | Kotlin 闭包：22 文件 / 2,898 行（另 harness Main.kt 199 行） |
+| HANDOFF.md:60 | “43 个 XxxOptions + 41 个 XxxPatch + 9 组类型改名 + 9 处 as const” | “43 Options + 41 Patch + **9 组**类型改名（8 个 XxxValue type + 1 个 ...Value interface）+ 9 处 as const”；并注明另 1 条 globalThis WARN 不计入 177 |
+| HANDOFF.md §7 环境依赖 | 只有 Node/SDK/hvigor | 增加：golden 重生成需要 **kotlinc 2.4.21 + JDK 27**；证据工程路径见 §7 表 |
+| rules/arkts-restrictions.md:14-15 | “全量可达时 **177 个错误**” | “全量可达时 177 个**硬错误** + 1 条 WARN 级 `arkts-no-globalthis`（共 178 条诊断）” |
+| rules/arkts-restrictions.md:19-23 | 67 + 42 + 41 + 16 + 8 + 1 + 1 + 1 = 177 的表 | 改成实测直方图：177 构建 = 98/50/18/9/1/1/1（+1 WARN）；135 构建 = 67/42/16/8/1/1/1（+1 WARN）。41 是 copy-patch 调用点，不是规则计数 |
+| rules/arkts-restrictions.md:5-7 | 22 模块入口只引到 7 个 | 保留，但补一句“当前 arkts-check 工程入口已 import Probe，普通构建即全量；135 是**未接 Probe 的适配前状态**” |
+| cases/legado/README.md:7 | Kotlin 源（依赖闭包）：21 文件 / 约 2,900 行 | Kotlin 源（依赖闭包）：22 文件 / 2,898 行（另 Main.kt harness 199 行） |
+| cases/legado/README.md:20-24 | `kotlinc src -d out` / `kotlin -cp out …Main > golden.json` | 写清 cwd 与证据来源（`.refs/pag-exp`）；或把 Kotlin 闭包也放进 `cases/legado/kotlin/` |
+| cases/legado/README.md:27 | “语义转写 → `replay.ts` 用同一批场景重放” | “先补 `cases/legado/ts/`（22 个 baseline TS，4,925 行）再运行；否则报 ERR_MODULE_NOT_FOUND” |
+| skills/arkts-port/SKILL.md | 若终稿仍写 “2,900 行 → 100% 保真” | 改成“2,898 行（22 文件）→ 100%”；135/177 的表述按上表加“适配前/适配后”限定 |
+
+> 说明：`skills/arkts-port/SKILL.md` 在我复核期间正被并行修改（mtime 18:17），阶段 A 不对其内容做 PASS/FAIL；阶段 B 以 Lead 确认的终稿再核。
+
+---
+
+## 9. 阶段 B 状态
+
+- **未开始**（按任务卡等 Lead 通知）。复核期间已观察到并行产物出现（`cli/adapt-arkts.ts`、`cli/port.ts`、`docs/tooling-backlog.md`、`tests/port.test.ts`），但未读取、未运行、未评价。
+- 阶段 B 将按任务卡执行：干净副本跑单测与真语料；读 codemod 完整 diff 判断“只做类型层修改 / 幂等 / residual 诚实”；closure 静默漏文件；port 停/续/报告；skill 命令可执行性。每条 finding 带严重级/证据/建议，交付物给 PASS/FAIL/CONDITIONAL。
+
+---
+
+## 附录 A：复跑命令（可直接复制）
+
+```bash
+export LEGADO=/mnt/d/Project/legado-with-MD3
+export SDK=$LEGADO/.ohos-sdk/linux
+export HVIGOR=$LEGADO/.ohos-tools/node_modules
+cd /mnt/d/Project/arkts-port
+mkdir -p out/review
+
+# 1) 分诊
+node cli/analyze-coupling.ts --root $LEGADO --lang jvm --json
+node cli/analyze-coupling.ts --list-langs
+
+# 2) 保真度
+node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual cases/legado/actual.json
+
+# 3) 干净副本（不改 .refs 原件）
+rm -rf out/review/arkts-check
+cp -a $LEGADO/.refs/arkts-check out/review/arkts-check
+rm -rf out/review/arkts-check/{build,.hvigor,.arkts-lint.log}
+node cli/lint-arkts.ts --project out/review/arkts-check --sdk $SDK --hvigor $HVIGOR
+node cli/reachability-probe.ts --project out/review/arkts-check --sdk $SDK --hvigor $HVIGOR
+node cli/build-hap.ts --project out/review/arkts-check --sdk $SDK --hvigor $HVIGOR
+
+# 4) 重建“适配前”177：把 baseline 22 个 .ts 放进 parity/*.ets（仅去掉相对 import 的 .ts 后缀）
+rm -rf out/review/arkts-baseline
+cp -a out/review/arkts-check out/review/arkts-baseline
+rm -rf out/review/arkts-baseline/{build,.hvigor,.arkts-lint.log}
+node - <<'EOF'
+const fs=require('fs'), path=require('path');
+const BASE='/mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline';
+const DEST='/mnt/d/Project/arkts-port/out/review/arkts-baseline/entry/src/main/ets/parity';
+function walk(d,rel=''){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name),r=rel?rel+'/'+e.name:e.name;if(e.isDirectory())walk(p,r);else if(e.name.endsWith('.ts')){let t=fs.readFileSync(p,'utf8');t=t.replace(/(from\s+['"][^'"]+)\.ts(['"])/g,'$1$2');const out=path.join(DEST,r.replace(/\.ts$/,'.ets'));fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,t);}}}
+walk(BASE);
+EOF
+node cli/lint-arkts.ts --project out/review/arkts-baseline --sdk $SDK --hvigor $HVIGOR   # 期望 177
+
+# 5) 重建“入口 7 模块”135：在 arkts-baseline 的 Index.ets 里删掉 parityProbeModuleCount import/调用
+cp -a out/review/arkts-baseline out/review/arkts-reach135
+rm -rf out/review/arkts-reach135/{build,.hvigor,.arkts-lint.log}
+# 删掉 Index.ets 里的 probe import 与 parityProbe() 方法后：
+node cli/lint-arkts.ts --project out/review/arkts-reach135 --sdk $SDK --hvigor $HVIGOR    # 期望 135
+
+# 6) Kotlin golden 逐字节重建
+rm -rf out/review/kotlin-src out/review/kotlin-out && mkdir -p out/review/kotlin-src out/review/kotlin-out
+cp -a $LEGADO/.refs/pag-exp/src/{layout,model,style} $LEGADO/.refs/pag-exp/src/Main.kt out/review/kotlin-src/
+kotlinc out/review/kotlin-src -d out/review/kotlin-out
+kotlin -cp out/review/kotlin-out io.legado.app.feature.reader.core.layout.Main > out/review/kotlin-golden.json
+cmp out/review/kotlin-golden.json cases/legado/golden.json && echo IDENTICAL
+
+# 7) cases 补 ts/ 后逐字节重建 actual
+rm -rf out/review/case-run && mkdir -p out/review/case-run
+cp -a $LEGADO/.refs/arkts-adapt-baseline out/review/case-run/ts
+cp cases/legado/replay.ts out/review/case-run/replay.ts
+echo '{"type":"module"}' > out/review/case-run/package.json
+(cd out/review/case-run && node replay.ts > actual.json)
+cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
+```
+
+## 附录 B：证据指纹（sha256）
+
+| 对象 | sha256 |
+|---|---|
+| `cases/legado/golden.json`（= Kotlin 重生成产物） | `6bd4d649389203c38ec5d9cd158442af5cb31812cb3becb9987a02df311e77c7` |
+| `cases/legado/actual.json`（= baseline replay / adapted replay / 补 ts 后 replay） | `a435fbf086748c8b8711f35865909776c9d0a72b130fda7997bcab811854ec34` |
+| baseline TS 22 文件聚合 | `6bcbeebd9a527a6475bbd29e6d27184a1a6fcc8c247771d77a28ead387b5e120` |
+| adapted TS 22 文件聚合 | `5f1c619723896bf378df6fd3414cd6203da6e44e39305ecb050d90640f5798c6` |
+| parity ETS 22 文件聚合 | `f5da45235b6bfcd139b471411895775010a39a7032de5adb4503e5c01da878a3` |
+| Kotlin 源 23 文件聚合 | `05d1c13a5cc710158a6909231d4ded806408025f2d72b3642bb2d412ab4201da` |
+| `templates/kotlin-harness/Main.example.kt`（= `.refs/pag-exp/src/Main.kt`） | `e3ce37a44f663789fa2de33d4835cb44a0838a2d5248453f4034ef230a47db6a` |
+
+> 本次复核的临时产物都在 `out/review/`（已被 `.gitignore` 忽略），包括 `arkts-check`/`arkts-baseline`/`arkts-reach135` 副本与各次 lint/probe/build 日志。
+
+---
+
+# 阶段 B-1：`cli/port.ts` + `cli/doctor.ts` 独立复核
+
+- 复核时间：2026-11-09 18:26–18:46 +08:00
+- 被复核版本（复核期间未变，sha256 前 12 位）：
+  - `cli/port.ts` `4965ffee4706`，`tests/port.test.ts` `163f4a594982`
+  - `cli/doctor.ts` `f1198a6b6fd3`，`tests/doctor.test.ts` `8ddc0347626f`
+- 方法：完整读实现 + `node --test` + 真语料/真工具链命令 + 构造用例（全部在 `out/review/`）；不修改被复核文件，不写仓库外，不做 git 写。
+- 环境在复核期间并行变动（task-6 hardening、`cases/legado/ts` staging），跨工具结论按当时子工具哈希标注，见 §B1.6。
+
+## B1.0 交付物结论
+
+| 交付物 | 结论 | 一句话 |
+|---|---|---|
+| `cli/port.ts` | **CONDITIONAL** | 单测、真实链路、报告字段、日志、确定性均成立；但 replay 输出解析有 2 条可复现错误路径，adapt 残留 7 处仍报 PASS；FAIL 摘要会显示「100%」。 |
+| `tests/port.test.ts` | **PASS** | 14/14 通过，契约要求的 SKIP/失败即停/--continue/报告字段全覆盖；P2 缺口：没有 replay 用例，且把「exit 0 + residual 1」断言成 PASS。 |
+| `cli/doctor.ts` | **CONDITIONAL** | legado 全 PASS、验收 A/B/C、FAIL 可操作性、确定性均通过；但存在 3 类假 PASS（空 deviceTypes、空版本号、缺 module.json5）和 1 类假 WARN（deviceTypes 非数组）。 |
+| `tests/doctor.test.ts` | **PASS** | 15/15 通过，覆盖 A/B/C；P2 缺口：未覆盖空值/缺 module.json5/非数组 deviceTypes。 |
+
+总判定：**CONDITIONAL**——核心路径达标，但 port 不能作为唯一门禁、doctor 不能作为最终环境结论；下列 P1 修复后可转 PASS。
+
+## B1.1 `cli/port.ts`
+
+### 单测
+
+    node --test tests/port.test.ts
+    # tests 14 / pass 14 / fail 0（exit 0）
+    node --test tests/port.test.ts tests/doctor.test.ts
+    # tests 29 / pass 29 / fail 0（exit 0）
+
+- 覆盖：--help、用法 exit 2、缺前置 SKIP、失败即停、--continue、报告字段、全链 6 工具参数/env 映射、--stages 固定顺序、--timeout、--adapt-src、扫描 0 文件、--actual、--no-ets/--mode。
+- 缺口见 B1-P2-6。
+
+### 真实命令（全部真实子工具，非 mock）
+
+    # 验收命令（cases/legado/ts 已 staged 后；18:27 首次运行时未 staged，走 actual.json 回退）
+    node cli/port.ts --case cases/legado --stages fidelity \
+      --logs out/review/b1-logs-fid-latest --report out/review/b1-port-fid-latest.json
+    # PASS  fidelity  保真度 100%（62/62 页），场景全等 16/16，actual=replay.ts  0.16s
+    # 结果：PASS（PASS 1 / FAIL 0 / SKIP 0）
+
+    # adapt
+    node cli/port.ts --src /mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline \
+      --adapted out/review/b1-adapted --stages adapt \
+      --logs out/review/b1-adapt-logs --report out/review/b1-port-adapt.json
+    # PASS  adapt  扫描 22 文件，改动 22 文件，残留 7 处
+
+    # lint / reach / build
+    node cli/port.ts --project out/review/arkts-check --stages lint,reach,build \
+      --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux \
+      --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules \
+      --logs out/review/b1-logs-chain2 --report out/review/b1-chain2.json
+    # PASS  lint   ArkTS 错误 0
+    # PASS  reach  探针模块 45，ArkTS 错误 0
+    # PASS  build  BUILD SUCCESSFUL
+    # 结果：PASS（PASS 3 / FAIL 0 / SKIP 0）
+
+- 逐阶段 metrics 与子工具输出/报告一致：fidelity 62/62、16/16；adapt 22/22/7（与 adapt-report.json 的 summary 完全相同）；lint 0；reach 45/0；build BUILD SUCCESSFUL。
+- 18:27 未 staged ts/ 时，同一 fidelity 命令输出 保真度 100% ... actual=case/actual.json（replay 失败已回退），日志记录了 replay 的 ERR_MODULE_NOT_FOUND 与回退；回退是显式可见的，这一点诚实。
+
+### 报告 / 日志 / 退出码
+
+- 报告字段齐全：stages[].name/status/exitCode/durationMs/summary/logPath(+metrics)、pass、counts、requested/stoppedEarly/remaining；--json stdout 与报告文件完全相等（实测 json stdout equals file: true）。
+- 日志默认 out/logs/<stage>.log；每份日志有 # 状态 / # 命令 / # cwd / # 退出码 / # 耗时 / # notes，然后原文落子工具输出；SKIP 也落盘（# 命令: 未执行 + 原因）。
+- 退出码实测：PASS=0；FAIL=1；SKIP=1（INCOMPLETE，不冒充 PASS）；用法错误=2。
+- 确定性/幂等（改用同一 --logs/--report 路径两次）：
+  - fidelity 两次：去掉 durationMs 后 JSON 完全相同；日志去掉 # 耗时 行后完全相同；duration 149ms vs 150ms；日志只有 1 个阶段段（覆盖写，不追加）。
+  - lint/reach/build 两次：状态/摘要/顺序完全相同（去掉 durationMs 后相等）。
+- 人类摘要短（3–5 行，≤30 行要求满足）；--json 不混人类摘要。
+
+### B1-P1-1 replay 输出把 stdout+stderr 混在一起写盘/解析（可复现的假 SKIP 或假 FAIL）
+
+- 证据 1（假 SKIP）：构造 out/review/b1-case-node-warn：replay.ts 带 import（触发 Node 的 MODULE_TYPELESS_PACKAGE_JSON 警告，stderr 带方括号）：
+
+      (cd out/review/b1-case-node-warn && node replay.ts)
+      # exit 0；stdout 是合法 JSON；stderr 是 Node warning（含 [MODULE_TYPELESS_PACKAGE_JSON]）
+      node cli/port.ts --case out/review/b1-case-node-warn --stages fidelity \
+        --logs out/review/b1-logs-node-warn --report out/review/b1-port-node-warn.json
+      # exit 1
+      # SKIP  fidelity  无可用 actual：replay.ts 重放失败，且缺少 .../actual.json
+      # log: 重放 replay.ts 失败（输出不是合法 JSON），回退 .../actual.json
+
+  replay 明明 exit 0 且 stdout 合法，port 却判失败；日志还声称“回退 actual.json”（实际没有该文件，也没有回退）。根因：runChild 把 stdout+stderr 合成 run.output，parseJsonValue 用「第一个 {/[ 到最后一个 }/]」切片，warning 里的 [...] 被算进最后一个括号，切片不再是合法 JSON。
+- 证据 2（假 FAIL）：构造同目录但 warning 不带方括号（console.error('WARN: ...')）：
+
+      node cli/port.ts --case out/review/b1-case-replay-warn --stages fidelity ...
+      # exit 1；FAIL fidelity 保真度未达标：verify-fidelity: --actual 不是合法 JSON：.../fidelity-replay.json [exit 2]
+      # fidelity-replay.json 内容：合法 JSON 后跟一行 WARN: replay progress log that is not JSON
+
+  这次 JSON 切片成功，但 port.ts:599 把原始组合输出写进 replayOut，verify-fidelity 读整文件 JSON.parse 失败。
+- 影响：--case 支持仓库外案例；外部 replay.ts 只要向 stderr 打一行日志/Node 警告，就会得到假 SKIP/假 FAIL（若 case 还有 actual.json，则静默回退到旧数据并可能 PASS）。
+- 建议（小改动）：ChildRun 分开保存 stdout/stderr；replay 只用 stdout 解析并写 replayOut（或写 JSON.stringify(replayed)）；失败摘要把 replay stderr 落日志；补 replay 成功 + stderr warning 的测试。
+
+### B1-P1-2 adapt 残留 7 处仍报 PASS，port 的 exit 3 分支不可达
+
+- 证据（真实命令，见上）：
+
+      PASS  adapt     扫描 22 文件，改动 22 文件，残留 7 处
+      # adapt-report.json summary: {filesScanned:22, filesChanged:22, residuals:7}
+      # residuals codes: inline-object-type 4, as-unknown 1, globalThis 1, indexed-type-access 1
+
+  cli/port.ts 没有向 adapt-arkts 传 --fail-on-residual（grep -n 'fail-on-residual' cli/port.ts → 无），而 adapt-arkts 的契约是「0 = 成功（有 residual 也是 0）；3 = --fail-on-residual 且存在 residual」。于是 port.ts:560 的 run.exitCode === 3 分支永远不会命中，port 只能打印“残留 N 处”却给 PASS。
+- 影响：作为门禁编排器，pass=true + metrics.residuals=7 自相矛盾；依赖 report.pass 的 CI 会把“还需人工处理”的适配当成功。注意这不是 adapt-arkts 违约（它文档写明默认 0），而是 port 选择不启用严格模式、也未把 residual>0 纳入自身判定。
+- 建议（Lead 决策）：port 默认给 adapt 传 --fail-on-residual（或新增 --adapt-strict 且默认 on），或者至少在 residuals > 0 时把 status 降为 FAIL；二者都需补/改测试（现有 sandbox 用例把 exit 0+residual 1 断言为 PASS，见 B1-P2-6）。
+
+### B1-P2-1 fidelity FAIL 的一行摘要显示「保真度 100%」
+
+- 证据（缺 1 个场景的 case）：
+
+      node cli/port.ts --case out/review/b1-case-missing --stages fidelity \
+        --logs out/review/b1-logs-missing-latest --report out/review/b1-port-missing-latest.json
+      # FAIL  fidelity  保真度 100%（60/60 页），场景全等 15/16，actual=case/actual.json  [exit 1]
+      # metrics: fidelityPct=100, sameItems=60, totalItems=60（没有 missingScenarios）
+
+  子工具当前输出已含 missingScenarios:1, pass:false，但 port 只读 fidelityPct/sameItems/totalItems，没读 missingScenarios/pass。
+- 影响：状态/退出码是 FAIL（没有假绿），但运维扫一行摘要会看到“保真度 100%”；metrics.fidelityPct=100 也可能被报表消费成成功。
+- 建议：FAIL 分支优先用「未达标：缺 N 个场景 / 15/16」并附 failureDetail；metrics 增加 missingScenarios、gatePass；当 sameScenarios !== totalScenarios 时 summary 不得以 100% 开头。
+
+### B1-P2-2 门禁 PASS 但 lint 日志里仍有 arkts-no-globalthis（继承 Stage A P1-2）
+
+- 证据（当前 lint 版本 b8be9cffaec5）：
+
+      node cli/lint-arkts.ts --project out/review/globalthis-test ...   # exit 0, ArkTS 错误数: 0, 门禁 PASS
+      node cli/port.ts --project out/review/globalthis-test --stages lint ...
+      # PASS  lint  ArkTS 错误 0   exit 0
+      # out/review/globalthis-test/.arkts-lint.log:
+      # "globalThis" is not supported (arkts-no-globalthis)
+
+- 影响：Stage A 的 P1-2 仍未修；port 以子工具退出码为准（契约如此），所以无法拦住 WARN 级规则。作为编排器，port 至少应在 status=PASS 且日志出现 (arkts-no-*) 时给出告警/降级。
+- 建议：先修 lint/probe（task-6 收口），port 增加防御性检查（解析 (arkts-...) 计数，>0 时 summary 附“规则告警 N”，可选择 FAIL）；这一条与 B-2 的 hardening 复核联动。
+
+### B1-P2-3 解析脆弱点（不止 replay）
+
+- parseJsonValue 对整段输出做「首个 {/[ … 最后 }/]」切片，没有 schema 校验；任何 stderr/日志里的括号都会破坏（B1-P1-1 已实证）。
+- lint/reach 的数字摘要靠中文标签正则（ArkTS 错误数:、探针模块数:）；子工具改文案/加前缀时，status 仍由 exit code 决定，但 summary/metrics 会静默变成“未解析到摘要”或 0，报表不可信。
+- port 不校验子工具 JSON 的自洽字段（如 verify-fidelity 的 pass 与 fidelityPct）；子工具若 exit 0 但 pass:false（未来回归），port 会 PASS。建议至少读 pass/missingScenarios 并在不一致时 FAIL。
+- errorLine 用 /ERROR|FAILED|错误|失败/ 找第一条，可能命中无关告警行而非真正根因；P3。
+
+### B1-P2-6 测试缺口（replay / 解析）
+
+- tests/port.test.ts 14/14 通过且覆盖 task-3 必测项；但没有 replay 用例（grep replay 仅 line 308 的允许值），也没有 stderr 混入 stdout 的用例；sandbox 的 adapt 用例把 residuals:1 + exit 0 断言为 PASS（tests/port.test.ts:83、382），固化了 B1-P1-2 的语义。
+- tests/doctor.test.ts 15/15 通过，但没有空 deviceTypes/空版本字段/缺 module.json5/deviceTypes 非数组用例，所以 B1-P1-3/P1-4/P2-4/P2-5 未被保护。
+- 建议：补上述用例；port 的 replay 测试至少覆盖“stdout 正常 + stderr warning”。
+
+### B1-P3（port）
+
+- 契约文字写「只有 FAIL 才 exit 1」，实现把 SKIP 也算 1（buildReport 的 pass = fail===0 && skip===0 && pass>0）。实现更安全、docstring/usage 已写明，但任务契约文本需同步；否则会被当成违约（本报告按实现为准，记 CONDITIONAL 而非 FAIL）。
+- --timeout 的失败摘要写「阶段超时（--timeout 1543ms 级别）」，1543 是实际耗时，不是配置的超时值；改成打印 ctx.timeoutMs。
+- replay 失败日志固定写「回退 <case>/actual.json」，即使该文件不存在（B1-P1-1 证据里就是这样）；应区分“将回退”/“无 actual 可回退”。
+- 不清理 --logs 目录：若本次在 lint 前停止，上次运行留下的 lint.log 仍在，可能被误读为本次结果；建议开始时删除/清空 <stage>.log 或加 run id。
+- 日志含绝对 cwd 与耗时，跨机器不能逐字节复跑；报告去掉 durationMs 后可复跑（已实测）。
+
+## B1.2 `cli/doctor.ts`
+
+### 单测与真实环境
+
+    node --test tests/doctor.test.ts
+    # tests 15 / pass 15 / fail 0（exit 0）
+
+    node cli/doctor.ts --project /mnt/d/Project/legado-with-MD3/.refs/arkts-check \
+      --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux \
+      --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules \
+      --case cases/legado --report out/review/b1-doctor.json
+    # exit 0；13 项全 PASS；人类输出 14 行（≤15）
+    # 环境: OK（PASS 13 / WARN 0）
+
+- 报告字段：ok/counts/checks[{id,title,status,message,fix,anchor}]/inputs/env；--json stdout 与 --report 文件逐字节相同。
+- 确定性：同参数两次运行，报告与 stdout 的 sha256 完全相同（152b9590…），无时间戳/顺序抖动。
+- 人工错误实测（全部在 out/review/doctor-bad 副本上）：
+  - compileSdkVersion: 26（数字）→ FAIL sdk-version 'compileSdkVersion=26（必须是字符串）'，fix 给出 "26.0.0" 与 00306042，锚点 rules/pitfalls.md#构建工具链linux-无-deveco；
+  - deviceTypes: ["phone"] → FAIL 并给 default/tablet/2in1/tv/wearable/liteWearable；
+  - 假 SDK 缺 native → FAIL sdk 26.0.0 下缺子目录：native（现有 ets, js, toolchains, previewer）；
+  - NODE_HOME=/nonexistent-node-home → FAIL 并给可操作修法；
+  - --project 不存在 → build-profile FAIL，其余 WARN（不崩）。
+- 结论：FAIL 可操作（每项有一句话修法 + rules 锚点）；legado 环境全 PASS；确定性/报告字段/退出码均达标。
+
+### B1-P1-3 空 deviceTypes: [] 被记为 PASS，环境 OK，但构建立即失败
+
+- 证据：
+
+      # out/review/doctor-bad：module.json5 deviceTypes: []
+      node cli/doctor.ts --project out/review/doctor-bad --sdk $SDK --hvigor $HV --json
+      # exit 0；ok=true；counts pass=11 warn=0 fail=0
+      # device-types: PASS, message "entry: []"
+      # 但对同一工程跑构建：
+      node cli/lint-arkts.ts --project out/review/b1-build-empty-dt ...
+      # exit 1；Error Message: The device type defined for the module entry is empty ...
+
+- 影响：doctor 的首要目的就是避免“环境错一次烧 3-6 万”，这是直接假 PASS：ok=true 后构建立刻失败。
+- 建议：空数组/空 set 判 FAIL（提示至少写 "default"）；补单测。
+
+### B1-P1-4 空字符串版本号被记为 PASS，构建失败
+
+- 证据：
+
+      # fixture A：compileSdkVersion: ""
+      node cli/doctor.ts ... --json
+      # exit 0；sdk-version: PASS，message 'compileSdkVersion=""（字符串）'
+      node cli/lint-arkts.ts --project out/review/b1-build-empty-ver ...
+      # exit 1；Error Message: Please configure compileSdkVersion in the product
+
+      # fixture B：compile 合法，compatibleSdkVersion/targetSdkVersion 为 ""
+      node cli/doctor.ts ...
+      # exit 0；sdk-version: PASS（只报告 compile）
+      node cli/lint-arkts.ts --project out/review/doctor-empty-opt ...
+      # exit 1；Please configure compatibleSdkVersion in the product
+
+- 影响：只校验 typeof value === 'string'，空串也算合法；对两个必填字段（compatible/target）也不做存在性/非空检查。
+- 建议：三个版本字段都要求非空字符串；compileSdkVersion 必填；错误消息直接指向字段；补单测。
+
+### B1-P2-4 缺 entry/src/main/module.json5 只 WARN + exit 0，构建失败
+
+- 证据：
+
+      node cli/doctor.ts --project out/review/doctor-nomodule --sdk $SDK --hvigor $HV --json
+      # exit 0；ok=true；device-types: WARN '没有找到 */src/main/module.json5，跳过 deviceTypes 检查'
+      node cli/lint-arkts.ts --project out/review/doctor-nomodule ...
+      # exit 1；Error Message: module.json5 file not found.
+
+- 建议：--project 下找不到任何 module.json5 判 FAIL（不是 WARN）；或至少把“跳过 deviceTypes”标成 FAIL，因为无法证明工程可构建。
+
+### B1-P2-5 deviceTypes 是字符串时只 WARN，且消息误报“未设置”
+
+- 证据：deviceTypes: "default" → device-types: WARN, message 'entry 未设置 module.deviceTypes'，exit 0；同工程构建 Schema validate failed。
+- 建议：非数组判 FAIL，消息改为“deviceTypes 必须是数组（当前是 string）”；补单测。
+
+### B1-P3（doctor）
+
+- 任务卡要求的 5 组检查全部实现；与 docs/tooling-backlog.md §5.2 的唯一实质差异是 backlog 提到 "NODE_PATH/NODE_HOME"，doctor 只检查 NODE_HOME（grep NODE_PATH cli/doctor.ts 无命中）。端口/build 都由自己的 --hvigor 生成 NODE_PATH，影响低；建议要么在 backlog 删掉 NODE_PATH，要么在 doctor 加检查。
+- device-types 只扫描工程根下一层的 <module>/src/main/module.json5；非标准/多级模块路径会得到 WARN，无法发现该模块 deviceTypes 的问题（P3 已知限制）。
+- entry-page/ets-dir 硬编码 entry 与 pages/Index.ets；非标准布局会 FAIL，fix 让用户改 port --entry，但 doctor 自己没有 --entry，无法把这台环境检查通过（P3）。
+- doctor 对 WARN 不阻断（契约允许），但上述 B1-P1-3/P1-4/P2-4 说明“WARN/空值”需要更严格，否则 false PASS。
+
+## B1.3 与 docs/tooling-backlog.md §5.1/§5.2 对照
+
+- §5.1 是 cli/explain-errors.ts（task-6 的产物），不是 port 的契约；port 的契约在 task-3 卡。本 B-1 对 port 按 task-3 逐条对照，未把 §5.1 当 port 要求（Lead 消息里的 §5.1/§5.2 可能是笔误）。
+- §5.2 是 doctor：SDK 五子目录、hvigor、build-profile/版本/OS/deviceTypes、case WARN、PASS/FAIL/WARN + 修法、退出码 0/1/2 均已实现；差异仅 NODE_PATH（P3）和“WARN 是否允许 exit 0”（task-7 明确允许，backlog 写“0 全 PASS”，以 task-7 为准）。
+
+## B1.4 阶段 B-1 可确定的文档句子修改
+
+| 位置 | 现文 | 建议 |
+|---|---|---|
+| 任务卡 task-3 退出码 | “退出码：全部通过 0；任一 FAIL 1；用法错误 2。” | 补“任一 SKIP 也返回 1（SKIP 不算通过）”，与 port.ts docstring/usage/行为一致 |
+| docs/tooling-backlog.md §5.2 | “NODE_PATH/NODE_HOME” | 改为只列 NODE_HOME，或要求 doctor 增加 NODE_PATH 检查（二选一） |
+| docs/tooling-backlog.md §5.2 | “退出码：0 全 PASS；1 有 FAIL” | 与 task-7 对齐：“0 = 无 FAIL（WARN 允许）” |
+| tests/port.test.ts 的 adapt 断言 | sandbox 用 residuals:1 + exit 0，断言 PASS | 若 port 改为 --fail-on-residual 默认，则该用例应改为 FAIL；同步修测试名/注释 |
+
+> B-1 不改 docs/tooling-backlog.md/skills（不在我的写 scope）；这些句子留给 B-2 终稿或对应 owner。
+
+## B1.5 建议修复优先级（B-1）
+
+1. **P1** port replay：ChildRun 分开 stdout/stderr；replayOut 只写 stdout（或重新序列化）；补 replay+stderr 测试。
+2. **P1** port adapt：默认启用 --fail-on-residual 或在 residual>0 时 FAIL；删除/接通 exit 3 死分支；同步测试。
+3. **P1** doctor 空值：deviceTypes 空数组、版本字段空串/缺 compatible/target 必须 FAIL。
+4. **P2** port fidelity FAIL 摘要/指标不得出现「100%」误导；增加 missingScenarios/gatePass。
+5. **P2** doctor 缺 module.json5 应 FAIL；deviceTypes 非数组应 FAIL 且消息准确。
+6. **P2** port 解析健壮性：JSON 只解析 stdout、校验子工具 pass 字段、中文标签变化时标注“未解析”而不是静默 0。
+7. **P2** 测试补齐 replay、空值、缺 module、日志/报告写失败、--no-replay 等用例。
+8. **P3** 清理/轮转日志、timeout 消息、回退消息、SKIP 契约文字。
+
+## B1.6 环境漂移与复跑
+
+- 被复核 4 个文件在复核期间哈希未变（见 B1.0）。
+- 子工具在并行变动；B-1 最终测试时的哈希（前 12 位）：
+  analyze-coupling 5fce1df44af3、verify-fidelity 505072f171e4、lint-arkts b8be9cffaec5、reachability-probe c2e0f80ccc4b、build-hap a1b2d145b48b、adapt-arkts cacd4dcfaaa8。
+- 复核期间 cases/legado/ts/ 出现并被 .gitignore:12 忽略（22 文件 / 4,925 行，带 .provenance.json，可用 scripts/stage-case.mjs 重建）。因此：
+  - 18:27 的 port fidelity 走 actual.json 回退；18:35 之后走 replay.ts 成功路径——B1.1 两个输出都保留说明，均来自真实命令；
+  - Stage A 的「cases 不可自复现」在原仓库快照仍成立（ts 不入库），但本地 staging 后 replay 可跑；建议把 staging 步骤写进 README/SKILL（B-2 终稿）。
+- Stage A 的 verify-fidelity P1-1（missing scenario 假通过）在复核期间已被 hardening 修复（当前 missingScenarios:1, pass:false, exit 1）；port 因此能正确 FAIL，但摘要仍误导（B1-P2-1）。
+- Stage A 的 lint/probe P1-2（WARN 级 globalThis 不计错误）在最终测试版本仍存在（B1-P2-2 证据）。
+
+### B-1 复跑命令汇总
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/port.test.ts tests/doctor.test.ts
+
+    node cli/port.ts --case cases/legado --stages fidelity \
+      --logs out/review/b1-logs-fid-latest --report out/review/b1-port-fid-latest.json
+    node cli/port.ts --src /mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline \
+      --adapted out/review/b1-adapted --stages adapt \
+      --logs out/review/b1-adapt-logs --report out/review/b1-port-adapt.json
+    node cli/port.ts --project out/review/arkts-check --stages lint,reach,build \
+      --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux \
+      --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules \
+      --logs out/review/b1-logs-chain2 --report out/review/b1-chain2.json
+
+    node cli/doctor.ts --project /mnt/d/Project/legado-with-MD3/.refs/arkts-check \
+      --sdk /mnt/d/Project/legado-with-MD3/.ohos-sdk/linux \
+      --hvigor /mnt/d/Project/legado-with-MD3/.ohos-tools/node_modules \
+      --case cases/legado --report out/review/b1-doctor.json
+
+    # 构造 replay bug 用例（详见 B1.1/B1-P1-1）
+    node cli/port.ts --case out/review/b1-case-node-warn --stages fidelity \
+      --logs out/review/b1-logs-node-warn --report out/review/b1-port-node-warn.json
+    node cli/port.ts --case out/review/b1-case-replay-warn --stages fidelity \
+      --logs out/review/b1-logs-replay-warn --report out/review/b1-port-replay-warn.json
+
+---
+
+# 阶段 B-2-1：adapt-arkts / extract-closure / gen-golden / stage-case 独立复核
+
+- 复核时间：2026-11-09 18:47–19:08 +08:00
+- 被复核版本（复核期间未变，sha256 前 12 位）：adapt-arkts.ts cacd4dcfaaa8 / tests/adapt-arkts.test.ts 8f4a534cb000；extract-closure.ts e50068920079 / tests/extract-closure.test.ts 5fdcca9d45de；gen-golden.ts bea1f6aa003e / tests/gen-golden.test.ts db22914dbdd6；stage-case.mjs e81aedf759c5 / tests/stage-case.test.ts ddf36f48a976；.gitignore aabd8be2656d。
+- 方法：读实现与测试；在 out/review 用干净输出目录/真实语料/构造用例复跑；未修改被复核文件，未写仓库外。上游证据哈希复核前后不变：baseline TS 6bcbeebd…，pag-exp Kotlin 05d1c13a…。
+
+## B2.0 交付物结论
+
+| 交付物 | 结论 | 一句话 |
+|---|---|---|
+| cli/adapt-arkts.ts | **FAIL** | 真实 22 文件语料通过（replay 62/62、probe 仅约定残留）；但规则 3 在合法输入上把值引用/对象 key 当类型改名，运行时 ReferenceError/import 失败 —— P0。 |
+| tests/adapt-arkts.test.ts | **PASS**（19/19） | 覆盖每类变换与 unsafe re-export；P2 缺口：没有 bare value / 对象 key 用例，未保护 P0。 |
+| cli/extract-closure.ts | **PASS** | 21 真值（21/2880 行）精确、boundary/manual 映射正确、internal unresolved=0、out 21 文件逐字节、确定性通过；P2：out 不清理/可指向 root 内、导出 API 缓存串工程。 |
+| tests/extract-closure.test.ts | **PASS**（14/14） | 覆盖真值/boundary/star/同包/out；P3 缺口：未测跨工程 API、out 清理、out-inside-root。 |
+| cli/gen-golden.ts | **CONDITIONAL** | 真 golden sha256 逐字节、exit 3/4/1、旧 golden 清理、报告字段全过；P1：--out 可指向 --src 内部并写入，违反“不写 --src”。 |
+| tests/gen-golden.test.ts | **PASS**（13/13） | A-E 按契约覆盖；P2 缺口：无 out-inside-src guard 测试。 |
+| scripts/stage-case.mjs | **PASS**（当前 scope） | 22/4925、replay md5 精确、--check 不信任 provenance、篡改/extra/missing、GPL(legado) 全过；P2：gitignore 只覆盖 cases/legado/ts，新 case 默认 dest 不忽略。 |
+| tests/stage-case.test.ts | **PASS**（12/12） | 覆盖复制/校验/缺文件/--json/退出码；P3 缺口：无“新 case 默认 dest 未忽略”用例。 |
+| .gitignore | **PASS**（legado） | 正确忽略 cases/legado/ts/；P2 未覆盖 cases/*/ts/。 |
+
+总判定：**FAIL**（adapt 的 P0 是通用安全性缺陷）；extract/stage 当前验收 PASS，gen CONDITIONAL；修完 P0/P1 后可整体转 PASS。
+
+## B2.1 cli/adapt-arkts.ts
+
+### 单测
+
+    node --test tests/adapt-arkts.test.ts
+    # tests 19 / pass 19 / fail 0（exit 0）
+
+### 真实语料复跑（PASS）
+
+    node cli/adapt-arkts.ts       --src /mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline       --out out/review/b21-adapt-ts --report out/review/b21-adapt-report.json --json
+    # exit 0
+    # summary {filesScanned:22, filesChanged:16, options:43, patches:41, renames:9, asConst:9, residuals:7}
+
+- 语义回归：用 cases/legado/replay.ts 重放 adapted 输出，actual.json sha256 a435fbf0… 与 cases/legado/actual.json 完全相同；verify-fidelity 100%（62/62）、16/16。真实语料运行时未被改坏。
+- --ets + ArkTS：adapted ETS 替换 arkts-check 副本 parity 后跑 reachability-probe → 45 模块，ArkTS 诊断 9（6 obj-literals-as-types / 1 aliases-by-index / 1 any-unknown / 1 globalThis WARN），与报告 7 个 residual 点一一对应，没有多出的 codemod 错误。
+- 完整 diff：16 文件 / 117 hunks / 1,637 条增删行；全部是 inserted interface / Patch / Map、constructor/copy 签名、type alias/annotation、import、注释；对增删行做运行时 token 扫描（return/if/for/console/new/this/赋值调用）0 命中；export const 的 diff 只增加 : XMap，as const 只是删除。真实语料满足“只动类型层”。
+- residual 诚实性：7 条 residual 的 snippet 与输出对应行真实 pattern 一致（globalThis/as unknown/inline object/indexed access），--fail-on-residual 返回 3；src 聚合哈希复核前后均为 6bcbeebd…，src 未被修改。
+
+### B2-P0-1 规则 3 把值引用/对象 key 当类型改名，运行时被改坏
+
+- 证据（自造合法 TS，两个文件）：
+
+      // a.ts
+      export type Tone = "red" | "blue";
+      export const Tone = { RED: "red", BLUE: "blue" } as const;
+      export const alias = Tone;
+      console.log(alias.RED);
+
+      // b.ts
+      import { Tone } from "./a.ts";
+      export const direct = Tone;
+      console.log(direct.BLUE);
+
+  运行 :
+
+      node cli/adapt-arkts.ts --src out/review/b21-adapt-adv/src --out out/review/b21-adapt-adv/out ...
+      # exit 0；report.changes: a.ts type-rename/map-interface, b.ts type-ref；residuals: []
+      # a.ts 输出：export const alias = ToneValue;
+      # b.ts 输出：import { Tone, ToneValue } from "./a.ts"; export const direct = ToneValue;
+
+  执行 adapted 文件 :
+
+      node out/review/b21-adapt-adv/out/a.ts
+      # ReferenceError: ToneValue is not defined
+      node out/review/b21-adapt-adv/out/b.ts
+      # SyntaxError: The requested module './a.ts' does not provide an export named 'ToneValue'
+
+- 另一变体：export const literal = { Tone: 1 }; 被改成 { ToneValue: 1 }；interface Box { Tone: string } 的属性名也被改成 ToneValue。前者改变运行时对象形状，后者改变类型形状。
+- 根因：classifyIdentifierRole（adapt-arkts.ts:768-777）把「不在 . 后、不是 typeof、不是声明关键字」的裸标识符默认当 type；planCrossFileRename 与同文件 Pass A 都据此改名。合同要求“值位置 X. 保持不变”，但只处理了成员访问，没处理裸值引用/属性 key；跨文件时还错误写入 type-ref 且 residuals=[]，残留报告也不诚实。
+- 影响：真实 22 文件里没有触发（replay/probe 均过），但这是通用 codemod；任何 const alias = X、对象字面量 key、属性 key、函数实参等都会破坏运行时/类型。按 Lead 的“任何运行时语句变化标 P0”，判 P0。
+- 缓解：diff-gate 对同一 fixture 能抓到 2 处 needs-review（exit 3），但 port 不在阶段链里跑 diff-gate；不能替代修 codemod。
+- 建议：角色判定改成三态（type/value/ambiguous）；只有能证明是类型位置的才改名（类型注解、泛型实参、extends/implements、类型别名 body、as 右侧等）；裸标识符/属性 key/对象字面量 key 一律保守跳过该 pair 并写 crossfile-type-ref residual；补两个用例（同文件 const alias = X、跨文件 { X: 1 } / { X: string }）。修好后重跑真实语料 replay/probe。
+
+### B2-P2-1 --out 不清理：旧文件会留在产物树并被下一次 run 扫到
+
+- 证据：先正常 run 一次；再往 out 放 DO-NOT-DELETE.txt 与 stale.ts，重跑：
+
+      node cli/adapt-arkts.ts --src tests/fixtures/adapt-arkts/options-basic/src --out out/review/b21-adapt-out ...
+      # exit 0；ls out/review/b21-adapt-out: alpha.ts DO-NOT-DELETE.txt stale.ts
+      # 以该 out 作 src 再跑：report.filesScanned=2（含 stale.ts），filesChanged=0
+
+- 影响：--out 不是当前输入的快照；上游文件减少/重命名时旧产物继续存在，可能被后续打包/重放误用；幂等性本身没问题（对自身输出再跑 changes=0、字节相同）。
+- 建议：默认清理本次输出路径集合之外的旧 .ts/.ets（或提供 --clean）；至少文档说明“out 可含上次残留”。现有 tests 未覆盖。
+
+### B2-P2-2 测试缺口
+
+- 19 个用例覆盖规则 1/2/3/4、--ets、幂等、确定性、报告结构、冲突，但没有值引用/对象 key/属性 key 用例，因此 B2-P0-1 全绿通过；pairs-unsafe 只覆盖 re-export 无法判定，不覆盖“看起来像类型但其实是值”的歧义。
+
+## B2.2 cli/extract-closure.ts
+
+### 单测
+
+    node --test tests/extract-closure.test.ts
+    # tests 14 / pass 14 / fail 0
+
+### 真实语料（真值全过）
+
+    node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3       --entry app/src/main/java/io/legado/app/feature/reader/core/layout/ReaderPaginator.kt       --out out/review/b21-closure --report out/review/b21-closure-report.json --json
+    # exit 0；elapsed ~1.26s（<60s）
+    # scannedFiles 2584；totals {files:22, loc:3696, include:21, coupled:1, includeLoc:2880}
+
+- 21 真值：include 的 21 个路径与 pag-exp/src（去掉 Main.kt 与手工 ParagraphDecoration.kt）逐项相等；includeLoc 2880 = 这 21 个上游文件 wc -l 之和。缺失 0、多余 0。
+- boundary：ReaderChapterBlockMeasurer.kt 作为 coupled 出现；manualExtractions 把 ReaderParagraphDecoration / ReaderParagraphDecorationKind 映射回该文件，neededBy=ReaderPaginator.kt；满足“手工抽取模块可映射来源”的要求。
+- unresolved：8 条全部 kind=external（kotlin.math.max/min/abs/roundToInt），internal=0；没有内部可解析符号落入 unresolved。
+- package 补全：packageComplete=true，vias 统计 same-package 7 / package-peer 20 / import 3 / entry 1；过包含在报告里可见（via/packageComplete），不是静默；--no-package-complete 输出 6 include / 14 条（对比 21 include），差值可解释为同包 peer，符合“诚实边界”。
+- --out 逐字节：out 只有 21 个 include，21/21 与上游 Buffer.equals；无额外复制文件（污染前）。
+- 确定性：同输入两次 --json 的 sha256 完全一致（ef32a501…），报告里无时间戳。
+
+### B2-P2-3 --out 不清理（同 adapt）
+
+- 证据：往 out 放 DO-NOT-DELETE.txt 与 stale.ts 后重跑，exit 0，两个文件仍在；报告 totals 不变，不会提示。产物树不是当前闭包快照，旧模块可能被后续编译/打包误用。
+- 建议：同 adapt，提供清理/说明。
+
+### B2-P2-4 --out 可以指向 --root 内部（只读边界缺口）
+
+- 证据：
+
+      node cli/extract-closure.ts --root out/review/b21-cache/b --entry src/A.kt         --out out/review/b21-cache/b/closure --json
+      # exit 0；在工程根内创建了 closure/（复制 include .kt）
+      ls out/review/b21-cache/b -> closure  src
+
+  代码只拦 out===root 与 out 是 root 父目录（extract-closure.ts:1077-1081），没拦 out 在 root 内；对真实上游可能把产物写进源码树，下一次扫描还会看到这些文件。
+- 建议：拒绝 out 位于 root 内（exit 2），与 adapt-arkts 的保护一致；补测试。
+
+### B2-P2-5 导出 API 的 identCache 跨工程污染
+
+- 证据（同进程调用导出函数）：A 工程 src/A.kt 含 B()，src/B.kt 定义 B；B 工程 src/A.kt 不含 B 引用，src/B.kt 定义 B。先 scanProject(A)+extractClosure(A)，再 scanProject(B)+extractClosure(B)（packageComplete:false）→ B include = src/A.kt,src/B.kt（期望只有 src/A.kt）。
+- identCache 是模块级 Map<rel, Set<string>>（extract-closure.ts:612-626），key 没有 root；B 复用了 A 的 identifiers。CLI 单进程单工程不受影响，导出 API/未来同进程多用例会被污染；tests 目前只 import stripCommentsAndStrings/countLines，未覆盖。
+- 建议：cache key 改为 <root>NUL<rel> 或每次 scanProject 清空；加跨工程测试。
+
+### B2-P3（extract）
+
+- isInternalLike 用“前 3 段包名”判断 internal，理论上同前缀的外部包会被错误归 internal（本语料 internal=0，未触发）；可收紧为“包名确实在 index.packages 且符号可解析”。
+- star import 展开 0 个被用符号时记 internal unresolved；对只有扩展函数的星导入可能误报。
+- --out 复制异常未捕获；导出 API 的 identCache 还有内存增长。
+
+## B2.3 cli/gen-golden.ts
+
+### 单测
+
+    node --test tests/gen-golden.test.ts
+    # tests 13 / pass 13 / fail 0
+
+### 真实验收（PASS）
+
+    node cli/gen-golden.ts --lang jvm       --src /mnt/d/Project/legado-with-MD3/.refs/pag-exp/src       --main /mnt/d/Project/legado-with-MD3/.refs/pag-exp/src/Main.kt       --out out/review/b21-gen-golden --logs out/review/b21-gen-logs       --json --report out/review/b21-gen-golden-report.json
+    # exit 0；compile 8.8s / run 0.3s；stable true；runs 2
+    # goldenSha256 6bd4d649389203c38ec5d9cd158442af5cb31812cb3becb9987a02df311e77c7
+    # goldenBytes 38826；cmp 与 cases/legado/golden.json 逐字节相同
+
+- 报告字段齐全（ok/stage/package/mainClass/classesDir/goldenPath/runs/stable/compile/run/warnings/logPath/goldenSha256/goldenBytes/runDurations）；--json stdout 与 --report 文件 JSON 相等。
+- 边界：exit 3（System.nanoTime 两次不同，不写 golden）；exit 4（不传 --main，复制骨架到 <out>/Main.kt，不生成 golden）；exit 1（语法错误，compile.exitCode=1，日志保留）；旧 golden 清理（提前放 STALE golden，编译失败后 golden 不存在）。
+
+### B2-P1-1 --out 可指向 --src 内部并写入（违反“不写 --src”）
+
+- 证据：
+
+      node cli/gen-golden.ts --lang jvm --src out/review/b21-golden-fixtures/ok         --main out/review/b21-golden-fixtures/ok/Main.kt         --out out/review/b21-golden-fixtures/ok/generated ...
+      # exit 0；goldenPath out/review/b21-golden-fixtures/ok/generated/golden.json
+      # classesDir .../ok/generated/classes
+      find out/review/b21-golden-fixtures/ok -> generated/classes/golden.json 与 Main.kt 同级
+
+  代码只清理/创建 out，但没有拒绝 out===src 或 out 在 src 内（gen-golden.ts:392-466）；--main 缺失时还会把骨架写进 src 里的 out。合同明确“不写 --src 目录”，这是 P1 契约违背。
+- 建议：解析后若 outAbs===srcAbs 或 outAbs 在 srcAbs 内，failUsage exit 2；补一条测试；顺带把 --logs 在 src 内也警告。
+
+### B2-P2-6 测试缺口
+
+- 13 个用例覆盖用法/退出码/报告/缺 harness/稳定性，但没有 --out inside --src 拒绝用例，因此 B2-P1-1 未被保护。
+
+## B2.4 scripts/stage-case.mjs + .gitignore
+
+### 单测
+
+    node --test tests/stage-case.test.ts
+    # tests 12 / pass 12 / fail 0
+
+### 真实复跑（核心全 PASS）
+
+    node scripts/stage-case.mjs --refs /mnt/d/Project/legado-with-MD3/.refs       --case out/review/b21-stage/case --json
+    # {ok:true, files:22, loc:4925, mismatches:[]}
+
+    (cd out/review/b21-stage/case && node replay.ts > replayed.json)
+    md5sum out/review/b21-stage/case/replayed.json cases/legado/actual.json
+    # 两者都是 cd8e80e130f6687abbeffb3b67d2d8ad
+    node cli/verify-fidelity.ts --golden .../golden.json --actual .../replayed.json
+    # 100%（62/62），16/16，PASS
+
+- --check：一致 exit 0；篡改一个文件 → exit 1 kind:hash（expected/actual 都给出）；删文件 → kind:missing；managed 目录加 Extra.ts → kind:extra；dest 不存在 → kind:dest-missing。
+- 不信任 provenance：只改 .provenance.json 的 sha256、文件不动 → check 仍 exit 0；直接删 provenance → check 仍 exit 0；篡改文件（provenance 保持原样）→ exit 1。即 check 以 refs 重算为准。
+- staging 重建 managed 目录：先放 model/Stale.ts，restage 后消失；两次 stage 的树哈希相同（80bdc484…）。
+- guards：dest 在 refs 内 exit 2；dest 等于 case exit 2；refs 不存在 exit 2。
+- GPL：git check-ignore -v cases/legado/ts/layout/ReaderPaginator.ts → .gitignore:12:cases/legado/ts/；仓库 status 不出现这段 GPL 派生代码。
+
+### B2-P2-7 .gitignore 只保护 cases/legado/ts/，其它 case 的默认 dest 不忽略
+
+- 证据：
+
+      git check-ignore -v cases/legado/ts/layout/X.ts
+      # .gitignore:12:cases/legado/ts/
+      git check-ignore -v cases/other/ts/layout/X.ts
+      # 无输出；NOT IGNORED
+
+  scripts/stage-case.mjs 的 usage 写“默认 <case>/ts（该目录在 .gitignore 里，不入库）”，但实际只对 legado 成立；--case cases/other 的默认 dest 未被忽略，staging 会把 GPL 派生代码放进可提交目录。当前 task-9 的 scope 只要求 legado，故核心 PASS；但这是未来新 case 的 GPL 风险。
+- 建议：.gitignore 增加 cases/*/ts/（或 cases/**/ts/）；同时在人类输出里对“dest 未被 git 忽略”给 WARN；补一条测试：新 case 默认 dest 也必须被忽略。
+
+### B2-P3（stage-case）
+
+- 自定义 --dest 在 gitignore 之外时只写在 usage，不主动告警；GPL 风险由用户承担。
+- --check 不扫描 layout/model/style 之外的目录（文档写明）；额外文件在 dest 根目录会被忽略，符合设计但需使用者知道。
+- provenance.source 是绝对路径（同机确定性 OK）；跨机器/换 .refs 路径会变。
+
+## B2.5 对阶段 A 口径的更正
+
+- 阶段 A 曾写“9 组类型改名实际 8 组”，这是只数了 export type *Value。真实 adapted 输出有 9 组：8 个 export type *Value + 1 个 export interface ReaderInlineImagePlaceholderValue（对象类型别名转换）。HANDOFF 的“9 组”正确；本报告阶段 A 的 §0 摘要与 §4 表格已在 B-2-1 中更正。check2.mjs 的 RENAMES 列表只列 type，故显示 8。
+- 其余阶段 A 结论（4,925 行/62 页/135/177/178/21 文件）保持不变。
+
+## B2.6 建议修复优先级（B-2-1）
+
+1. P0 adapt-arkts 规则 3 角色判定：值引用/对象 key/属性 key 不得改名；歧义跳 pair + residual；补测试；修后重跑真实 22 文件 replay/probe。
+2. P1 gen-golden 拒绝 --out 在 --src 内（exit 2）；补测试。
+3. P2 extract --out 不清理旧文件 + 拒绝 out 在 root 内；导出 API identCache 按 root 隔离。
+4. P2 adapt --out 旧文件清理策略/文档。
+5. P2 .gitignore 覆盖 cases/*/ts/，或 stage-case 对未忽略 dest 告警。
+6. P3 extract internal-like 判断收紧、out 复制异常处理；stage 自定义 dest 告警。
+
+## B2.7 复跑命令汇总
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/adapt-arkts.test.ts tests/extract-closure.test.ts tests/gen-golden.test.ts tests/stage-case.test.ts
+    # tests 58 / pass 58 / fail 0
+
+    # adapt 真实语料 + replay / P0 构造用例 / --ets+probe 见 B2.1
+    # extract 真值见 B2.2；gen-golden 真值见 B2.3；stage-case 见 B2.4
+
+---
+
+# 阶段 B-2-2：hardening / port/doctor 回归 / pack-context / diff-gate / docs-metrics / 文档终稿
+
+- 复核时间：2026-11-09 19:05–19:25 +08:00
+- 树已冻结；被复核文件哈希在本次复核期间未变。全仓 node --test **157/157 pass**（exit 0）。
+- 方法：真实命令 + 干净副本 + 构造错误输入；不改其它文件，只写本报告。
+
+## B2-2.0 交付物结论
+
+| 交付物 | 结论 | 一句话 |
+|---|---|---|
+| cli/port.ts + tests/port.test.ts | **CONDITIONAL** | task-14 的 replay/adapt/fidelity 修复全部复现 PASS；但继承 lint 缓存的假 PASS（见 H-P1-1），port 第二次跑同一工程会 PASS。 |
+| cli/doctor.ts + tests/doctor.test.ts | **PASS** | 空 deviceTypes/字符串/空版本/缺 module 全部 FAIL；legado 13 项 PASS；38/38 测试通过。 |
+| cli/analyze-coupling.ts | **PASS** | --help/未知参数 exit 0/2；不再误扫 cwd；真实 13.1% 口径。 |
+| cli/verify-fidelity.ts | **PASS** | MISSING 场景 FAIL（missingScenarios=1, pass=false）；port 摘要不再显示 100% 假象。 |
+| cli/lint-arkts.ts | **CONDITIONAL** | WARN 级 globalThis 在**干净首次**构建计入错误并 FAIL；但第二次跑同一工程因 hvigor UP-TO-DATE 变 PASS —— P1。 |
+| cli/reachability-probe.ts | **PASS** | WARN 级计入门禁；clean copy 两次均 FAIL（不缓存）；--help/未知 exit 0/2。 |
+| cli/build-hap.ts | **PASS** | --help/未知 exit 0/2；真实构建 BUILD SUCCESSFUL；--log 可用。 |
+| cli/explain-errors.ts | **PASS** | 178 条（177 有位置 + 1 条 file="?" 单列）；byRule 98/50/18/9/1/1/1；--help/未知 exit 0/2。 |
+| cli/pack-context.ts | **PASS** | 22 文件/2,898 行/21,244 B/5,591 token；确定性；1 分片 19,567 B 覆盖 22 文件；F32=0 与源一致。 |
+| cli/diff-gate.ts | **PASS** | codemod A/B 169 type-only/0 needs-review；人工适配 2 needs-review + exit 3；strict exit 1；确定性；能抓到 B-2-1 的 P0 fixture。 |
+| cli/docs-metrics.ts | **CONDITIONAL** | README/HANDOFF 20 声明 0 不一致、canonical 正确、确定性；但 check SKILL 误报 15%（阈值当覆盖声明），且 groupsHit 字段空。 |
+| docs/SKILL 终稿 | **CONDITIONAL** | canonical 数字大体一致；但有 3 处与实现/实际不符（见 H-P2-1..3）。 |
+| package.json scripts | **PASS** | 16 个 script，目标文件全部存在；npm run doctor/port -- --help exit 0。 |
+
+总判定：**不建议发布（NOT READY）**。两个阻塞项：B-2-1 的 adapt P0（运行时类型改名）、B-2-2 的 lint 缓存假 PASS（H-P1-1）。其余可发布级。
+
+## B2-2.1 port 回归（task-14）
+
+    node --test tests/port.test.ts tests/doctor.test.ts
+    # tests 38 / pass 38 / fail 0
+
+- replay 两种 stderr 回归均 PASS（不再 SKIP/假 FAIL）：
+
+      node cli/port.ts --case out/review/b1-case-node-warn --stages fidelity ...
+      # PASS  fidelity 保真度 100%（1/1），actual=replay.ts
+      node cli/port.ts --case out/review/b1-case-replay-warn --stages fidelity ...
+      # PASS 同样 1/1
+
+- adapt 默认 strict：baseline 22 文件 → FAIL exit 3，摘要「适配有残留 7 处（exit 3，默认严格模式；修掉或加 --allow-residuals）」；加 --allow-residuals → PASS exit 0，摘要「残留 7 处已放行（--allow-residuals）；扫描 22 文件」。
+- fidelity MISSING：FAIL exit 1，摘要「FAIL：缺失 1 场景（已匹配项逐项 100%）」，metrics 含 missingScenarios=1；不再出现裸「保真度 100%」。
+- 干净真实链路（fidelity + lint + reach + build，adapted 0 残留）全部 PASS：
+
+      PASS fidelity 62/62 16/16 actual=replay.ts
+      PASS lint ArkTS 错误 0
+      PASS reach 探针模块 45，ArkTS 错误 0
+      PASS build BUILD SUCCESSFUL
+      # 结果 PASS（4/4）
+
+- 但 port 继承 lint 缓存问题：同一 globalThis 工程第一次 port lint FAIL（ArkTS 错误 1（其中 WARN 级 1）），第二次 PASS（ArkTS 错误 0）。见 H-P1-1。
+
+## B2-2.2 doctor fail-closed（task-14）
+
+- legado 真实环境：ok=true，PASS 13 / WARN 0 / FAIL 0。
+- 错误输入逐条 FAIL（exit 1，消息可操作）：
+
+      空 deviceTypes []        -> FAIL「deviceTypes 为空：entry（构建会报 device type empty）」
+      字符串 deviceTypes       -> FAIL「deviceTypes 必须是数组，实际不是：entry（string："default"）」
+      compileSdkVersion ""     -> FAIL「default: compileSdkVersion 为空串（不能为空）」
+      缺 module.json5          -> FAIL「没有找到 */src/main/module.json5（构建会报 module.json5 file not found）」
+
+- 未再出现 B-1 的假 PASS。
+
+## B2-2.3 hardening 五 CLI + explain-errors
+
+- 15 个入口（14 个 cli + stage-case）全部 --help exit 0、未知参数 exit 2；analyze-coupling --help 不再扫描 cwd。
+- verify-fidelity MISSING：direct pass=false、missingScenarios=1；port 正确 FAIL（见 B2-2.1）。
+- lint 干净首次：globalThis fixture → ArkTS 错误 1 / 其中 WARN 级 1 / 门禁 FAIL；但第二次同一工程 → 0/PASS（H-P1-1）。
+- reachability-probe 同一 fixture 两次均 FAIL（探针每次复制干净副本，不缓存），WARN 级计入。
+- explain-errors 基线：
+
+      node cli/explain-errors.ts --log .refs/arkts-adapt-errors-with-full-reachability.json         --root .refs/arkts-adapt-baseline --report out/review/b22-errors.json
+      # exit 0
+      # 共 178 条，15 个文件 + 1 条无位置（file="?"）
+      # byRule: 98 untyped / 50 obj-literals-as-types / 18 unique-names / 9 as-const /
+      #          1 aliases / 1 any-unknown / 1 globalthis(WARN)
+
+- --json/--report 可用；日志仍落盘；build-hap 真实 BUILD SUCCESSFUL；package scripts 16 个目标均存在。
+
+## B2-2.4 pack-context / diff-gate / docs-metrics
+
+### pack-context（PASS）
+
+    node cli/pack-context.ts --closure /mnt/d/Project/legado-with-MD3/.refs/pag-exp/src       --lang jvm --exclude Main.kt --out out/review/b22-context.md --json
+    # exit 0；files 22；loc 2898；bytes 21244；estTokens 5591；signatures 149；f32 0
+
+- 两次生成 sha256 相同（a131a095…）；--json 与 --report 相等。
+- 分片：--max-bytes 20000 → 主文件 2,040 B 索引 + context-001.md 19,567 B；分片内 22 个文件头，覆盖全部文件；主文件清单完整。
+- F32：源 Kotlin 中 0 个 // F32: 标记，包内单列「F32 标记（0 处）」；没有虚报。SKILL/README 的 21,244 B / 5,591 token 与实测一致。
+
+### diff-gate（PASS）
+
+    node cli/diff-gate.ts --before .refs/arkts-adapt-baseline --after out/review/b21-adapt-ts --json
+    # exit 0；typeOnly 169，importPath 0，needsReview 0
+    node cli/diff-gate.ts --before .refs/arkts-adapt-baseline --after out/review/b21-adapt-ets --json
+    # exit 0；typeOnly 169，importPath 14，needsReview 0
+    node cli/diff-gate.ts --before .refs/arkts-adapt-baseline --after .refs/pag-exp/ts --json
+    # exit 3；needsReview 2（ReaderPaginator 的计时器注入 / globalThis 改 runtime 两处）
+    node cli/diff-gate.ts ... --strict
+    # exit 1
+
+- 确定性两次 JSON sha256 相同（17f8bc33…）；cannot-pair fixture → cannotPair 1 + needsReview 1 + exit 3。
+- 对 B-2-1 的 adapt P0 fixture：needsReview 2、exit 3 —— diff-gate 能标出运行时改动，但它是告警工具，不是语义证明，也没有接进 port 阶段链。
+
+### docs-metrics（CONDITIONAL）
+
+    node cli/docs-metrics.ts --case cases/legado --coverage out/review/b22-coverage.json --json
+    # canonical：baseline 22/4925；adapted 22/5597；src 23/3097；module 22/2898；
+    # errors 178=177 hard+1 warn；byCode 98/50/18/9/1/1/1；
+    # codemod 43/41/9 as const/renamePairs 9/renamed type 8/value 9；
+    # coverage 2108/404343/13.1%
+
+    node cli/docs-metrics.ts ... --check README.md,HANDOFF.md --json
+    # exit 0；claims 20；mismatches []；linesScanned 232
+
+- 两次 canonical JSON sha256 相同（af90885b…）；README/HANDOFF 20 声明 0 不一致，与 Lead 口径一致。
+- 但 check skills/arkts-port/SKILL.md → exit 1：line 7「覆盖率 <15% 不做自动转换」被当作 coverage 声明，expected 13.1 / actual 15；这是**策略阈值误报**，docs-metrics 无法区分“阈值”与“实测值”。另 groupsHit 在 claims 20 时仍为空（字段疑似 inert，P3）。
+
+## B2-2.5 文档/SKILL 终稿核查（CONDITIONAL）
+
+- **H-P2-1 README 第 128 行「doctor 缺失前置直接 exit 2」不成立**：doctor 无参数 / 缺 SDK 实测 exit 1（FAIL sdk/hvigor）。契约是“有 FAIL 则 1”，不是 2。该句还把“门禁 fail-closed”写成绝对结论，与 H-P1-1 冲突，建议改成“doctor 环境 FAIL exit 1；参数错误 exit 2”，并加“lint 需干净构建”限定，或修 lint。
+- **H-P2-2 SKILL.md 第 88 行「cases/*/ts/ 已在 .gitignore」不成立**：实际 .gitignore:12 只有 cases/legado/ts/；git check-ignore cases/other/ts 无输出。与 B2-P2-7 同源，建议改 .gitignore 或改句子。
+- **H-P2-3 SKILL 第 17 行「15 个入口全部已验收」/ README 状态表过强**：adapt-arkts 有 B-2-1 P0，lint 有 H-P1-1；发布前应改成“已实现，2 个阻塞项待修”或修复后再宣称验收。
+- **H-P2-4 docs/tooling-backlog.md 状态过期**：line 9/46/47/126/170 仍把 diff-gate 标 🚧、docs-metrics 标 ⚠️/校正中，与 task-12/13 已完成和本报告实测不符；line 196 也写 cases/*/ts/ 已 .gitignore，与实际不符。建议统一更新。
+- **H-P3-1** docs-metrics check SKILL 的阈值误报（见 B2-2.4）；如果 CI 要 check SKILL，需要 ignore policy lines（“<15%”“低于 15%”）。
+- **H-P3-2** docs-metrics check 的 groupsHit 为空但 claims 20；字段不可用于诊断。
+
+## B2-2.6 关键 P1 证据：lint 门禁在缓存构建上 fail-open
+
+- **证据 1（direct lint 两次同一工程）**：
+
+      # 干净副本（无 build/），globalThis 注入 ChineseLineBreaker.ets
+      node cli/lint-arkts.ts --project out/review/b22-lint-idem --sdk ... --hvigor ...
+      # run1 exit 1：ArkTS 错误数 1 / 其中 WARN 级 1 / 门禁 FAIL
+      # run2 exit 0：ArkTS 错误数 0 / 门禁 PASS
+
+- **证据 2（port 两次同一工程）**：
+
+      node cli/port.ts --project out/review/b22-port-idem --stages lint ...   # 第一次 FAIL
+      # FAIL lint ArkTS 错误 1（其中 WARN 级 1）exit 1
+      node cli/port.ts --project out/review/b22-port-idem --stages lint ...   # 第二次 PASS
+      # PASS lint ArkTS 错误 0 exit 0
+
+- 原因：第一次 hvigor CompileArkTS 已执行且构建成功（globalThis 只是 WARN），第二次 UP-TO-DATE 不再输出 WARN；lint 只解析本次日志，没有强制 clean/rerun，也没有读缓存诊断。因此 task-6 的“WARN 级 arkts-* 计入门禁”只在干净首次成立，不满足可复跑门禁。
+- **影响**：README/SKILL 的 fail-closed 承诺不成立；CI 重跑会把一次 FAIL 洗成 PASS；port 第二次跑同一工程也会绿。比缺少功能更危险。
+- **建议**：lint 默认强制干净构建（copy 到临时目录或 hvigor clean）、或检测 UP-TO-DATE 时重跑/读取 build 缓存诊断；port 应传播子工具失败并在缓存场景 fail-closed；补“同一工程连续两次 lint 都 FAIL”的真实/模拟测试。修后重跑：干净副本两次、port 两次、真实链路、157 tests。
+
+## B2-2.7 最终发布建议
+
+- **阻塞发布（2 项）**：
+  1. B-2-1 P0：adapt-arkts 规则 3 值引用/对象 key 改名 → 运行时破坏；真实语料未触发，但通用 codemod 合同要求“只动类型层”，必须修。
+  2. B-2-2 P1：lint 缓存构建第二次假 PASS；破坏 fail-closed 与“WARN 计入门禁”的承诺。
+- **发布前文档修正（3 项）**：README 第 128 行 doctor exit 2 与 fail-closed 绝对化；SKILL 第 88 行 cases/*/ts/；docs/tooling-backlog 状态过期（含 line 196）。另 SKILL 第 17 行“全部已验收”需随上述修复更新。
+- **非阻塞建议**：docs-metrics 对 SKILL 阈值误报、groupsHit 空；adapt/extract/gen --out 清理/边界；stage-case 自定义 dest GPL 告警。
+- 其余交付物（doctor、analyze、verify、reach、build、explain、pack-context、diff-gate、docs-metrics README/HANDOFF、stage-case、gen-golden 主干、extract 真值）本次实测 PASS/CONDITIONAL；修完 2 个阻塞项后建议重跑 157 tests + 本报告 B2.7 命令，再发布。
+
+## B2-2.8 复跑命令汇总
+
+    cd /mnt/d/Project/arkts-port
+    node --test
+    node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-MD3/.refs       --coverage out/review/b22-coverage.json --check README.md,HANDOFF.md --json
+
+    # port fail-closed 场景
+    node cli/port.ts --case out/review/b1-case-node-warn --stages fidelity ...
+    node cli/port.ts --case out/review/b1-case-replay-warn --stages fidelity ...
+    node cli/port.ts --src /mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-baseline       --adapted out/review/b22-port-adapt-strict --stages adapt ...
+    node cli/port.ts ... --allow-residuals ...
+
+    # doctor fail-closed 场景（空 deviceTypes / 字符串 / 空版本 / 缺 module）
+    # 干净真实链路
+    node cli/port.ts --case cases/legado --project out/review/b22-chain-project       --stages fidelity,lint,reach,build --sdk ... --hvigor ...
+
+    # pack-context / diff-gate / docs-metrics 见 B2-2.4 命令
+
+---
+
+# 阶段 B-2-3：终审（修复点 + 冻结树）
+
+- 复核时间：2026-11-09 19:33–19:50 +08:00；树已冻结。
+- 被复核版本（sha256 前 12 位）：adapt-arkts.ts 75813c4dd047、lint-arkts.ts feec4e394fda、port.ts 8dac5c1e3359、gen-golden.ts 4cbc17af5396、extract-closure.ts 9113a9a9a7bc、docs-metrics.ts ca49f28e96af。
+- 全仓 node --test：**172 tests / 171 pass / 1 skip / 0 fail**（与 Lead 口径一致）。
+- docs-metrics --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md：**claims 19 / mismatches 0 / groupsHit 6 组 / exit 0**；不再有 B-2-2 的 SKILL 阈值误报。
+
+## B2-3.0 修复点结论
+
+| 修复点 | 结论 | 证据摘要 |
+|---|---|---|
+| adapt-arkts 规则 3 P0 | **PASS** | 值位置保持 Tone、类型位置改 ToneValue、值 import 报 crossfile-type-ref；node 产物 exit 0；22 文件产物与修复前逐字节相同；replay md5 不变；fidelity 100%；probe 9 条（8 硬 + 1 WARN）；幂等。 |
+| lint 缓存 P1 | **PASS** | 注入 globalThis 工程连续两次 lint 都 FAIL（错误 1/WARN 1）；干净工程连续两次 PASS；port 连续两次 FAIL；--no-clean 对照第二次假 PASS 复现，证明根因已隔离。 |
+| gen-golden --out 越界 | **PASS** | --out 在 --src 内 exit 2，src 无 generated 目录；真实 golden sha256 仍与案例一致。 |
+| extract-closure --out 越界 | **PASS** | --out 在 --root 内 exit 2，root 无 closure 产物；真实真值 21 include / 2,880 行 / internal 0 不变；受管清单清理旧 include 生效。 |
+| docs-metrics 三文档 | **PASS** | README/HANDOFF/SKILL 19 声明、0 不一致、groupsHit 非空；canonical 178=177+1、21/2880、9 改名等正确。 |
+| 文档/SKILL/package | **PASS** | 2026-11-09 20:05 复核：docs/tooling-backlog 6 处状态已清理；.gitignore 两行是“宽 pattern + legado 显式”有意冗余，tests/stage-case.test.ts:283-287 断言两条都存在。 |
+
+总判定：**PASS**（代码/门禁/文档均达发布级；Lead 已完成 docs/tooling-backlog 6 处状态清理，2026-11-09 20:05 复核确认无遗留过期状态句）。
+
+## B2-3.1 adapt-arkts 规则 3 P0 独立复现（PASS）
+
+- 类型位改名 + 值位保持 fixture：
+
+      export type Tone = "red" | "blue";
+      export const Tone = { RED: "red", BLUE: "blue" } as const;
+      export const alias = Tone;
+      export const shorthand = { Tone };
+      export const keyed = { Tone: 1 };
+      export const member = Tone.RED;
+      export function typed(x: Tone): Tone { return x; }
+
+  adapt 后：
+
+      export type ToneValue = "red" | "blue";
+      export interface ToneMap { readonly RED: ToneValue; readonly BLUE: ToneValue; }
+      export const Tone: ToneMap = { RED: "red", BLUE: "blue" };
+      export const alias = Tone;            // 保持
+      export const shorthand = { Tone };    // 保持
+      export const keyed = { Tone: 1 };     // key 保持
+      export const member = Tone.RED;       // 保持
+      export function typed(x: ToneValue): ToneValue
+      # node out/a.ts -> exit 0，输出 {"a":"red","s":"red","k":{"Tone":1},"m":"red","t":"red"}
+
+- 跨文件 import type：
+
+      b-type.ts: import type { Tone } from "./a.ts"; export interface Box { tone: Tone }
+      # adapt 后：import type { ToneValue } ...; interface Box { tone: ToneValue }
+      # node out/b-type.ts -> exit 0
+
+- 跨文件值 import（安全边界）：
+
+      c-value.ts: import { Tone } from "./a.ts"; export const direct = Tone;
+      # adapt 后整对跳过；report.residuals 含 crossfile-type-ref（hint 明确“c-value.ts 用的是值 import（不是 import type），无法安全改名”）
+      # a.ts/c-value.ts 的 Tone 全部保持；node 两个文件均 exit 0
+
+- 22 文件真值：
+
+      node cli/adapt-arkts.ts --src .refs/arkts-adapt-baseline --out out/review/b23-adapt-22 ...
+      # summary filesScanned:22 filesChanged:16 options:43 patches:41 renames:9 asConst:9 residuals:7
+      diff -rq out/review/b21-adapt-ts out/review/b23-adapt-22
+      # 无输出（修复前/后产物逐字节相同）
+      (cd case && node replay.ts > replayed.json)
+      md5sum replayed.json cases/legado/actual.json
+      # 两者都是 cd8e80e130f6687abbeffb3b67d2d8ad
+      verify-fidelity -> 100%（62/62）、16/16 PASS
+      adapt 对自身输出再跑 -> filesChanged 0 / changes 0 / 逐字节相同
+
+- --ets + 探针（同一 22 文件）：45 模块，ArkTS 诊断 **9 条 = 8 硬 + 1 WARN**，规则 6 obj-literals-as-types / 1 aliases / 1 any-unknown / 1 globalThis(WARN)，与 7 个 residual 点对应，没有多出的 codemod 错误。
+
+## B2-3.2 lint 缓存 P1 独立复现（PASS）
+
+- 注入 globalThis 的干净副本，连续两次默认 lint：
+
+      run1: exit 1；ArkTS 错误数 1；其中 WARN 级 1；arkts-no-globalthis；门禁 FAIL
+      run2: exit 1；ArkTS 错误数 1；其中 WARN 级 1；门禁 FAIL
+
+- 干净工程连续两次 lint：exit 0 / ArkTS 错误数 0 / 门禁 PASS（两次）。
+- 同一注入工程 port --stages lint 连续两次：FAIL ArkTS 错误 1（其中 WARN 级 1），exit 1、exit 1；不再有第二次假 PASS。
+- --no-clean 对照（证明修复确实来自 clean）：
+
+      --no-clean run1: exit 1（警告：跳过缓存清理，可能 UP-TO-DATE 漏报）
+      --no-clean run2: exit 0（ArkTS 错误数 0 / PASS） ← 假 PASS 可复现
+      结论：默认 clean 是必要的，--no-clean 仅调试用；README/SKILL 的警告准确。
+
+## B2-3.3 gen-golden / extract-closure 边界与真值（PASS）
+
+- gen-golden --out 位于 --src 内：
+
+      node cli/gen-golden.ts ... --src out/review/b23-golden-src --out out/review/b23-golden-src/generated
+      # exit 2；错误：--out 不能等于或位于 --src 内（只写 <out>，绝不污染 --src）
+      # ls src -> 只有 Main.kt，无 generated/
+
+- gen-golden 真值仍：
+
+      --src .refs/pag-exp/src --main .../Main.kt
+      # exit 0；golden sha256 6bd4d649389203c38ec5d9cd158442af5cb31812cb3becb9987a02df311e77c7
+      # 与 cases/legado/golden.json 相同
+
+- extract-closure --out 位于 --root 内：
+
+      # exit 2；提示“--out 不能位于 --root 内（会把文件写进上游源码树）；确需如此请加 --force”
+      # root 下只有 src，无 closure/
+
+- extract-closure 真值仍：totals include 21 / includeLoc 2,880 / internal unresolved 0 / boundary ReaderChapterBlockMeasurer.kt；--out 复制 21 文件逐字节；受管清单 .extract-closure-manifest.json 清理旧 include（换小 entry 后旧 21 个 layout 文件被清掉，只剩新 14 个 include；非受管的 sentinel/stale 文件保留是设计边界，README 的“受管清单自动清理旧产物”准确）。
+
+## B2-3.4 docs-metrics / 文档 / SKILL / package（PASS）
+
+- docs-metrics 三文档 check：claims 19、mismatches 0、groupsHit = closure/codemod/coverage/errors/fidelity/rename、skipped []；B-2-2 的 SKILL “覆盖率<15%”阈值误报已消除。canonical：baseline 22/4925、adapted 22/5597、src 23/3097、module 22/2898、errors 178=177+1、codemod 43/41/9/renamePairs 9、coverage 2108/404343/13.1%。
+- package.json：16 个 scripts，目标文件全部存在；npm run doctor/port -- --help exit 0。
+- README/HANDOFF/SKILL 已修正的关键句（本次复核 PASS）：
+  - README 门禁段：doctor 有 FAIL 时 exit 1（参数错误才 exit 2）；lint 每次干净构建，--no-clean 仅调试用；
+  - README/SKILL：lint clean 与 WARN 级 arkts-* 口径；
+  - SKILL：adapt 规则 3 “只改类型位置，跨文件只认 import type，其余报 residual”；
+  - SKILL 案例复现：cases/*/ts/ 已在 .gitignore（实际 .gitignore:12 已有 cases/*/ts/，line 13 另有 legado 冗余行）；
+  - 15 个入口 --help=0、未知=2 全部实测。
+- **H-B23-P2-1（已解决，2026-11-09 20:05）**：Lead 已完成 docs/tooling-backlog 6 处清理；复核确认：
+  - X3（line 81）状态列已改为 --check 有差异 exit 1 / 已收口；
+  - §5.5（line 176）状态已改为“已实现”；
+  - §6 #6（line 194-196）已改为 16 scripts（含 test）；
+  - §6 #9（line 199）已改为 ✅ done，README/HANDOFF/SKILL/rules 已写 0 ERROR + 0 WARN 级 arkts-*；
+  - §10 #7 / line 281/287 已改为 docs-metrics --check 与“15 个入口全部已验收”，不再有“校正中/剩下 diff-gate 验收”旧句；
+  - grep 仅剩图例里的 ⚠️ 校正中（图例定义，不是状态句），无 ⏳ Lead/⚠️ 待改/8 个新工具 等过期状态。
+- **P3（撤销）**：.gitignore 两行是 cases/*/ts/ + cases/legado/ts/ 的有意冗余；tests/stage-case.test.ts:283-287 明确断言两条都存在，删一条会让测试红，因此不再作为 finding。
+
+## B2-3.5 最终发布建议
+
+- 代码 / 工具 / 门禁：**PASS**。两个阻塞项均已独立复现修复，且没有引入真实语料回归：adapt 22 文件产物与修复前逐字节相同、replay md5 不变、fidelity 100%、probe 仅约定 9 条；lint 连续两次 FAIL、port 连续两次 FAIL、--no-clean 对照证明根因；gen/extract 越界 exit 2 且不写文件；真值 21/2880、golden sha 不变；全仓 172 tests（171 pass/1 skip）；docs-metrics 三文档 0 不一致、groupsHit 非空。
+- **最终：PASS**。Lead 已于 2026-11-09 20:05 完成 docs/tooling-backlog 6 处清理；本次复核 node --test 171 pass/1 skip、docs-metrics 三文档 19 声明/0 不一致/groupsHit 6；无遗留过期状态句。可提交（不推送）。
+- 历史 B-2-1/B-2-2 的 finding 保留作审计记录；最终状态以本报告 B-2-3 为准。
+
+## B2-3.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test
+    node cli/analyze-coupling.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json > out/review/b23-coverage.json
+    node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-MD3/.refs --coverage out/review/b23-coverage.json --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md --json
+
+    # adapt 规则 3 P0 fixture（值位保持 / 类型位改名 / 值 import residual）
+    node cli/adapt-arkts.ts --src out/review/b23-adapt-type/src --out out/review/b23-adapt-type/out --json
+    node out/review/b23-adapt-type/out/a.ts
+    node cli/adapt-arkts.ts --src out/review/b23-adapt/src --out out/review/b23-adapt/out --json
+    # 期望 residual crossfile-type-ref，两个文件 node exit 0
+    # 22 文件真值 / replay / probe 见 B2-3.1 命令
+
+    # lint 连续两次 + --no-clean 对照
+    node cli/lint-arkts.ts --project out/review/b23-lint-idem --sdk ... --hvigor ...
+    node cli/lint-arkts.ts --project out/review/b23-lint-idem --sdk ... --hvigor ...
+    # gen/extract 越界与真值见 B2-3.3
+
+## B2-3.7 Lead 清理后的最终确认（2026-11-09 20:05）
+
+- docs/tooling-backlog 6 处已按 B2-3.4 要求更新：X3 状态列、§5.5 状态句、§6 #6 的 16 scripts、#9 的 WARN 口径 done、§10 #7 标题、结尾“15 个入口全部已验收”；grep 无“校正中/⏳ Lead/⚠️ 待改/8 个新工具”等过期状态句（只剩图例定义）。
+- 本次复跑：node --test = 172 tests / 171 pass / 1 skip / 0 fail；docs-metrics --check README.md,HANDOFF.md,skills/arkts-port/SKILL.md = 19 claims / 0 mismatches / groupsHit 6 / exit 0；exit 0。
+- .gitignore 两行是 cases/*/ts/ + cases/legado/ts/ 的有意冗余，tests/stage-case.test.ts:283-287 明确断言两条都存在；撤销原 P3，不作修改。
+- **最终结论：PASS**（B-2-3 原 CONDITIONAL 条件已满足）；可提交，不推送。
+
+
+
+
