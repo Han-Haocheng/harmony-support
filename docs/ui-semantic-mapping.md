@@ -1,5 +1,7 @@
 # UI 语义映射与半自动化矩阵（状态/交互/主题/自绘；task-74）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-10。对象：legado UI（M 315,932 行中的 UI 221,647 行）。
 > 数据来源：docs/ui-headroom.md（419 Compose 文件/131,839 行、API 频次、骨架/状态/复杂三层）、docs/manual-reduction.md（UI M→S 50,468/78,074 组合）、rules/ui-mapping.json（**version 3，sha256 6b8c40946b8a8e23456ed578b21ef2ea5c1c9db7ae0da249eec83aca9f590209**）、out/ui-prototype/mapping.md 与 reports（AboutScreen 原型：build SUCCESSFUL、probe 65 模块/0/0、unsigned HAP 安装失败 9568320）、out/ui-prototype-pages2/mapping2.md 与 reports（v0.3 三页 smoke：About/List/Form；build SUCCESSFUL、probe 0/0）、out/review/b11-ui-skeleton.out（v0.3 覆盖率与 17/17 测试）、out/manual-reduction/classified-dump.json（UI M 文件级分类）。
 > 口径：本文的「M→S」是行数从 manual 移入 semi-automated 的估算，不等于已验证迁移；UI 没有 Node golden，半自动验收见 §3。

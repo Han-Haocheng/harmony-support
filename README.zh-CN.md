@@ -17,7 +17,7 @@ arkts-port 不承诺「一键 APK 转 HAP」。它让迁移的每一步都可执
 
 ## 提供什么
 
-- **零依赖的确定性 CLI。** 22 个入口（20 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本，Node >= 22 直接运行 TypeScript，无构建步骤、无运行时依赖。
+- **零依赖的确定性 CLI。** 23 个入口（21 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本，Node >= 22 直接运行 TypeScript，无构建步骤、无运行时依赖。
 - **没有 golden 就没有结论。** `gen-golden` 跑原实现两次，逐字节一致才写基准；`verify-fidelity` 要求 100% 项与场景一致。
 - **两段式转换。** 先把 Kotlin/Java 或 JS/TS 表示为可运行的 TypeScript，再适配 ArkTS；可执行的中间层是行为比对的前提。
 - **fail-closed 门禁。** WARN 级 `arkts-*` 计入错误；缺失保真场景判 FAIL；适配残留默认 FAIL；lint 每次干净构建，避免缓存造成假通过。
@@ -80,7 +80,7 @@ node cli/port.ts --device <device>:<port> --signed-hap <signed.hap> \
 - **分诊与环境：** `analyze-coupling`、`triage-boundary`、`assess-conversion`、`doctor`。
 - **闭包与上下文：** `extract-closure`、`pack-context`。
 - **基准与保真：** `gen-golden`、`verify-fidelity`。
-- **适配与诊断：** `adapt-arkts`、`arkts-fix`、`diff-gate`、`explain-errors`。
+- **适配与诊断：** `adapt-arkts`、`arkts-fix`、`ui-skeleton`、`diff-gate`、`explain-errors`。
 - **门禁与构建：** `lint-arkts`、`reachability-probe`、`build-hap`、`port`。
 - **证据与真机：** `case`、`docs-metrics`、`device-test`、`stage-case`、`acceptance`。
 - **Agent 接口：** `mcp-server`（17 个工具）。
@@ -112,9 +112,9 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 ## 状态与边界
 
 - 需要 Node >= 22（已在 26.13.0 验证）；CLI 无运行时依赖。
-- 22 个入口（20 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试 322 项（320 通过、2 跳过）；`docs-metrics --check` 报 0 不一致。
+- 23 个入口（21 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试 388 项（386 通过、2 跳过）；`docs-metrics --check` 报 0 不一致。
 - JVM legado 跑通全链；JS/TS 有机制案例（`cases/js-ts`）与 3.3k 行规模化案例（`cases/js-ts-yoga`）；Dart、C/C++、Swift 只有适配器契约，未跑通真实模块；C/C++ 仅建议纯算法库。
-- 只处理能产出可运行 golden 的模块；UI、布局、手势与渲染需手写重写，不做转译。
+- 只处理能产出可运行 golden 的模块；UI 骨架生成（`ui-skeleton`）是机械的，但不承诺布局、手势与渲染等价，仍需人工。
 - ArkTS 侧只做编译门禁；语义等价在 TypeScript 侧证明。真机阶段验证安装、启动与界面，不验证渲染等价。
 - `build-hap` 默认产出未签名 HAP；真机安装的签名在外部完成，使用 Huawei AGC debug profile。
 - 真机证据：CMM-AL10、HarmonyOS 7、API 26；已签名 HAP 已安装、启动，并通过 `cli/device-test.ts` 验证 UI 与设置页。

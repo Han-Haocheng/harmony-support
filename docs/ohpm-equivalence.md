@@ -1,5 +1,7 @@
 # OHPM 等价替换减代码量评估（legado；task-84）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-10。范围：legado 的 Gradle 依赖、vendored 库、harmony 工程；OHPM 候选通过 registry 元数据核对，未安装/未替换。
 > 环境事实：**ohpm CLI 不在 PATH**；harmony/oh-package.json5 的 dependencies/devDependencies 均为空 **{}**。因此本报告不能声称「ohpm install 验证」；候选均标注为 registry 查询结果。
 

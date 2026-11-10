@@ -36,9 +36,9 @@ arkts-port 把源码模块迁移到 HarmonyOS ArkTS。它围绕一个不变量�
 | 闭包 | `extract-closure` | 从入口得到的最小可编译闭包。文件被归类为 `include`、`coupled` 边界或 `test`；未解析符号与可移除的平台导入会被报告。 |
 | 上下文 | `pack-context` | 确定性的 Markdown 包，含文件清单、签名索引（不含函数体）与 `F32:` 浮点标记。大输入会被拆成固定名称的分片。 |
 | 基准 | `gen-golden` | 编译并运行原实现两次。仅当两次运行逐字节一致时才写出 `golden.json`。没有 harness 时，它生成脚手架并以退出码 4 结束。 |
-| 保真 | `verify-fidelity` | 逐项、逐场景比较 golden 与 actual。golden 中存在而 actual 中缺失的场景记为 `MISSING`，门禁失败。 |
+| 保真 | `verify-fidelity` | 逐项、逐场景比较 golden 与 actual。golden 中存在而 actual 中缺失的场景记为 `MISSING`，门禁失败。零个可比项为 `NO_ITEMS`，仅当场景全等时通过。 |
 
-`extract-closure --out` 必须位于 `--root` 之外（用 `--force` 调试是唯一例外）；工具会维护清单并删除过期的受管文件。对 JS/TS，相对导入（ESM、CommonJS、动态 `import()`、目录索引、扩展名替换）与非相对导入都会被解析。非相对说明符先通过 `tsconfig.json`/`jsconfig.json` 的 `baseUrl` + `paths`、再通过 `vite.config` 的 `resolve.alias` 查找，采用静态解析，不使用 `eval`；仍然无法解析的一律归为 `external`。`--no-alias` 会关闭别名解析。
+`extract-closure --out` 可位于 `--root` 之外，也可位于其顶层安全子目录（`.refs/`、`out/`、`dist/`、`build/`）；其它子目录需 `--allow-out-in-root`（`--force` 等价但会告警）；工具会维护清单并删除过期的受管文件。对 JS/TS，相对导入（ESM、CommonJS、动态 `import()`、目录索引、扩展名替换）与非相对导入都会被解析。非相对说明符先通过 `tsconfig.json`/`jsconfig.json` 的 `baseUrl` + `paths`、再通过 `vite.config` 的 `resolve.alias` 查找，采用静态解析，不使用 `eval`；仍然无法解析的一律归为 `external`。`--no-alias` 会关闭别名解析。
 
 ### 3.2 `port` 的九个阶段
 
@@ -50,7 +50,7 @@ arkts-port 把源码模块迁移到 HarmonyOS ArkTS。它围绕一个不变量�
 | 2 | `adapt` | 从 `--adapt-src`/`--src` 到 `--adapted` 运行 `adapt-arkts` | 无残留，除非指定 `--allow-residuals`；扫描到零个文件即为失败 | 适配器无法运行时为 `SKIP` |
 | 3 | `autofix` | 从适配产物运行 `arkts-fix` 到修复副本 | `arkts-fix` 退出码 0；零命中仍算成功；有修复时仅 `diff` 使用 fixed 副本 | 仅按需启用：没有 `--autofix` 时该阶段不出现；适配产物缺失时为 `SKIP` |
 | 4 | `diff` | 在适配前后运行 `diff-gate` | 退出码 0（无 `needs-review`） | 输入缺失时为 `SKIP` |
-| 5 | `fidelity` | 对 case 的 golden 与 actual 运行 `verify-fidelity` | 条目与场景 100%；无 `MISSING` | case 不存在时为 `SKIP` |
+| 5 | `fidelity` | 对 case 的 golden 与 actual 运行 `verify-fidelity` | 条目与场景 100%；无 `MISSING`；零个可比项为 `NO_ITEMS`，仅当场景全等时通过 | case 不存在时为 `SKIP` |
 | 6 | `lint` | 对 `--project` 运行 `lint-arkts` | 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
 | 7 | `reach` | 对 `--project` 运行 `reachability-probe` | 所有模块 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
 | 8 | `build` | 对 `--project` 运行 `build-hap` | `BUILD SUCCESSFUL` | 没有 SDK 或 hvigor 时为 `SKIP` |
@@ -63,7 +63,7 @@ arkts-port 把源码模块迁移到 HarmonyOS ArkTS。它围绕一个不变量�
 | 门禁 | 仅在以下情况通过 | 失败行为 |
 |---|---|---|
 | `gen-golden` | 两次运行逐字节一致 | 输出不同时退出码 3；缺少 harness 时退出码 4；不写出 golden |
-| `verify-fidelity` | 100% 的条目与场景匹配，且没有缺失场景 | 退出码 1 |
+| `verify-fidelity` | 100% 的条目与场景匹配，且没有缺失场景；`NO_ITEMS` 且场景全等时通过 | 退出码 1 |
 | `adapt-arkts` | 设置 `--fail-on-residual` 时无残留 | 退出码 3 |
 | `diff-gate` | 没有 `needs-review` 类 | 退出码 3 默认表示警告；`--strict` 会使其变为退出码 1 |
 | `lint-arkts` | 0 ERROR 与 0 WARN 级 `arkts-*` | 退出码 1 |
@@ -148,7 +148,7 @@ legado case 测量了这一差距：
 |---|---|
 | `cli/` | 供人类、CI 与 MCP 共用的确定性入口 |
 | `adapters/` | 语言契约与耦合规则 |
-| `rules/` | ArkTS 限制、陷阱、API 映射与 conversion-share 规则 |
+| `rules/` | ArkTS 限制、陷阱、API 映射、conversion-share 与 UI 映射规则 |
 | `skills/arkts-port/` | 给 agent 的固定操作流程 |
 | `cases/` | 可复现的 harness、golden、actual 与 case 脚本 |
 | `scripts/` | 外部证据暂存与端到端验收 |
@@ -163,7 +163,7 @@ legado case 测量了这一差距：
 - **浮点仍是风险。** legado 转写标记了 52 个 `F32:` 点，但在合成场景中一个都没有触发。真实字体度量可能会触发它们。
 - **codemod 是词法级的，且刻意保守。** 它不改写模板字面量内部或嵌套对象类型；跨文件重命名只作用于每次使用都是类型位置的 `import type` 用法。未处理的情况会变成残留，而不是不安全的改写。
 - **`diff-gate` 不是语义证明。** 它对行级变更分类，并标记任何可能改变运行时行为的内容；这些标记必须由人复核。
-- **UI 不在范围内。** Compose 到 ArkUI 以及通用的渲染、布局与手势工作都是手工改写。流水线覆盖的是能产出确定性 golden 的逻辑。
+- **UI 等价不在范围内。** `ui-skeleton` 能从单个 Compose 文件生成机械的 ArkUI 骨架，但布局、手势、渲染与行为等价仍需人工改写。流水线的 fail-closed 门禁仍覆盖可产出确定性 golden 的逻辑。
 - **hvigor 日志解析是一个兼容面。** WARN 级 `arkts-*` 的提取依赖 hvigor 的日志格式；升级时需要一起重新验证 `lint-arkts`、`reachability-probe` 与 `explain-errors`。
 - **签名是外部的。** 除非工程配置了签名，`build-hap` 产出未签名的 HAP。设备安装已用来自华为 AGC 的 debug profile 签名 HAP 验证；工具不会绕过签名。
 - **案例源码保留各自许可证。** 本仓库采用 MIT 许可证（见 [LICENSE](../LICENSE) 与 [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES)）。GPL 派生与 MIT 许可的第三方源码保留在仓库之外，从不入库。

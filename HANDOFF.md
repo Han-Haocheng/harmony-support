@@ -15,20 +15,21 @@
 
 **方向（用户 2026-11-09 定）**：尽可能把流程变成确定性工具 + 少量固定 SKILL；token 花在一次性工具上，不花在每次 APK 移植的重复重写上。agent 只做判断与例外，机械动作交给 CLI。
 
-### 工具（全部实测可用，22 个入口 = 20 个 cli/*.ts + 2 个脚本）
+### 工具（全部实测可用，23 个入口 = 21 个 cli/*.ts + 2 个脚本）
 
 | 工具 | 作用 | 实测证据 |
 |---|---|---|
 | `cli/analyze-coupling.ts` | 算可自动覆盖率，决定值不值得做 | legado JVM：2,108 文件 / 404,343 行 → **13.1%**；modules/web JS/TS：34 文件 / 3,057 行 → **6.9%**（.d.ts 8/475、纯数据 2/809 单列；旧口径 83.1% 已废弃） |
 | `cli/triage-boundary.ts` | 低 API 文件边界拆分分诊（splittable-candidate/boundary-only/ui/not-worth） | legado 漏斗 834→71→35→5；tests/triage-boundary.test.ts |
-| `cli/assess-conversion.ts` | 四类转换占比评估（automated/semi-automated/manual/non-convertible），规则 rules/conversion-share.json | legado 2,095 文件 / 402,965 行；A 11.81% / S 24.66% / M 60.75% / N 2.78%；tests/assess-conversion.test.ts |
+| `cli/assess-conversion.ts` | 四类转换占比评估（automated/semi-automated/manual/non-convertible），规则 rules/conversion-share.json | legado 2,095 文件 / 402,965 行；conservative 6.67/12.80/78.01/2.52（默认）；broad 11.81/24.66/60.75/2.78（--profile broad）；--production-only 2,093/402,755；规则 v1.1；tests/assess-conversion.test.ts |
 | `cli/doctor.ts` | 环境/工程预检（13 项） | legado 环境 13/13 PASS；空 deviceTypes / 空版本号 / 缺 module.json5 均 FAIL |
-| `cli/extract-closure.ts` | 从 entry 抽 JVM/js-ts 依赖闭包 | jvm：21 include / 2,880 行 + 1 boundary，internal 0；js-ts：modules/web souce.ts 3 include / 295 行，external @vueuse/shared，internal 0；alias 开启后 src/api/index.ts include 1→2、external 5→4、internal 0、aliases 2；--out 需在 root 外 |
+| `cli/extract-closure.ts` | 从 entry 抽 JVM/js-ts 依赖闭包 | jvm：21 include / 2,880 行 + 1 boundary，internal 0；js-ts：modules/web souce.ts 3 include / 295 行，external @vueuse/shared，internal 0；alias 开启后 src/api/index.ts include 1→2、external 5→4、internal 0、aliases 2；--out 默认允许 .refs/out/dist/build 安全子目录，其它需 --allow-out-in-root |
 | `cli/pack-context.ts` | 生成转写上下文包 | jvm：22 文件 / 2,898 行 → 21,244 B；js-ts：modules/web/src 29 文件 / 2,859 行 / 135 签名（51 顶层 + 84 成员）/ 7,037 B；--no-members 可关；确定性、可分片 |
-| `cli/gen-golden.ts` | 编译/运行 + 跑两次稳定性门禁 + 写 golden | jvm：legado golden sha256 与案例一致；js-ts：node harness 两次（chapterProgress 297 B）；随机 exit 3、缺 harness exit 4 |
-| `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL |
+| `cli/gen-golden.ts` | 编译/运行 + 跑两次稳定性门禁 + 写 golden；--manual-extractions 注入 boundary stub/替换片段；--main 必须在 --src 内 | jvm：legado golden sha256 与案例一致；js-ts：node harness 两次（chapterProgress 297 B）；随机 exit 3、缺 harness exit 4；--manual-extractions（boundary stub/替换，未解析引用 fail-closed） |
+| `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL；0 可比项 → N/A/NO_ITEMS，不再误报 0%；NO_ITEMS 且场景全等 → PASS |
 | `cli/adapt-arkts.ts` | ArkTS 机械适配 codemod | legado：43 Options / 41 Patch / 9 as const / 9 对改名；残留 8 条硬错误（4 个人工点）；规则 3 只改类型位置 |
 | `cli/arkts-fix.ts` | 对 adapt-arkts 产物做两类高置信机械修复（as-const-object→enum、object-type-alias→interface） | yoga 136→12（22 处变换，-91.2%）；legado 0 命中；tests/arkts-fix.test.ts 9/9 |
+| `cli/ui-skeleton.ts` | 从单个 Compose .kt 生成 ArkTS/ArkUI 骨架（可注入 Harmony 工程副本） | About/List/Form 三页 smoke 节点覆盖 61.1%；build + probe 0/0；tests/ui-skeleton.test.ts 17/17；只生成骨架，不承诺等价 |
 | `cli/diff-gate.ts` | 适配只动类型层告警 | codemod 产物 0 needs-review；人工适配抓到 2 处运行时改动（exit 3） |
 | `cli/explain-errors.ts` | 错误 → file:line + 源码 + 修法锚点 | 178 条基线：177 条定位，file="?" 单列 |
 | `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |

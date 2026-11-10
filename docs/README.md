@@ -8,7 +8,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | 文档 / Doc | English | 中文 | 讲什么 / What it covers |
 |---|---|---|---|
 | 架构 / Architecture | [architecture.md](architecture.md) | [architecture.zh-CN.md](architecture.zh-CN.md) | 阶段模型、两段式设计、fail-closed 规则、确定性与边界。 / Stage model, two-phase design, fail-closed rules, determinism, and limits. |
-| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 22 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 22 entrypoints. |
+| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 23 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 23 entrypoints. |
 | 案例证据 / Case evidence | [cases.md](cases.md) | [cases.zh-CN.md](cases.zh-CN.md) | 三个案例的可复跑证据与许可边界。 / Reproducible evidence and licensing boundaries for the three cases. |
 
 ## 设计与分析（内部）/ Design & analysis (internal)
@@ -23,6 +23,9 @@ The root README only lists entry points; the complete documentation lives here. 
 | 独立复核报告 / Independent review | — | [review-report.md](review-report.md) | 阶段 A 的复跑证据与数字口径复核。 / Re-run evidence and metric audit for phase A. |
 | 自动化提升空间 / Automation headroom | — | [automation-headroom.md](automation-headroom.md) | task-50/51/54 的自动化提升空间评估：口径澄清、arkts-fix 实测、边界拆分试点与 Top 2。 / Automation headroom assessment: metric clarifications, measured arkts-fix, boundary-split pilot, and top 2. |
 | UI 可转换性 / UI headroom | — | [ui-headroom.md](ui-headroom.md) | Compose/XML → ArkUI 的四层口径、比例证据与 Go/No-Go。 / Four-layer Compose/XML-to-ArkUI convertibility assessment, ratio evidence, and go/no-go. |
+| manual 降幅 / Manual reduction | — | [manual-reduction.md](manual-reduction.md) | task-67 的 M 行数拆解、四条杠杆与保守/进取下降区间。 / task-67 breakdown of manual lines, four levers, and conservative/aggressive reduction ranges. |
+| UI 语义映射 / UI semantic mapping | — | [ui-semantic-mapping.md](ui-semantic-mapping.md) | task-74 的 UI 语义映射、半自动化矩阵与 M→S 区间。 / task-74 UI semantic mapping, semi-automation matrix, and M-to-S ranges. |
+| OHPM 等价替换 / OHPM equivalence | — | [ohpm-equivalence.md](ohpm-equivalence.md) | task-84 的 OHPM 候选核对与减代码量评估（仅 vendored epublib 有净减）。 / task-84 OHPM candidate audit and line-reduction assessment (only vendored epublib nets a reduction). |
 
 ## 支撑文档 / Supporting docs
 
@@ -33,7 +36,8 @@ The root README only lists entry points; the complete documentation lives here. 
 | ArkTS 限制 / ArkTS restrictions | [arkts-restrictions.en.md](../rules/arkts-restrictions.en.md) | [arkts-restrictions.md](../rules/arkts-restrictions.md) | ArkTS 严格模式限制与 codemod 覆盖范围。 / ArkTS strict-mode rules and codemod coverage. |
 | API 映射 / API mapping | [api-mapping.en.md](../rules/api-mapping.en.md) | [api-mapping.md](../rules/api-mapping.md) | 已实测的 Android → HarmonyOS API 映射。 / Measured Android-to-HarmonyOS API mappings. |
 | 踩坑清单 / Pitfalls | [pitfalls.en.md](../rules/pitfalls.en.md) | [pitfalls.md](../rules/pitfalls.md) | 构建工具链与类型检查的坑。 / Build-toolchain and type-checking pitfalls. |
-| 转换占比规则 / Conversion-share rules | — | [conversion-share.json](../rules/conversion-share.json) | 四类转换占比（automated/semi-automated/manual/non-convertible）的规则与版本。 / Rules and version for the four conversion shares. |
+| 转换占比规则 / Conversion-share rules | — | [conversion-share.json](../rules/conversion-share.json) | 四类转换占比的规则、v1.1 conservative/broad profile 与版本。 / Rules, v1.1 conservative/broad profiles, and version for the four conversion shares. |
+| UI 映射规则 / UI mapping rules | — | [ui-mapping.json](../rules/ui-mapping.json) | UI 骨架白名单、safe/excluded 规则与 version 3 / sha256。 / UI skeleton allowlist, safe/excluded rules, and version 3 / sha256. |
 | Agent 流程 / Agent workflow | [SKILL.en.md](../skills/arkts-port/SKILL.en.md) | [SKILL.md](../skills/arkts-port/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
 
 ## 案例与交接 / Cases and handoff
@@ -44,7 +48,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | legado 案例 / legado case | — | [legado/README.md](../cases/legado/README.md) | JVM 全链案例的范围、命令与硬数字。 / Scope, commands, and hard numbers for the JVM case. |
 | js-ts 机制案例 / js-ts case | — | [js-ts/README.md](../cases/js-ts/README.md) | 9 行函数的 G1-G4 机制验证。 / G1-G4 mechanism check on a 9-line function. |
 | js-ts 规模化案例 / js-ts-yoga case | — | [js-ts-yoga/README.md](../cases/js-ts-yoga/README.md) | 3,303 行 yoga-layout 的规模化验证。 / Scale validation on the 3,303-line yoga-layout port. |
-| harness 模板 / Harness templates | — | [kotlin](../templates/kotlin-harness/README.md) · [node](../templates/node-harness/README.md) · [dart](../templates/dart-harness/README.md) · [cpp](../templates/cpp-harness/README.md) · [swift](../templates/swift-harness/README.md) | 每种语言的 golden harness 模板。 / Golden-harness templates per language. |
+| harness 模板 / Harness templates | — | [kotlin](../templates/kotlin-harness/README.md) · [kotlin-adapters](../templates/kotlin-adapters/README.md) · [node](../templates/node-harness/README.md) · [dart](../templates/dart-harness/README.md) · [cpp](../templates/cpp-harness/README.md) · [swift](../templates/swift-harness/README.md) | 每种语言的 golden harness 模板；kotlin-adapters 为 Kotlin/TS 边界拆分 adapter 套件。 / Golden-harness templates per language; kotlin-adapters is the Kotlin/TS boundary-split adapter kit. |
 | 测试 fixture / Test fixtures | — | [extract-closure/README.md](../tests/fixtures/extract-closure/README.md) | extract-closure 的自造 fixture 说明。 / Self-contained fixtures for extract-closure. |
 
 ## 许可 / Licensing
