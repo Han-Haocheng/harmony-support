@@ -12,7 +12,7 @@
  *
  * 用法：
  *   node cli/arkts-query.ts [--sdk <sdk>] [--index <dir>] [--project <harmony工程>]
- *        [--build|--refresh] [--query <text>] [--kind api|rule|android|all] [--module <m>]
+ *        [--build|--refresh] [--query <text>] [--kind api|rule|android|platform|all] [--module <m>]
  *        [--android <api>] [--rule <id>] [--limit N] [--json] [--report <json>] [--rules-dir <dir>]
  *
  * 退出码：0 = 查询成功（0 命中也是 0）；1 = 索引/解析失败；2 = 用法错误或版本不一致。
@@ -34,7 +34,7 @@ const DEFAULT_LIMIT = 20;
 const USAGE = [
   '用法：',
   '  node cli/arkts-query.ts [--sdk <sdk>] [--index <dir>] [--project <harmony工程>]',
-  '       [--build|--refresh] [--query <text>] [--kind api|rule|android|all] [--module <m>]',
+  '       [--build|--refresh] [--query <text>] [--kind api|rule|android|platform|all] [--module <m>]',
   '       [--android <api>] [--rule <id>] [--limit N] [--json] [--report <json>] [--rules-dir <dir>]',
   '',
   'SDK API / ArkTS 规则 / Android 等价映射的本地查询（零依赖、不联网、不拷 SDK 进仓库）。',
@@ -47,10 +47,10 @@ const USAGE = [
   '  --project <dir>  鸿蒙工程根：读 build-profile 的 compileSdkVersion 与 SDK platformVersion 比对，',
   '                   不一致 exit 2（版本守卫）',
   '  --query <text>   关键词：按 exact > prefix > 子串排序（api 搜 name/module/signature/doc；rule 搜 id/title/meaning/fix；android 搜 android/harmony）',
-  '  --kind <k>       限定结果类型：api | rule | android | all（默认 all）',
+  '  --kind <k>       限定结果类型：api | rule | android | platform | all（默认 all）',
   '  --module <m>     只查某个 module（如 @ohos.data.relationalStore 或 relationalStore 子串）',
   '  --android <api>  Android → Harmony 等价映射查询（如 RoomDatabase）',
-  '  --rule <id>      ArkTS 规则查询（如 arkts-no-as-const）',
+  '  --rule <id>      ArkTS 规则查询（如 arkts-no-as-const 或平台限制 reflect-apply）',
   '  --limit <n>      最多返回 n 条（默认 ' + DEFAULT_LIMIT + '，上限 ' + MAX_LIMIT + '）',
   '  --json           stdout 只输出结构化 JSON',
   '  --report <path>  把同一份 JSON 写到文件',
@@ -58,8 +58,8 @@ const USAGE = [
   '  --help, -h       显示本帮助',
   '',
   'JSON 字段：{ ok, kind, query, sdk{apiVersion,platformVersion,version,releaseType}, project, index{built,files,declarations},',
-  '  counts{api,rules,mappings}, results[] }；api 结果含 module/name/kind/signature/since/deprecated/permission/doc/file/line；',
-  '  rule 结果含 id/title/severity/meaning/fix/source；android 结果含 android/harmony/note/source/confidence。',
+  '  counts{api,rules,platform,mappings}, results[] }；api 结果含 module/name/kind/signature/since/deprecated/permission/doc/file/line；',
+  '  rule 结果含 id/title/ruleKind/platform/severity/meaning/trigger/fix/source；android 结果含 android/harmony/note/source/confidence。',
   '',
   '退出码：0 = 查询成功（含 0 命中）；1 = 索引/解析失败；2 = 用法错误或版本不一致。',
 ].join('\n');
@@ -136,7 +136,7 @@ function parseArgs(argv: string[]): QueryArgs {
     } else if (key === 'report') args.report = value;
     else args.rulesDir = value;
   }
-  if (['api', 'rule', 'android', 'all'].indexOf(args.kind) < 0) fail('--kind 只能是 api | rule | android | all：' + args.kind, 2);
+  if (['api', 'rule', 'android', 'platform', 'all'].indexOf(args.kind) < 0) fail('--kind 只能是 api | rule | android | platform | all：' + args.kind, 2);
   return args;
 }
 
@@ -398,8 +398,11 @@ interface AndroidMapping {
 interface ArktsRule {
   id: string;
   title: string;
+  kind: 'rule' | 'platform';
+  platform: boolean;
   severity: string;
   meaning: string;
+  trigger: string;
   fix: string;
   source: string;
 }
@@ -456,6 +459,30 @@ function parseRestrictions(text: string): ArktsRule[] {
     const row = /^\|(.+)\|$/.exec(line.trim());
     if (row === null) continue;
     const cells = row[1].split('|').map(stripCell);
+    const isPlatform = /平台|运行时/.test(section);
+    if (isPlatform) {
+      if (cells.length < 6) continue;
+      if (cells[0] === 'ID' || /^:?-{3,}:?$/.test(cells[0].replace(/\s/g, ''))) continue;
+      const id = cells[0];
+      if (!/^[a-z][a-z0-9-]+$/.test(id)) continue;
+      const severity = cells[1].toLowerCase() === 'warn' ? 'warn' : 'error';
+      const meaning = cells[2] ?? '';
+      const trigger = cells[3] ?? '';
+      const fix = cells[4] ?? '';
+      const sourceDetail = cells[5] === '' ? '用户实测' : cells[5];
+      rules.push({
+        id,
+        title: meaning.length > 60 ? meaning.slice(0, 57) + '…' : (meaning === '' ? id : meaning),
+        kind: 'platform',
+        platform: true,
+        severity,
+        meaning,
+        trigger,
+        fix,
+        source: 'arkts-restrictions.md#platform（' + sourceDetail + '）',
+      });
+      continue;
+    }
     if (cells.length < 4) continue;
     if (cells[0] === '规则' || /^:?-{3,}:?$/.test(cells[0].replace(/\s/g, ''))) continue;
     const id = cells[0];
@@ -467,8 +494,11 @@ function parseRestrictions(text: string): ArktsRule[] {
     rules.push({
       id,
       title: meaning.length > 60 ? meaning.slice(0, 60) : (meaning === '' ? id : meaning),
+      kind: 'rule',
+      platform: false,
       severity,
       meaning,
+      trigger: '',
       fix,
       source: 'arkts-restrictions.md#' + sectionName,
     });
@@ -495,7 +525,7 @@ function writeGeneratedRules(rulesDir: string, bundle: RulesBundle): void {
   writeJsonFile(join(rulesDir, 'arkts-rules.json'), {
     schema: SCHEMA_VERSION,
     source: 'arkts-restrictions.md',
-    note: '由 cli/arkts-query.ts 从 rules/arkts-restrictions.md 生成；severity 仅来自文档标注。',
+    note: '由 cli/arkts-query.ts 从 rules/arkts-restrictions.md 生成；severity 仅来自文档标注；kind=rule 为编译器规则，kind=platform 为平台/运行时限制。',
     rules: bundle.rules,
   });
 }
@@ -626,8 +656,11 @@ interface RuleResult {
   kind: 'rule';
   id: string;
   title: string;
+  ruleKind: 'rule' | 'platform';
+  platform: boolean;
   severity: string;
   meaning: string;
+  trigger: string;
   fix: string;
   source: string;
   score: number;
@@ -677,19 +710,22 @@ function searchApi(declarations: DeclEntry[], query: string, moduleFilter: strin
   return results;
 }
 
-function searchRules(rules: ArktsRule[], query: string): RuleResult[] {
+function searchRules(rules: ArktsRule[], query: string, only: 'rule' | 'platform' | null = null): RuleResult[] {
   const q = query.toLowerCase();
   const results: RuleResult[] = [];
   for (const rule of rules) {
+    const ruleKind: 'rule' | 'platform' = rule.kind === 'platform' ? 'platform' : 'rule';
+    if (only !== null && ruleKind !== only) continue;
     const score = Math.max(
       scoreText(rule.id.toLowerCase(), q, 1000, 800, 600),
       scoreText(rule.title.toLowerCase(), q, 0, 0, 400),
       scoreText(rule.meaning.toLowerCase(), q, 0, 0, 300),
+      scoreText((rule.trigger ?? '').toLowerCase(), q, 0, 0, 250),
       scoreText(rule.fix.toLowerCase(), q, 0, 0, 200),
       scoreText((rule.source ?? '').toLowerCase(), q, 0, 0, 100),
     );
     if (score === 0) continue;
-    results.push({ kind: 'rule', id: rule.id, title: rule.title, severity: rule.severity, meaning: rule.meaning, fix: rule.fix, source: rule.source, score });
+    results.push({ kind: 'rule', id: rule.id, title: rule.title, ruleKind, platform: ruleKind === 'platform', severity: rule.severity, meaning: rule.meaning, trigger: rule.trigger ?? '', fix: rule.fix, source: rule.source, score });
   }
   results.sort((a, b) => b.score - a.score || compareStrings(a.id, b.id));
   return results;
@@ -735,7 +771,7 @@ interface QueryReport {
   sdk: SdkMetadata;
   project: { compileSdkVersion: string; match: boolean } | null;
   index: { built: boolean; files: number; declarations: number };
-  counts: { api: number; rules: number; mappings: number; results: number };
+  counts: { api: number; rules: number; platform: number; mappings: number; results: number };
   results: QueryResult[];
 }
 
@@ -762,8 +798,9 @@ function formatHuman(report: QueryReport): string {
         '  ' + result.file + ':' + result.line);
       if (result.doc !== '') lines.push('    ' + result.doc);
     } else if (result.kind === 'rule') {
-      lines.push('  ' + result.id + '  [' + result.severity + ']  ' + result.title);
+      lines.push('  ' + result.id + '  [' + result.severity + ']' + (result.platform ? ' [platform]' : '') + '  ' + result.title);
       if (result.meaning !== '') lines.push('    含义: ' + result.meaning);
+      if (result.trigger !== '') lines.push('    触发条件: ' + result.trigger);
       if (result.fix !== '') lines.push('    修法: ' + result.fix);
       if (result.source !== '') lines.push('    source: ' + result.source);
     } else {
@@ -825,11 +862,14 @@ function main(): void {
     kind = 'android';
     results.push(...searchMappings(bundle.mappings, args.android));
   } else if (args.rule !== null) {
-    kind = 'rule';
-    results.push(...searchRules(bundle.rules, args.rule));
+    const found = searchRules(bundle.rules, args.rule, null);
+    kind = found.some((rule) => rule.platform) ? 'platform' : 'rule';
+    results.push(...found);
   } else if (args.query !== null) {
     if (kind === 'api' || kind === 'all') results.push(...searchApi(index.declarations, args.query, args.module));
-    if (kind === 'rule' || kind === 'all') results.push(...searchRules(bundle.rules, args.query));
+    if (kind === 'rule') results.push(...searchRules(bundle.rules, args.query, 'rule'));
+    else if (kind === 'platform') results.push(...searchRules(bundle.rules, args.query, 'platform'));
+    else if (kind === 'all') results.push(...searchRules(bundle.rules, args.query, null));
     if (kind === 'android' || kind === 'all') results.push(...searchMappings(bundle.mappings, args.query));
     results.sort((a, b) => b.score - a.score || kindOrder(a.kind) - kindOrder(b.kind) ||
       compareStrings(resultKey(a), resultKey(b)));
@@ -845,7 +885,7 @@ function main(): void {
     sdk: index.meta.sdk,
     project,
     index: { built: index.built, files: index.meta.totals.files, declarations: index.meta.totals.declarations },
-    counts: { api: index.declarations.length, rules: bundle.rules.length, mappings: bundle.mappings.length, results: results.length },
+    counts: { api: index.declarations.length, rules: bundle.rules.filter((rule) => rule.kind !== 'platform').length, platform: bundle.rules.filter((rule) => rule.kind === 'platform' || rule.platform === true).length, mappings: bundle.mappings.length, results: results.length },
     results: stripScore(limited) as QueryResult[],
   };
   const text = args.json ? JSON.stringify(report, null, 2) + '\n' : formatHuman(report);
@@ -856,7 +896,8 @@ function main(): void {
 function kindOrder(kind: string): number {
   if (kind === 'api') return 0;
   if (kind === 'rule') return 1;
-  return 2;
+  if (kind === 'platform') return 2;
+  return 3;
 }
 
 function resultKey(result: QueryResult): string {

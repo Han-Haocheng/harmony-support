@@ -2249,6 +2249,73 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node --test tests/
     # sign-app argv / env 密码 / 9568320/9568257/9568276 / 截图失败见 tests/sign-hap.test.ts 30 例
 
+---
+
+# 阶段 B-14：corpus / gen-golden .java / 平台规则
+
+- 复核时间：2026-11-10 22:59–23:20 +08:00；public docs/推送不在本卡。
+- 测试：scoped node --test tests/ = 481/479/0/2；corpus 19/19、gen-golden 44/44、arkts-query 14/14。
+
+## B14.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| cli/corpus.ts | **PASS** | sample head/tail/random/stratified（同 seed 逐字节相同；stratified 需 --key，help 已写）；filter AND；diff key/fields/onlyA/onlyB；同文件 exit0、差异 exit1、未知参数 exit2；输入 hash 不变；零依赖。 |
+| gen-golden .java | **PASS** | 纯 Java javac→java 实测 golden 两次 sha 相同；报告 javaFiles/kotlinFiles/javaCommand/compileCommands/classpath/compilePasses 齐全；Kotlin 35 用例不回归；混合 javac→kotlinc / kotlinc→javac 两遍测试通过。 |
+| 平台规则 | **PASS** | rules/arkts-rules.json 共 11 条（7 compiler + 4 platform）；arkts-query --kind rule/platform/all + query Reflect/worker/AppFreeze/ohpm 均命中；--build 索引 10,919 API/7 rules/4 platform/12 mappings；旧 7 条不回归。 |
+| 工作树 | **PASS** | 仅 cli/corpus.ts、gen-golden、arkts-query、rules/arkts-rules.json、tests 变更；README/package/GitHub 未改；无意外源码改动。 |
+
+总判定：**PASS**。corpus、Java gen、混合编译、平台规则查询与工作树均通过；无阻塞项。
+
+## B14.1 cli/corpus.ts（PASS）
+
+    head/tail/random/stratified（--seed 7，stratified --key g）→ 同输入重复 sha 相同
+    filter --where g=a --where v=x → 仅 id=1（AND）
+    diff 同文件 exit0；与 filter 结果 diff exit1；输入文件 hash 未变
+
+- stratified 无 --key 时 exit2 并提示需要 --key；help 已写明（不是缺陷）。
+- 支持 json/jsonl/tsv/txt；diff 按 key/fields，输出 same/diff/onlyA/onlyB；零依赖，无写输入。
+
+## B14.2 gen-golden .java / 混合（PASS）
+
+    node cli/gen-golden.ts --lang jvm --src out/review/b14-java/src --main .../Main.java ...
+    # exit 0；javaFiles=1/kotlinFiles=0；javaCommand=javac
+    # compileCommands=[javac -d .../classes .../Main.java]；classpath=[.../classes]
+    # compilePasses=[{compiler:javac,exitCode:0}]；golden sha ccf6b7be…；两次 golden 相同
+
+- 44/44 单测：纯 Java、Java+Kotlin（javac 失败回退 kotlinc→javac）、Kotlin 不回归、javac 缺失/失败、--java/--java-args、真实纯 Java/真实混合两遍；--manual-extractions 兼容。
+- 报告字段 javaFiles/kotlinFiles/javaCommand/compileCommands/classpath/compilePasses 均实测存在；Kotlin 35 用例不回归。
+
+## B14.3 平台规则 / arkts-query（PASS）
+
+    rules/arkts-rules.json：total 11 = rule 7 + platform 4
+    --kind all --query Reflect → rules 7/platform 4/results 2（reflect-apply 等）
+    --query worker → results 33；--query AppFreeze → main-thread-js 等；--query ohpm → no-ohpm-cli
+    --kind rule --query arkts-no-as-const → 1 条；--kind platform --query worker → 2 条
+    counts: api 10919 / rules 7 / platform 4 / mappings 12
+
+- 7 条旧编译器规则保留；4 条平台规则（reflect/worker/AppFreeze/ohpm 等）可查；--build 索引确定性由 14 单测覆盖。
+- --kind rule/platform 单独无 query 时 exit2“缺少查询”，与 help 一致；任务要求的是 kind + query，已逐项实测。
+
+## B14.4 工作树 / 提交清单（PASS）
+
+- git status 仅 cli/corpus.ts（新）、gen-golden/arkts-query/rules/arkts-rules.json、3 个 tests 变更；README/package/GitHub 未改；无意外源码改动。
+- 提交清单与任务卡一致：corpus + gen-golden .java/混合 + 平台规则 11 条；无额外文件。
+
+## B14.5 最终发布建议
+
+- **PASS**（B-14 本地代码范围）。corpus 19/19、gen-golden 44/44（真实纯 Java 稳定）、arkts-query 14/14、scoped 481/479/2；无阻塞项。public docs/推送不在本卡。
+
+## B14.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/corpus.test.ts tests/gen-golden.test.ts tests/arkts-query.test.ts
+    node --test tests/
+    node cli/corpus.ts sample --input out/review/b14-corpus/in.jsonl --n 2 --seed 7 --strategy stratified --key g --json
+    node cli/gen-golden.ts --lang jvm --src out/review/b14-java/src --main out/review/b14-java/src/Main.java --out out/review/b14-java/golden --json
+    node cli/arkts-query.ts --kind all --query Reflect --json
+
+
 
 
 

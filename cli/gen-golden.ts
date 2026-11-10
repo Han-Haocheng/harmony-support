@@ -17,7 +17,7 @@
  *         3 = 输出不稳定（两次 stdout 不等）；4 = 缺 harness（已复制骨架，未生成 golden）。
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,16 +54,17 @@ const NODE_HARNESS_SKELETON = [
 
 const USAGE = [
   '用法：',
-  '  JVM：   node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>]',
-  '          [--manual-extractions <json>] [--out <dir>] [--json] [--report <path.json>]',
+  '  JVM：   node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt|Main.java> [--package <pkg>]',
+  '          [--manual-extractions <json>] [--java <javac>] [--java-args <args>]',
+  '          [--out <dir>] [--json] [--report <path.json>]',
   '          （--main 必须位于 --src 目录内；否则主类会落在编译目录之外，运行时报“找不到主类”）',
   '  JS/TS： node cli/gen-golden.ts --lang js-ts --main <harness.mjs|.js>',
   '          [--out <dir>] [--json] [--report <path.json>] [--logs <dir>]',
   '          （.mjs 是 ESM；.js 按最近 package.json 的 type 判定，CommonJS/ESM 均可）',
   '',
   '两种语言做同样的四件事：',
-  '  jvm   ：校验参数/从 Main.kt 读 package（主类名按 object/class/top-level fun 推断）',
-  '          → kotlinc 编译 → kotlin 跑两次逐字节比较 → 一致才写 golden.json',
+  '  jvm   ：校验参数/读 package；纯 Kotlin → kotlinc；纯 Java → javac；混合 → 两遍尝试',
+  '          （javac→kotlinc / kotlinc→javac，按编译错误重试）→ 跑两次逐字节比较 → 一致才写 golden.json',
   '  js-ts ：校验参数 → node --version 环境检查 → node 跑 harness 两次逐字节比较',
   '          → 一致才写 golden.json（js-ts 不需要 --src；harness 自包含）',
   '',
@@ -83,6 +84,8 @@ const USAGE = [
   '  --manual-extractions <json>  jvm：把闭包 boundary 符号映射到 stub 文件/替换片段；',
   '                    gen-golden 先复制 <src> 到 <out>/.src-manual，应用后编译；',
   '                    未解析引用 fail-closed（不写 golden，列出 file:line:col + symbol）',
+  '  --java <cmd>      javac 命令（默认 javac；纯 Java / 混合时使用）',
+  '  --java-args <s>   额外 javac 参数（空格分隔，例如 "-encoding UTF-8"）',
   '  --logs <dir>      日志目录（默认 <cwd>/out/logs）',
   '  --timeout <ms>    单次子进程超时，0 = 不超时（默认 0）',
   '  --help, -h        显示本帮助',
@@ -112,7 +115,7 @@ interface WarningRecord {
   count: number;
 }
 
-const VALUE_OPTS = new Set(['lang', 'src', 'main', 'package', 'manual-extractions', 'out', 'report', 'logs', 'timeout']);
+const VALUE_OPTS = new Set(['lang', 'src', 'main', 'package', 'manual-extractions', 'java', 'java-args', 'out', 'report', 'logs', 'timeout']);
 const BOOL_OPTS = new Set(['json', 'help']);
 
 // ---------------------------------------------------------------------------
@@ -234,21 +237,59 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?()[\]{}|^$-]/g, '\\$&');
 }
 
-function countKtFiles(dir: string): number {
-  let count = 0;
-  const walk = (path: string): void => {
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      const full = join(path, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.name.endsWith('.kt')) count++;
-    }
-  };
-  try {
-    walk(dir);
-  } catch {
-    // 计数只用于摘要，失败不致命
+function walkFilesByExt(dir: string, extension: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkFilesByExt(full, extension, out);
+    else if (entry.name.endsWith(extension)) out.push(full);
   }
-  return count;
+  return out;
+}
+
+function countKtFiles(dir: string): number {
+  try {
+    return walkFilesByExt(dir, '.kt').length;
+  } catch {
+    return 0;
+  }
+}
+
+function countJavaFiles(dir: string): number {
+  try {
+    return walkFilesByExt(dir, '.java').length;
+  } catch {
+    return 0;
+  }
+}
+
+/** --java-args 简单拆分：支持双引号/单引号，其余按空白；不做 shell 展开 */
+function splitJavaArgs(value: string): string[] {
+  const parts: string[] = [];
+  const matcher = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  for (const match of value.matchAll(matcher)) {
+    const part = match[1] ?? match[2] ?? match[3];
+    if (part !== undefined && part !== '') parts.push(part);
+  }
+  return parts;
+}
+
+/** 查找 kotlin-stdlib.jar：javac 混合编译 Java 引用 Kotlin 类型时可能需要 */
+function resolveKotlinStdlib(): string | null {
+  const candidates: string[] = [];
+  const home = process.env.KOTLIN_HOME;
+  if (home !== undefined && home !== '') candidates.push(join(home, 'lib', 'kotlin-stdlib.jar'));
+  try {
+    const real = realpathSync('/usr/bin/kotlinc');
+    candidates.push(join(dirname(dirname(real)), 'lib', 'kotlin-stdlib.jar'));
+  } catch {
+    // 忽略
+  }
+  candidates.push('/usr/share/kotlin/lib/kotlin-stdlib.jar');
+  candidates.push('/usr/lib/kotlin/lib/kotlin-stdlib.jar');
+  for (const candidate of candidates) {
+    if (isFile(candidate)) return candidate;
+  }
+  return null;
 }
 
 
@@ -570,6 +611,153 @@ function logChild(log: LogWriter, title: string, child: ChildResult): void {
   log.append('\n');
 }
 
+
+// ---------------------------------------------------------------------------
+// JVM 编译：纯 Kotlin / 纯 Java / 混合两遍
+// ---------------------------------------------------------------------------
+
+interface JvmCompilePass {
+  compiler: 'kotlinc' | 'javac';
+  command: string;
+  exitCode: number | null;
+  durationMs: number;
+}
+
+interface JvmCompileOutcome {
+  compile: ChildResult;
+  passes: JvmCompilePass[];
+  commands: string[];
+  javaFiles: number;
+  kotlinFiles: number;
+  classpath: string[];
+  kotlinStdlib: string | null;
+}
+
+function aggregateChild(passes: ChildResult[]): ChildResult {
+  const last = passes[passes.length - 1];
+  const stdout = Buffer.concat(passes.map((pass) => pass.stdout));
+  const stderr = Buffer.concat(passes.map((pass) => pass.stderr));
+  const durationMs = passes.reduce((sum, pass) => sum + pass.durationMs, 0);
+  return {
+    exitCode: last === undefined ? null : last.exitCode,
+    stdout,
+    stderr,
+    durationMs,
+    command: passes.map((pass) => pass.command).join(' && '),
+    spawnError: passes.find((pass) => pass.spawnError !== null)?.spawnError ?? null,
+  };
+}
+
+function compileJvmSources(
+  compileSrcAbs: string,
+  srcAbs: string,
+  classesAbs: string,
+  javaCommand: string,
+  javaArgs: string[],
+  timeoutMs: number,
+  cwd: string,
+  log: LogWriter,
+): JvmCompileOutcome {
+  const javaFilesAbs = walkFilesByExt(compileSrcAbs, '.java').sort();
+  const kotlinFilesAbs = walkFilesByExt(compileSrcAbs, '.kt').sort();
+  const javaFiles = javaFilesAbs.length;
+  const kotlinFiles = kotlinFilesAbs.length;
+  const passes: JvmCompilePass[] = [];
+  const children: ChildResult[] = [];
+  const classpath: string[] = [];
+  const kotlinStdlib = javaFiles > 0 ? resolveKotlinStdlib() : null;
+
+  const cleanClasses = (): void => {
+    rmSync(classesAbs, { recursive: true, force: true });
+    mkdirSync(classesAbs, { recursive: true });
+  };
+  const runPass = (compiler: 'kotlinc' | 'javac', command: string, args: string[]): ChildResult => {
+    const child = runChild(command, args, cwd, timeoutMs);
+    children.push(child);
+    passes.push({ compiler, command: child.command, exitCode: child.exitCode, durationMs: child.durationMs });
+    logChild(log, '编译（' + compiler + '）', child);
+    return child;
+  };
+
+  cleanClasses();
+
+  if (javaFiles === 0) {
+    const compile = runPass('kotlinc', 'kotlinc', [compileSrcAbs, '-d', classesAbs]);
+    return {
+      compile,
+      passes,
+      commands: passes.map((pass) => pass.command),
+      javaFiles,
+      kotlinFiles,
+      classpath,
+      kotlinStdlib,
+    };
+  }
+
+  if (kotlinFiles === 0) {
+    const compile = runPass('javac', javaCommand, [...javaArgs, '-d', classesAbs, ...javaFilesAbs]);
+    classpath.push(classesAbs);
+    return {
+      compile,
+      passes,
+      commands: passes.map((pass) => pass.command),
+      javaFiles,
+      kotlinFiles,
+      classpath,
+      kotlinStdlib,
+    };
+  }
+
+  // 混合：先试 javac→kotlinc（Kotlin 依赖 Java 的常见方向）
+  const javacFirst = runPass('javac', javaCommand, [...javaArgs, '-d', classesAbs, ...javaFilesAbs]);
+  if (javacFirst.exitCode === 0 && javacFirst.spawnError === null) {
+    const kotlincSecond = runPass('kotlinc', 'kotlinc', [compileSrcAbs, '-d', classesAbs, '-classpath', classesAbs]);
+    if (kotlincSecond.exitCode === 0 && kotlincSecond.spawnError === null) {
+      classpath.push(classesAbs);
+      if (kotlinStdlib !== null) classpath.push(kotlinStdlib);
+      return {
+        compile: aggregateChild(children),
+        passes,
+        commands: passes.map((pass) => pass.command),
+        javaFiles,
+        kotlinFiles,
+        classpath,
+        kotlinStdlib,
+      };
+    }
+  }
+
+  // 回退：kotlinc→javac（Java 依赖 Kotlin 的方向）
+  cleanClasses();
+  const kotlincFirst = runPass('kotlinc', 'kotlinc', [compileSrcAbs, '-d', classesAbs]);
+  if (kotlincFirst.exitCode === 0 && kotlincFirst.spawnError === null) {
+    const javacClasspath = [classesAbs, ...(kotlinStdlib === null ? [] : [kotlinStdlib])];
+    classpath.push(...javacClasspath);
+    const javacSecond = runPass('javac', javaCommand, [...javaArgs, '-d', classesAbs, '-classpath', javacClasspath.join(':'), ...javaFilesAbs]);
+    if (javacSecond.exitCode === 0 && javacSecond.spawnError === null) {
+      return {
+        compile: aggregateChild(children),
+        passes,
+        commands: passes.map((pass) => pass.command),
+        javaFiles,
+        kotlinFiles,
+        classpath,
+        kotlinStdlib,
+      };
+    }
+  }
+
+  return {
+    compile: aggregateChild(children),
+    passes,
+    commands: passes.map((pass) => pass.command),
+    javaFiles,
+    kotlinFiles,
+    classpath,
+    kotlinStdlib,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // WARN：输出里出现时间戳/随机数/绝对路径特征（只提示，不失败）
 // ---------------------------------------------------------------------------
@@ -624,6 +812,15 @@ interface RunPayload {
   unresolvedReferences?: UnresolvedReference[];
   /** 使用 --manual-extractions 时：应用清单 + fail-closed 结果 */
   manualExtractions?: ManualExtractionsReport | null;
+  /** jvm：源文件构成与编译细节（纯 Java / 混合时用于报告命令与 classpath） */
+  javaFiles?: number;
+  kotlinFiles?: number;
+  javaCommand?: string;
+  compileCommands?: string[];
+  classpath?: string[];
+  kotlinStdlib?: string | null;
+  compilePasses?: Array<{ compiler: string; command: string; exitCode: number | null; durationMs: number }>;
+  runCommand?: string;
 }
 
 interface UnresolvedReference {
@@ -805,30 +1002,44 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
   }
   const mainAbsForCompile = manualLoaded === null ? mainAbs : join(compileSrcAbs, relative(srcAbs, mainAbs));
 
-  // ---- package 与主类名 ----
+  // ---- package 与主类名（Java 主类 = 文件名；Kotlin 按原有规则推断） ----
   const mainSource = readFileSync(mainAbsForCompile, 'utf8');
   const mainFileBase = basename(mainAbs, extname(mainAbs));
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mainFileBase)) {
-    failUsage('--main 文件名必须是合法 Kotlin 标识符（决定主类名）：' + basename(mainAbs));
+    failUsage('--main 文件名必须是合法标识符（决定主类名）：' + basename(mainAbs));
   }
+  const mainIsJava = extname(mainAbs) === '.java';
   const packageArg = optional(raw, 'package');
   const pkg = packageArg ?? readPackageFromSource(mainSource);
   if (!isValidPackage(pkg)) failUsage('无法解析 package：' + pkg);
-  let mainClass = detectMainClass(mainFileBase, mainSource, classesAbs, pkg);
+  let mainClass = mainIsJava ? mainFileBase : detectMainClass(mainFileBase, mainSource, classesAbs, pkg);
 
-  // ---- 清理上次产物，避免旧 golden 冒充新结果 ----
-  rmSync(classesAbs, { recursive: true, force: true });
+  const javaCommandRaw = optional(raw, 'java') ?? 'javac';
+  if (javaCommandRaw.trim() === '') failUsage('--java 不能为空（默认 javac）');
+  const javaCommand = javaCommandRaw;
+  const javaArgsRaw = optional(raw, 'java-args');
+  const javaArgs = javaArgsRaw === null ? [] : splitJavaArgs(javaArgsRaw);
+  if (javaArgsRaw !== null && javaArgs.length === 0) failUsage('--java-args 不能为空');
+
+  // ---- 清理上次 golden，避免旧结果冒充新结果 ----
   rmSync(goldenAbs, { force: true });
-  mkdirSync(classesAbs, { recursive: true });
 
-  // ---- 编译 ----
-  const compile = runChild('kotlinc', [compileSrcAbs, '-d', classesAbs], cwd, timeoutMs);
-  log.append('# 源码: ' + compileSrcAbs + (manualLoaded === null ? '' : '（manualExtractions 临时副本）') + '\n');
-  logChild(log, '编译（kotlinc）', compile);
-
-  // 编译后用 .class 复核主类名（源码启发式只作兜底）
-  mainClass = detectMainClass(mainFileBase, mainSource, classesAbs, pkg);
+  // ---- 编译：纯 Kotlin / 纯 Java / 混合两遍 ----
+  const compileInfo = compileJvmSources(compileSrcAbs, srcAbs, classesAbs, javaCommand, javaArgs, timeoutMs, cwd, log);
+  const compile = compileInfo.compile;
+  log.append('# 源码: ' + compileSrcAbs + (manualLoaded === null ? '' : '（manualExtractions 临时副本）') +
+    '\n# 编译命令: ' + compileInfo.commands.join(' && ') + '\n');
+  mainClass = mainIsJava ? mainFileBase : detectMainClass(mainFileBase, mainSource, classesAbs, pkg);
   const runTarget = pkg === '' ? mainClass : pkg + '.' + mainClass;
+  const compileMeta = {
+    javaFiles: compileInfo.javaFiles,
+    kotlinFiles: compileInfo.kotlinFiles,
+    javaCommand,
+    compileCommands: compileInfo.commands,
+    classpath: compileInfo.classpath,
+    kotlinStdlib: compileInfo.kotlinStdlib,
+    compilePasses: compileInfo.passes,
+  };
 
   if (compile.spawnError !== null || compile.exitCode !== 0) {
     const compileOutput = compile.stderr.toString('utf8') + '\n' + compile.stdout.toString('utf8');
@@ -848,11 +1059,14 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
     }
     const symSummary = unresolvedBySymbol.slice(0, 12)
       .map((entry) => entry.symbol + '×' + entry.count).join(', ');
+    const tried = compileInfo.passes.map((pass) => pass.compiler).join('→');
     const human = [
       'gen-golden  lang=' + lang + '  ' + runTarget,
       'src        ' + relPath(cwd, srcAbs),
-      '编译失败   ' + (compile.spawnError ?? ('kotlinc 退出码 ' + String(compile.exitCode))) +
+      '编译失败   ' + (compile.spawnError ?? ('编译退出码 ' + String(compile.exitCode))) +
         '（' + formatSeconds(compile.durationMs) + '）',
+      '命令       ' + oneLine(compile.command, 200),
+      ...(compileInfo.passes.length > 1 ? ['尝试       ' + tried] : []),
     ];
     if (unresolved.length > 0) {
       human.push('边界       fail-closed：' + unresolved.length + ' 处未解析引用 / ' + unresolvedBySymbol.length +
@@ -863,7 +1077,8 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
     human.push('结果: FAIL（编译失败，未生成 golden' + (unresolved.length > 0 ? '；边界依赖未解析' : '') + '）');
     emit({
       ok: false, stage: 'compile',
-      message: (compile.spawnError ?? ('kotlinc 退出码 ' + String(compile.exitCode))) +
+      message: (compile.spawnError ?? ('编译退出码 ' + String(compile.exitCode))) +
+        (compileInfo.passes.length > 1 ? '（' + tried + ' 均失败）' : '') +
         (unresolved.length > 0 ? '；fail-closed：' + unresolved.length + ' 处未解析引用 / ' +
           unresolvedBySymbol.length + ' 个符号' : ''),
       lang, src: relPath(cwd, srcAbs), main: relPath(cwd, mainAbs), package: pkg, mainClass,
@@ -873,25 +1088,38 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
       run: { exitCode: null, durationMs: 0 }, warnings: [], logPath: logRef,
       unresolvedReferences: unresolved,
       manualExtractions: manualReport,
+      ...compileMeta,
     }, raw, cwd, human);
   }
+
+  // ---- 运行命令：有 Java → java；纯 Kotlin → kotlin（保持旧行为） ----
+  const hasJava = compileInfo.javaFiles > 0;
+  const hasKotlin = compileInfo.kotlinFiles > 0;
+  const useJava = mainIsJava || (hasJava && !hasKotlin);
+  const runClasspath = compileInfo.classpath.length > 0 ? compileInfo.classpath.join(':') : classesAbs;
+  const runCommand = useJava
+    ? { command: 'java', args: ['-cp', runClasspath, runTarget] }
+    : { command: 'kotlin', args: ['-cp', classesAbs, runTarget] };
+  const runCommandText = runCommand.command + ' ' + runCommand.args.join(' ');
+  const runMeta = { ...compileMeta, runCommand: runCommandText };
 
   // ---- 跑两次，逐字节比较 stdout ----
   const runDurations: number[] = [];
   const outputs: Buffer[] = [];
   let runExitCode: number | null = 0;
   let runs = 0;
+  const compilerLabel = [...new Set(compileInfo.passes.map((pass) => pass.compiler))].join(' + ') || 'kotlinc';
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const run = runChild('kotlin', ['-cp', classesAbs, runTarget], cwd, timeoutMs);
+    const run = runChild(runCommand.command, runCommand.args, cwd, timeoutMs);
     runs = attempt;
     runDurations.push(run.durationMs);
-    logChild(log, '运行 #' + attempt + '（kotlin）', run);
+    logChild(log, '运行 #' + attempt + '（' + runCommand.command + '）', run);
     outputs.push(run.stdout);
     if (run.spawnError !== null || run.exitCode !== 0) {
       runExitCode = run.exitCode;
       emit({
         ok: false, stage: 'run',
-        message: run.spawnError ?? ('kotlin 退出码 ' + String(run.exitCode)),
+        message: run.spawnError ?? (runCommand.command + ' 退出码 ' + String(run.exitCode)),
         lang, src: relPath(cwd, srcAbs), main: relPath(cwd, mainAbs), package: pkg, mainClass,
         classesDir: relPath(cwd, classesAbs), goldenPath: relPath(cwd, goldenAbs),
         runs, stable: false,
@@ -900,11 +1128,13 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
         warnings: [], logPath: logRef, runDurations,
         unresolvedReferences: [],
         manualExtractions: manualReport,
+        ...runMeta,
       }, raw, cwd, [
         'gen-golden  lang=' + lang + '  ' + runTarget,
-        '编译       kotlinc ' + formatSeconds(compile.durationMs) + '（exit 0）',
-        '运行失败   #' + attempt + '：' + (run.spawnError ?? ('kotlin 退出码 ' + String(run.exitCode))) +
+        '编译       ' + compilerLabel + ' ' + formatSeconds(compile.durationMs) + '（exit 0）',
+        '运行失败   #' + attempt + '：' + (run.spawnError ?? (runCommand.command + ' 退出码 ' + String(run.exitCode))) +
           '（' + formatSeconds(run.durationMs) + '）',
+        '命令       ' + oneLine(runCommandText, 200),
         '日志       ' + logRef,
         '结果: FAIL（运行失败，看日志里的 stderr）',
       ]);
@@ -930,10 +1160,11 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
       warnings: warningMessages, warningDetails: warnings, logPath: logRef, runDurations,
       unresolvedReferences: [],
       manualExtractions: manualReport,
+      ...runMeta,
     }, raw, cwd, [
       'gen-golden  lang=' + lang + '  ' + runTarget,
-      '编译       kotlinc ' + formatSeconds(compile.durationMs) + '（exit 0）',
-      '运行       kotlin 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+      '编译       ' + compilerLabel + ' ' + formatSeconds(compile.durationMs) + '（exit 0）',
+      '运行       ' + runCommand.command + ' 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
       '稳定性     两次 stdout 不一致（' + firstOutput.length + ' vs ' + secondOutput.length +
         ' 字节），本次不写 golden',
       '日志       ' + logRef,
@@ -968,15 +1199,16 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
     runDurations,
     unresolvedReferences: [],
     manualExtractions: manualReport,
+    ...runMeta,
   }, raw, cwd, [
     'gen-golden  lang=' + lang + '  ' + runTarget,
-    'src        ' + srcArg + '（' + countKtFiles(srcAbs) + ' 个 .kt）',
+    'src        ' + srcArg + '（' + compileInfo.kotlinFiles + ' 个 .kt / ' + compileInfo.javaFiles + ' 个 .java）',
     ...(manualReport === null ? [] : [
       '边界       manualExtractions 已应用 ' + manualReport.stubsApplied.length + ' stub / ' +
         String(manualReport.replacementsApplied.length) + ' replacement（临时副本 ' + manualReport.workSrc + '）',
     ]),
-    '编译       kotlinc ' + formatSeconds(compile.durationMs) + '（exit 0）',
-    '运行       kotlin 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+    '编译       ' + compilerLabel + ' ' + formatSeconds(compile.durationMs) + '（exit 0）',
+    '运行       ' + runCommand.command + ' 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
     '稳定性     两次 stdout 逐字节一致  sha256 ' + goldenHash.slice(0, 12) + '…  ' + firstOutput.length + ' 字节',
     'golden     ' + relPath(cwd, goldenAbs),
     '日志       ' + logRef,
@@ -1012,6 +1244,12 @@ function runJsTs(raw: RawCli, cwd: string, timeoutMs: number): void {
   }
   if (optional(raw, 'manual-extractions') !== null) {
     failUsage('--manual-extractions 仅 --lang jvm 支持（js-ts 没有编译边界）');
+  }
+  if (optional(raw, 'java') !== null) {
+    failUsage('--java 仅 --lang jvm 支持（js-ts 没有 javac）');
+  }
+  if (optional(raw, 'java-args') !== null) {
+    failUsage('--java-args 仅 --lang jvm 支持（js-ts 没有 javac）');
   }
 
   const mainArg = optional(raw, 'main');

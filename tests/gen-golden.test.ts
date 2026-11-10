@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -44,6 +44,13 @@ interface GenReport {
   skeletonSource?: string;
   runDurations?: number[];
   nodeVersion?: string | null;
+  javaFiles?: number;
+  kotlinFiles?: number;
+  javaCommand?: string;
+  compileCommands?: string[];
+  classpath?: string[];
+  compilePasses?: Array<{ compiler: string; command: string; exitCode: number | null; durationMs: number }>;
+  runCommand?: string;
 }
 
 function makeTmp(t: TestHooks): string {
@@ -1016,4 +1023,271 @@ test('--manual-extractions 仅 jvm：js-ts 传该参数 exit 2', (t) => {
     '--manual-extractions', fixture.manualPath], fixture.root, fakeEnv(toolchain));
   assert.equal(res.code, 2);
   assert.match(res.stderr, /仅 --lang jvm 支持/);
+});
+
+
+// ---------------------------------------------------------------------------
+// jvm Java：纯 Java / Java+Kotlin 两遍 / 工具缺失 / 真实编译
+// ---------------------------------------------------------------------------
+
+interface JavaToolchain {
+  bin: string;
+  marker: string;
+  counter: string;
+  custom: string;
+}
+
+function makeFakeJavaToolchain(t: TestHooks): JavaToolchain {
+  const bin = join(makeTmp(t), 'java-bin');
+  mkdirSync(bin, { recursive: true });
+  const marker = join(bin, 'kotlinc-calls.log');
+  const counter = join(bin, 'javac-counter.txt');
+  const custom = join(bin, 'custom-javac');
+  const script = (lines: string[]): string => lines.join('\n');
+  writeFileSync(join(bin, 'kotlinc'), script([
+    '#!/bin/sh',
+    'if [ -n "$FAKE_KOTLINC_MARKER" ]; then echo "kotlinc $@" >> "$FAKE_KOTLINC_MARKER"; fi',
+    'echo "fake-kotlinc $@"',
+    'if [ -n "$FAKE_KOTLINC_EXIT" ]; then exit "$FAKE_KOTLINC_EXIT"; fi',
+    'exit 0',
+    '',
+  ]), 'utf8');
+  writeFileSync(join(bin, 'kotlin'), script([
+    '#!/bin/sh',
+    'if [ -n "$FAKE_KOTLIN_EXIT" ]; then exit "$FAKE_KOTLIN_EXIT"; fi',
+    'printf \'{"scenario":"java","value":1}\'',
+    '',
+  ]), 'utf8');
+  writeFileSync(join(bin, 'javac'), script([
+    '#!/bin/sh',
+    'if [ -n "$FAKE_JAVAC_MARKER" ]; then echo "javac $@" >> "$FAKE_JAVAC_MARKER"; fi',
+    'if [ -n "$FAKE_JAVAC_COUNTER" ]; then',
+    '  n=0',
+    '  if [ -f "$FAKE_JAVAC_COUNTER" ]; then n=$(cat "$FAKE_JAVAC_COUNTER"); fi',
+    '  n=$((n+1))',
+    '  printf "%s" "$n" > "$FAKE_JAVAC_COUNTER"',
+    '  if [ -n "$FAKE_JAVAC_FAIL_FIRST" ] && [ "$n" -eq 1 ]; then',
+    '    echo "javac: Kotlin dependency missing" >&2',
+    '    exit 1',
+    '  fi',
+    'fi',
+    'if [ -n "$FAKE_JAVAC_STDERR" ]; then echo "$FAKE_JAVAC_STDERR" >&2; fi',
+    'if [ -n "$FAKE_JAVAC_EXIT" ]; then exit "$FAKE_JAVAC_EXIT"; fi',
+    'exit 0',
+    '',
+  ]), 'utf8');
+  writeFileSync(join(bin, 'java'), script([
+    '#!/bin/sh',
+    'if [ -n "$FAKE_JAVA_EXIT" ]; then exit "$FAKE_JAVA_EXIT"; fi',
+    'if [ -n "$FAKE_JAVA_STDOUT" ]; then printf "%s" "$FAKE_JAVA_STDOUT"; else printf \'{"scenario":"java","value":1}\'; fi',
+    '',
+  ]), 'utf8');
+  writeFileSync(custom, script([
+    '#!/bin/sh',
+    'if [ -n "$FAKE_CUSTOM_JAVAC_LOG" ]; then echo "$@" >> "$FAKE_CUSTOM_JAVAC_LOG"; fi',
+    'exit 0',
+    '',
+  ]), 'utf8');
+  for (const name of ['kotlinc', 'kotlin', 'javac', 'java', 'custom-javac']) {
+    chmodSync(join(bin, name), 0o755);
+  }
+  return { bin, marker, counter, custom };
+}
+
+const JAVA_MAIN = [
+  'package fixture;',
+  '',
+  'public class Main {',
+  '    public static void main(String[] args) {',
+  '        System.out.println("{\\"scenario\\":\\"java\\",\\"value\\":1}");',
+  '    }',
+  '}',
+  '',
+].join('\n');
+
+function writeSource(path: string, lines: string[]): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, lines.join('\n') + '\n', 'utf8');
+}
+
+test('纯 Java（fake javac/java）：出 golden，报告 javac 命令与 java classpath', (t) => {
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  writeSource(join(fixture.src, 'Helper.java'), [
+    'package fixture;',
+    'public final class Helper { public static int two() { return 2; } }',
+  ]);
+  const toolchain = makeFakeJavaToolchain(t);
+  const argsPath = join(fixture.root, 'javac-args.txt');
+  const res = runGen(
+    [...baseArgs(fixture), '--json', '--report', join(fixture.root, 'report.json')],
+    fixture.root,
+    fakeEnv(toolchain.bin, { FAKE_JAVAC_MARKER: argsPath }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = readJson(join(fixture.root, 'report.json'));
+  assert.equal(report.javaFiles, 2);
+  assert.equal(report.kotlinFiles, 0);
+  assert.equal(report.runCommand?.startsWith('java '), true);
+  assert.match(String(report.compileCommands?.[0]), /^javac /);
+  assert.match(readFileSync(argsPath, 'utf8'), /Helper\.java/);
+  assert.ok((report.classpath ?? []).length >= 1);
+  assert.ok(existsSync(join(fixture.out, 'golden.json')));
+});
+
+test('Java+Kotlin 两遍：javac 失败 → 回退 kotlinc→javac，passes 顺序可审计', (t) => {
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  writeSource(join(fixture.src, 'Util.kt'), [
+    'package fixture',
+    'object Util { @JvmStatic fun hello(): String = "hi" }',
+  ]);
+  const toolchain = makeFakeJavaToolchain(t);
+  const res = runGen(
+    [...baseArgs(fixture), '--json'],
+    fixture.root,
+    fakeEnv(toolchain.bin, {
+      FAKE_JAVAC_FAIL_FIRST: '1',
+      FAKE_JAVAC_COUNTER: toolchain.counter,
+    }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.javaFiles, 1);
+  assert.equal(report.kotlinFiles, 1);
+  assert.deepEqual((report.compilePasses ?? []).map((pass) => pass.compiler + ':' + pass.exitCode),
+    ['javac:1', 'kotlinc:0', 'javac:0']);
+  assert.equal((report.compileCommands ?? []).length, 3);
+  assert.equal(report.runCommand?.startsWith('java '), true);
+});
+
+test('纯 Kotlin 不回归：有 --java 工具链也不调用 javac', (t) => {
+  const fixture = makeFixture(t, TOP_LEVEL_MAIN);
+  const toolchain = makeFakeJavaToolchain(t);
+  const javacLog = join(fixture.root, 'javac-calls.log');
+  const res = runGen(
+    [...baseArgs(fixture), '--json'],
+    fixture.root,
+    fakeEnv(toolchain.bin, { FAKE_JAVAC_MARKER: javacLog }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.javaFiles, 0);
+  assert.equal(report.kotlinFiles, 1);
+  assert.equal(existsSync(javacLog), false, '纯 Kotlin 不应调用 javac');
+  assert.match(String(report.compileCommands?.[0]), /^kotlinc /);
+});
+
+test('javac 缺失：纯 Java → stage=compile、exit 1，命令可见', (t) => {
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  const emptyBin = makeTmp(t);
+  const res = runGen([...baseArgs(fixture), '--json'], fixture.root, { PATH: emptyBin });
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.stage, 'compile');
+  assert.match(String(report.message), /javac|找不到命令/);
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false);
+});
+
+test('javac 编译失败：stage=compile，命令/错误进日志，不写 golden', (t) => {
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  const toolchain = makeFakeJavaToolchain(t);
+  const res = runGen([...baseArgs(fixture), '--json'], fixture.root,
+    fakeEnv(toolchain.bin, { FAKE_JAVAC_EXIT: '2', FAKE_JAVAC_STDERR: 'javac-boom: expected ;' }));
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.stage, 'compile');
+  assert.match(String(report.message), /退出码 2/);
+  const log = readFileSync(logOf(fixture.root, report), 'utf8');
+  assert.match(log, /javac-boom/);
+  assert.match(log, /# 编译命令:/);
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false);
+});
+
+test('--java / --java-args 覆盖：命令与参数进入 compileCommands', (t) => {
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  const toolchain = makeFakeJavaToolchain(t);
+  const customLog = join(fixture.root, 'custom-javac.log');
+  const res = runGen(
+    [...baseArgs(fixture), '--java', toolchain.custom, '--java-args', '-encoding UTF-8', '--json'],
+    fixture.root,
+    fakeEnv(toolchain.bin, { FAKE_CUSTOM_JAVAC_LOG: customLog }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.match(String(report.compileCommands?.[0]), /custom-javac/);
+  assert.match(String(report.compileCommands?.[0]), /-encoding UTF-8/);
+  assert.match(readFileSync(customLog, 'utf8'), /-encoding UTF-8/);
+});
+
+test('真实纯 Java：javac + java 两次稳定 golden', (t) => {
+  const javac = spawnSync('javac', ['-version'], { encoding: 'utf8' });
+  const java = spawnSync('java', ['-version'], { encoding: 'utf8' });
+  if (javac.error || java.error) {
+    t.skip('环境里没有 javac/java，跳过真实纯 Java 用例');
+    return;
+  }
+  const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
+  const reportPath = join(fixture.root, 'report.json');
+  const first = runGen([...baseArgs(fixture), '--json', '--report', reportPath], fixture.root);
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  const report = readJson(reportPath);
+  assert.equal(report.javaFiles, 1);
+  assert.equal(report.kotlinFiles, 0);
+  assert.match(String(report.compileCommands?.[0]), /^javac /);
+  assert.equal(report.runCommand?.startsWith('java '), true);
+  const golden1 = readFileSync(join(fixture.out, 'golden.json'));
+  const second = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  assert.equal(second.code, 0, second.stdout + second.stderr);
+  assert.deepEqual(readFileSync(join(fixture.out, 'golden.json')), golden1);
+});
+
+test('真实混合：Kotlin 依赖 Java（javac→kotlinc）出 golden', (t) => {
+  const kotlinc = spawnSync('kotlinc', ['-version'], { encoding: 'utf8' });
+  const javac = spawnSync('javac', ['-version'], { encoding: 'utf8' });
+  if (kotlinc.error || javac.error) {
+    t.skip('环境里没有 kotlinc/javac，跳过真实混合用例');
+    return;
+  }
+  const fixture = makeFixture(t, [
+    'package fixture',
+    'fun main() { println("{\\"greet\\":\\"" + Greeter.greet() + "\\"}") }',
+    '',
+  ].join('\n'), 'Main.kt');
+  writeSource(join(fixture.src, 'Greeter.java'), [
+    'package fixture;',
+    'public final class Greeter { public static String greet() { return "hello"; } }',
+  ]);
+  const res = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.deepEqual((report.compilePasses ?? []).map((pass) => pass.compiler), ['javac', 'kotlinc']);
+  assert.ok(existsSync(join(fixture.out, 'golden.json')));
+});
+
+test('真实混合：Java 依赖 Kotlin（javac 失败→kotlinc→javac）出 golden', (t) => {
+  const kotlinc = spawnSync('kotlinc', ['-version'], { encoding: 'utf8' });
+  const javac = spawnSync('javac', ['-version'], { encoding: 'utf8' });
+  if (kotlinc.error || javac.error) {
+    t.skip('环境里没有 kotlinc/javac，跳过真实混合用例');
+    return;
+  }
+  const fixture = makeFixture(t, [
+    'package fixture;',
+    '',
+    'public class Main {',
+    '    public static void main(String[] args) {',
+    '        System.out.println(Util.hello());',
+    '    }',
+    '}',
+    '',
+  ].join('\n'), 'Main.java');
+  writeSource(join(fixture.src, 'Util.kt'), [
+    'package fixture',
+    'object Util { @JvmStatic fun hello(): String = "hi" }',
+  ]);
+  const res = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.deepEqual((report.compilePasses ?? []).map((pass) => pass.compiler), ['javac', 'kotlinc', 'javac']);
+  assert.ok((report.classpath ?? []).some((entry) => /kotlin-stdlib\.jar$/.test(entry)));
+  assert.ok(existsSync(join(fixture.out, 'golden.json')));
 });

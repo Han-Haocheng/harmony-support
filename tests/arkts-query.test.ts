@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,7 @@ function runJson(args: string[]) {
     sdk: { apiVersion: string; platformVersion: string; version: string; releaseType: string };
     project: { compileSdkVersion: string; match: boolean } | null;
     index: { built: boolean; files: number; declarations: number };
-    counts: { api: number; rules: number; mappings: number; results: number };
+    counts: { api: number; rules: number; platform: number; mappings: number; results: number };
     results: Array<Record<string, any>>;
   };
 }
@@ -181,6 +181,15 @@ const RESTRICTIONS_MD = [
   '|---|---|---|---|---|',
   '| ' + String.fromCharCode(96) + 'arkts-no-as-const' + String.fromCharCode(96) + ' | 8 | 9 | 禁止 as const | 删掉，显式标注 |',
   '| ' + String.fromCharCode(96) + 'arkts-no-globalthis' + String.fromCharCode(96) + ' | 1（WARN） | 1（WARN） | 禁止 globalThis | 改模块级变量 |',
+  '',
+  '## 平台/运行时限制（测试）',
+  '',
+  '| ID | 级别 | 含义 | 触发条件 | 绕法 | 来源 |',
+  '|---|---|---|---|---|---|',
+  '| ' + String.fromCharCode(96) + 'reflect-apply' + String.fromCharCode(96) + ' | error | 禁用 Reflect.apply | 调用 Reflect.apply/call | 显式函数调用 | 用户实测 |',
+  '| ' + String.fromCharCode(96) + 'worker-path' + String.fromCharCode(96) + ' | error | Worker 路径必须在 ets/workers | worker 不在 workers/ | 移到 ets/workers | 用户实测 |',
+  '| ' + String.fromCharCode(96) + 'main-thread-js' + String.fromCharCode(96) + ' | error | 主线程 JS >3s 触发 AppFreeze | 主线程同步执行超 2.6s | 搬进 Worker | 用户实测 |',
+  '| ' + String.fromCharCode(96) + 'no-ohpm-cli' + String.fromCharCode(96) + ' | warn | 设备无 ohpm CLI | 运行时执行 ohpm | 构建期安装依赖 | 用户实测 |',
   '',
 ].join('\n');
 
@@ -338,9 +347,93 @@ test('--rules-dir 生成 rules/*.json：schema/source/confidence 齐全，确定
   assert.equal(mappings.confidence, 'measured');
   assert.equal(mappings.mappings.length, 3);
   assert.equal(ruleDoc.schema, 1);
-  assert.equal(ruleDoc.rules.length, 2);
+  assert.equal(ruleDoc.rules.length, 6);
+  assert.equal(ruleDoc.rules.filter((item: Record<string, any>) => item.kind === 'platform').length, 4);
   assert.ok(ruleDoc.rules.some((item: Record<string, any>) => item.id === 'arkts-no-globalthis' && item.severity === 'warn'));
   assert.equal(JSON.stringify(mappings).includes(dir), false);
+});
+
+test('平台/运行时限制：--kind platform / --query / --rule 命中；rule 模式不混入', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+
+  const refl = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'Reflect', '--kind', 'platform']);
+  assert.equal(refl.kind, 'platform');
+  assert.equal(refl.counts.rules, 2);
+  assert.equal(refl.counts.platform, 4);
+  assert.equal(refl.results.length, 1);
+  const row = refl.results[0] as Record<string, any>;
+  assert.equal(row.id, 'reflect-apply');
+  assert.equal(row.kind, 'rule');
+  assert.equal(row.ruleKind, 'platform');
+  assert.equal(row.platform, true);
+  assert.equal(row.severity, 'error');
+  assert.ok(String(row.trigger).length > 0, '平台限制必须带触发条件');
+  assert.match(String(row.source), /arkts-restrictions\.md#platform/);
+
+  const worker = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'worker', '--kind', 'platform']);
+  assert.ok(worker.results.some((item) => item.id === 'worker-path'));
+
+  const appfreeze = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'AppFreeze', '--kind', 'platform']);
+  assert.deepEqual(appfreeze.results.map((item) => item.id), ['main-thread-js']);
+
+  const ohpm = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'ohpm', '--kind', 'platform']);
+  assert.ok(ohpm.results.some((item) => item.id === 'no-ohpm-cli'));
+
+  const ruleOnly = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'Reflect', '--kind', 'rule']);
+  assert.equal(ruleOnly.results.length, 0, '--kind rule 不能混入平台限制');
+
+  const byRule = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--rule', 'reflect-apply']);
+  assert.equal(byRule.kind, 'platform');
+  assert.equal(byRule.results[0].platform, true);
+
+  const old = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--rule', 'arkts-no-as-const']);
+  assert.equal(old.kind, 'rule');
+  assert.equal(old.results[0].ruleKind, 'rule');
+  assert.equal(old.results[0].platform, false);
+});
+
+test('真实 rules：7 条编译器 + 4 条平台，--build 确定性', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  copyFileSync(join(repoRoot, 'rules', 'arkts-restrictions.md'), join(rules, 'arkts-restrictions.md'));
+  copyFileSync(join(repoRoot, 'rules', 'api-mapping.md'), join(rules, 'api-mapping.md'));
+  const index = join(dir, 'index');
+
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  const rulesPath = join(rules, 'arkts-rules.json');
+  const first = readFileSync(rulesPath, 'utf8');
+  const doc = JSON.parse(first) as { rules: Array<Record<string, any>> };
+  assert.equal(doc.rules.length, 11);
+  const ids = doc.rules.map((item) => String(item.id));
+  for (const id of ['arkts-no-untyped-obj-literals', 'arkts-no-obj-literals-as-types', 'arkts-unique-names', 'arkts-no-as-const', 'arkts-no-globalthis', 'arkts-no-any-unknown', 'arkts-no-aliases-by-index']) {
+    assert.ok(ids.includes(id), '缺少旧规则：' + id);
+  }
+  for (const id of ['reflect-apply', 'worker-path', 'main-thread-js', 'no-ohpm-cli']) {
+    assert.ok(ids.includes(id), '缺少平台限制：' + id);
+  }
+  const platform = doc.rules.filter((item) => item.kind === 'platform');
+  assert.equal(platform.length, 4);
+  for (const item of platform) {
+    assert.equal(item.platform, true);
+    assert.equal(typeof item.trigger, 'string');
+    assert.ok(String(item.trigger).length > 0);
+    assert.match(String(item.source), /arkts-restrictions\.md#platform/);
+  }
+  assert.equal(doc.rules.filter((item) => item.kind === 'rule').length, 7);
+  const counts = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'AppFreeze', '--kind', 'platform']);
+  assert.equal(counts.counts.rules, 7);
+  assert.equal(counts.counts.platform, 4);
+
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  assert.equal(readFileSync(rulesPath, 'utf8'), first, '--build 必须确定性');
+
+  const appfreeze = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'AppFreeze', '--kind', 'platform']);
+  assert.deepEqual(appfreeze.results.map((item) => item.id), ['main-thread-js']);
 });
 
 test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {

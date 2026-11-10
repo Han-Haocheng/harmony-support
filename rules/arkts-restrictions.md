@@ -27,6 +27,17 @@
 | `arkts-no-any-unknown` | 1 | 1 | 禁止 `unknown` | 换具体类型 |
 | `arkts-no-aliases-by-index` | 1 | 1 | 禁止按索引取类型别名 | 显式声明 |
 
+## 平台/运行时限制（用户实测）
+
+> 以下不是 ArkTS 语法规则，而是平台/运行时限制；`arks-query --kind platform` 可查。来源：用户 2026-11-10 实机/工程验证。
+
+| ID | 级别 | 含义 | 触发条件 | 绕法 | 来源 |
+|---|---|---|---|---|---|
+| `reflect-apply` | error | ArkTS 禁用 Reflect.apply、fn.call/apply 与 Function.prototype 动态调用 | 代码调用 Reflect.apply/Reflect.construct、函数 call/apply，或访问 Function.prototype | 改为显式函数调用/接口分发/switch；避免动态 apply/call；用类型化回调 | 用户实测 2026-11-10 |
+| `worker-path` | error | Worker 文件必须放在 entry 的 ets/workers/ 目录 | new Worker 路径不在 src/main/ets/workers/，或构建时报 worker 路径找不到 | 把 worker 文件移到 entry/src/main/ets/workers/；用相对路径/模块名创建；不要放 pages/ 或普通 ets/ | 用户实测 2026-11-10 |
+| `main-thread-js` | error | 主线程单次 JS 执行 >3s 触发 AppFreeze；单次应 <2.6s | 主线程同步 JS 长循环/大 JSON/大解析/阻塞调用 2.6s 以上 | 搬进 Worker/TaskPool；任务分片；主线程只做调度/UI；测量单次 <2.6s | 用户实测 2026-11-10 |
+| `no-ohpm-cli` | warn | 设备/运行环境没有 ohpm CLI，不能依赖设备侧 ohpm install | 在设备/运行时执行 ohpm 命令，或把 ohpm 当运行时依赖 | 依赖在构建期由 DevEco/主机安装并打进 HAP；运行时不要调用 ohpm；文档写清构建前置 | 用户实测 2026-11-10 |
+
 ## codemod 覆盖范围（cli/adapt-arkts.ts）
 
 自动修（4 类）：
