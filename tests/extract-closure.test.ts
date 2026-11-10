@@ -88,6 +88,17 @@ interface Report {
   removableImports: { symbol: string; fromFile: string; usage: string }[];
   manualExtractions: ManualExtraction[];
   aliasesEnabled: boolean;
+  minimalClosure: boolean;
+  stubLarge: number | null;
+  inflation: Array<{
+    file: string; role: string; loc: number; packageComplete: boolean;
+    reasons: string[]; pulledBy: { symbol: string; fromFile: string; via: string }[];
+    stubCandidate: boolean; stubReason: string | null;
+    top: { symbol: string; kind: string; loc: number }[];
+  }>;
+  stubs: Array<{ file: string; loc: number; mode: string; symbols: string[]; stubLoc: number | null; reason: string }>;
+  effectiveIncludeLoc: number;
+  stubSavedLines: number;
   aliases: AliasHit[];
   aliasConfigs: string[];
 }
@@ -121,6 +132,72 @@ function withTempDir(fn: (dir: string) => void): void {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+function withKotlinProject(files: { path: string; content: string }[], fn: (root: string) => void): void {
+  withTempDir((root) => {
+    for (const file of files) {
+      const target = join(root, file.path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, file.content, 'utf8');
+    }
+    fn(root);
+  });
+}
+
+function ktFile(packageName: string, lines: string[]): string {
+  return ['package ' + packageName, '', ...lines, ''].join('\n');
+}
+
+/** 膨胀/桩测试用工程：entry 只 import 一个 4 值枚举 + 一个 class，同 package 还有 pure peer。 */
+const INFLATION_FIXTURE: { path: string; content: string }[] = [
+  {
+    path: 'src/main/java/com/acme/app/Entry.kt',
+    content: ktFile('com.acme.app', [
+      'import com.acme.app.layout.Big',
+      'import com.acme.app.layout.Mode',
+      'import com.acme.app.util.Helper',
+      '',
+      'fun run() {',
+      '    println(Big.A)',
+      '    println(Mode.X)',
+      '    println(Helper())',
+      '}',
+    ]),
+  },
+  {
+    path: 'src/main/java/com/acme/app/Peer.kt',
+    content: ktFile('com.acme.app', ['object Peer {', '    val x = 1', '}']),
+  },
+  {
+    path: 'src/main/java/com/acme/app/layout/Big.kt',
+    content: ktFile('com.acme.app.layout', [
+      'enum class Big { A, B, C, D }',
+      '',
+      'fun bigHelper(): Int = 1',
+      '',
+      ...Array.from({ length: 148 }, (_, index) => '// filler ' + index),
+    ]),
+  },
+  {
+    path: 'src/main/java/com/acme/app/layout/Mode.kt',
+    content: ktFile('com.acme.app.layout', [
+      'enum class Mode { X, Y }',
+      '',
+      ...Array.from({ length: 90 }, (_, index) => '// mode filler ' + index),
+    ]),
+  },
+  {
+    path: 'src/main/java/com/acme/app/util/Helper.kt',
+    content: ktFile('com.acme.app.util', [
+      'class Helper {',
+      '    fun value(): Int = 2',
+      '}',
+      '',
+      ...Array.from({ length: 118 }, (_, index) => '// helper filler ' + index),
+    ]),
+  },
+];
+
 
 test('stripCommentsAndStrings：清空注释与字符串，保留带花括号的模板表达式', () => {
   const bracedTemplate = 'val c = "v=' + '$' + '{ value }"';
@@ -879,5 +956,196 @@ test('js-ts 别名 smoke：modules/web 真实入口（@/ 命中、alias 断链�
   const externalWithout = plain.unresolved.filter((row) => row.kind === 'external').length;
   assert.ok(externalWith < externalWithout, 'alias 打开后 external 应减少：' + externalWith + ' vs ' + externalWithout);
   assert.ok(plain.totals.include <= report.totals.include);
+});
+
+
+// ---------------------------------------------------------------- 最小闭包 / 膨胀报告 / 声明桩
+
+const LEGADO_SRC = '/mnt/d/Project/legado-with-MD3/app/src/main/java';
+const LEGADO_READER_ENTRY = 'io/legado/app/feature/reader/core/source/ReaderLocalPresentation.kt';
+
+test('--minimal-closure：关闭 package 补全，只保留直接引用的文件', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const full = reportOf(root, entry);
+    assert.equal(full.packageComplete, true);
+    assert.equal(full.minimalClosure, false);
+    assert.deepEqual(pathsOf(full, 'include'), [
+      'src/main/java/com/acme/app/Entry.kt',
+      'src/main/java/com/acme/app/Peer.kt',
+      'src/main/java/com/acme/app/layout/Big.kt',
+      'src/main/java/com/acme/app/layout/Mode.kt',
+      'src/main/java/com/acme/app/util/Helper.kt',
+    ]);
+
+    const minimal = reportOf(root, entry, ['--minimal-closure']);
+    assert.equal(minimal.packageComplete, false);
+    assert.equal(minimal.minimalClosure, true);
+    assert.deepEqual(pathsOf(minimal, 'include'), [
+      'src/main/java/com/acme/app/Entry.kt',
+      'src/main/java/com/acme/app/layout/Big.kt',
+      'src/main/java/com/acme/app/layout/Mode.kt',
+      'src/main/java/com/acme/app/util/Helper.kt',
+    ]);
+    assert.ok(minimal.totals.includeLoc < full.totals.includeLoc);
+    assert.equal(minimal.effectiveIncludeLoc, minimal.totals.includeLoc);
+    assert.equal(minimal.stubSavedLines, 0);
+    for (const row of minimal.files) assert.equal(row.vias.includes('package-peer'), false);
+  });
+});
+
+test('--inflation-report：定位「为 symbol X 拖进 file Y，N 行」与 stubCandidate', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const result = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--inflation-report', 'json']);
+    assert.equal(result.status, 0, result.stderr);
+    const inflation = JSON.parse(result.stdout) as {
+      entry: string;
+      minimalClosure: boolean;
+      totals: { include: number; includeLoc: number; packageCompleteFiles: number; stubCandidateFiles: number };
+      inflation: Array<{
+        file: string; loc: number; role: string; packageComplete: boolean; stubCandidate: boolean;
+        reasons: string[]; pulledBy: { symbol: string; fromFile: string; via: string }[];
+      }>;
+    };
+    assert.equal(inflation.entry, entry);
+    assert.equal(inflation.minimalClosure, true);
+    assert.equal(inflation.totals.include, 4);
+
+    const big = inflation.inflation.find((row) => row.file.endsWith('/layout/Big.kt'));
+    assert.ok(big, '膨胀报告应包含 Big.kt');
+    assert.equal((big as { loc: number }).loc, 154);
+    assert.deepEqual((big as { pulledBy: unknown }).pulledBy, [
+      { symbol: 'Big', fromFile: entry, via: 'import' },
+    ]);
+    assert.equal((big as { stubCandidate: boolean }).stubCandidate, true);
+    const helper = inflation.inflation.find((row) => row.file.endsWith('/util/Helper.kt'));
+    assert.ok(helper);
+    assert.equal((helper as { stubCandidate: boolean }).stubCandidate, false, 'class 引用不能安全桩化');
+
+    const md = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--inflation-report', 'md']);
+    assert.equal(md.status, 0, md.stderr);
+    assert.ok(md.stdout.includes('为 Big 拖进 src/main/java/com/acme/app/layout/Big.kt，154 行'), md.stdout.slice(0, 500));
+    assert.ok(md.stdout.includes('stubCandidate'));
+    assert.ok(md.stdout.includes('Big ← src/main/java/com/acme/app/Entry.kt（import）'));
+  });
+});
+
+test('--stub-large：枚举/接口生成声明桩，class 引用标 manual 并保留整文件', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    withTempDir((dir) => {
+      const outDir = join(dir, 'out');
+      const result = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--stub-large', '100',
+        '--out', outDir, '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as Report;
+      assert.equal(report.stubLarge, 100);
+      assert.deepEqual(report.stubs.map((stub) => ({ file: stub.file, mode: stub.mode, stubLoc: stub.stubLoc })), [
+        { file: 'src/main/java/com/acme/app/layout/Big.kt', mode: 'type-stub', stubLoc: 2 },
+        { file: 'src/main/java/com/acme/app/util/Helper.kt', mode: 'manual', stubLoc: null },
+      ]);
+      assert.equal(report.stubSavedLines, 152);
+      assert.equal(report.effectiveIncludeLoc, 231);
+
+      const big = report.files.find((row) => row.path.endsWith('/layout/Big.kt'));
+      assert.ok(big);
+      assert.equal(big?.stubbed, true);
+      assert.equal(big?.stubLoc, 2);
+
+      const stubText = readFileSync(join(outDir, 'src/main/java/com/acme/app/layout/Big.kt'), 'utf8');
+      assert.equal(stubText.trimEnd().split('\n').length, 2);
+      assert.ok(stubText.includes('enum class Big { A, B, C, D }'));
+      assert.ok(stubText.includes('仅保留声明 Big'));
+
+      const fullHelper = readFileSync(join(outDir, 'src/main/java/com/acme/app/util/Helper.kt'), 'utf8');
+      assert.ok(fullHelper.includes('class Helper {'), 'manual 文件应整文件复制');
+      assert.ok(fullHelper.includes('// helper filler 117'));
+    });
+  });
+});
+
+test('--inflation-report / --stub-large：确定性', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const first = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--inflation-report', 'md']);
+    const second = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--inflation-report', 'md']);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.stdout, second.stdout);
+    const jsonA = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--json']);
+    const jsonB = runCli(['--root', root, '--entry', entry, '--minimal-closure', '--json']);
+    assert.equal(jsonA.stdout, jsonB.stdout);
+  });
+});
+
+test('参数校验：--stub-large / --inflation-report 非法或冲突 → exit 2', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const cases: string[][] = [
+      ['--root', root, '--entry', entry, '--stub-large', '0'],
+      ['--root', root, '--entry', entry, '--stub-large', 'abc'],
+      ['--root', root, '--entry', entry, '--inflation-report', 'xml'],
+      ['--root', root, '--entry', entry, '--inflation-report', 'json', '--json'],
+    ];
+    for (const args of cases) {
+      const result = runCli(args);
+      assert.equal(result.status, 2, '应 exit 2：' + args.join(' ') + '\n' + result.stderr);
+      assert.ok(result.stderr.includes('extract-closure'));
+    }
+  });
+});
+
+test('extractClosure API：minimalClosure / stubLarge 选项生效，默认不变', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const index = scanProject(root, 'jvm');
+    const plain = extractClosure(index, entry, { root, entry });
+    assert.equal(plain.minimalClosure, false);
+    assert.equal(plain.stubLarge, null);
+    assert.equal(plain.effectiveIncludeLoc, plain.totals.includeLoc);
+    assert.equal(plain.stubs.length, 0);
+    const minimal = extractClosure(index, entry, { root, entry, minimalClosure: true, stubLarge: 100 });
+    assert.equal(minimal.packageComplete, false);
+    assert.equal(minimal.totals.include, 4);
+    assert.equal(minimal.stubs.length, 2);
+    assert.equal(minimal.effectiveIncludeLoc, 231);
+  });
+});
+
+test('legado reader 复现：minimal 显著缩闭包，枚举大文件可桩化（跳过缺失仓库）', { skip: !existsSync(LEGADO_SRC) }, () => {
+  const full = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--json']);
+  assert.equal(full.status, 0, full.stderr);
+  const fullReport = JSON.parse(full.stdout) as Report;
+  const paginator = fullReport.files.find((row) => row.path.endsWith('/layout/ReaderPaginator.kt'));
+  assert.ok(paginator, '默认闭包应包含 ReaderPaginator.kt');
+  assert.equal(paginator?.loc, 1075);
+  assert.ok(fullReport.totals.include >= 150);
+
+  const minimal = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--minimal-closure', '--json']);
+  assert.equal(minimal.status, 0, minimal.stderr);
+  const minimalReport = JSON.parse(minimal.stdout) as Report;
+  assert.equal(minimalReport.packageComplete, false);
+  assert.ok(minimalReport.totals.include <= 30, 'minimal include：' + minimalReport.totals.include);
+  assert.ok(minimalReport.totals.includeLoc < 6000, 'minimal includeLoc：' + minimalReport.totals.includeLoc);
+  const candidate = minimalReport.inflation.find((row) => row.file.endsWith('/layout/ReaderPaginator.kt'));
+  assert.ok(candidate, '膨胀报告应定位 ReaderPaginator.kt');
+  assert.equal(candidate?.stubCandidate, true);
+  assert.equal(candidate?.loc, 1075);
+
+  withTempDir((dir) => {
+    const outDir = join(dir, 'out');
+    const stubbed = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--minimal-closure',
+      '--stub-large', '500', '--out', outDir, '--json']);
+    assert.equal(stubbed.status, 0, stubbed.stderr);
+    const stubbedReport = JSON.parse(stubbed.stdout) as Report;
+    const stub = stubbedReport.stubs.find((row) => row.mode === 'type-stub');
+    assert.ok(stub, '应有 type-stub 计划');
+    assert.ok(stub?.file.endsWith('/layout/ReaderPaginator.kt'));
+    assert.ok(stubbedReport.effectiveIncludeLoc < 3000, 'stub 后有效行数：' + stubbedReport.effectiveIncludeLoc);
+    const stubFile = join(outDir, 'io/legado/app/feature/reader/core/layout/ReaderPaginator.kt');
+    const text = readFileSync(stubFile, 'utf8');
+    assert.ok(text.includes('enum class ReaderTextAlignment'));
+    assert.ok(text.trimEnd().split('\n').length <= 5);
+  });
 });
 

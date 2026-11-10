@@ -118,6 +118,10 @@ export interface FileRow {
   coupled: boolean;
   pkg: string;
   vias: Via[];
+  /** --stub-large 命中：该 include 文件用声明桩替代整文件复制。 */
+  stubbed?: boolean;
+  /** 桩文件行数（stubbed=true 时）。 */
+  stubLoc?: number;
 }
 
 export interface BoundaryDeclaration {
@@ -159,6 +163,30 @@ export interface ManualExtractionRow {
   reason: string;
 }
 
+/** 膨胀报告的一行：这个文件为什么被拖进闭包、多大、能不能用桩替代。 */
+export interface InflationRow {
+  file: string;
+  role: FileRow['role'];
+  loc: number;
+  packageComplete: boolean;
+  reasons: string[];
+  pulledBy: { symbol: string; fromFile: string; via: Via }[];
+  /** 大文件被小声明的类型/枚举拖入：可用声明桩替代（不伪造语义）。 */
+  stubCandidate: boolean;
+  stubReason: string | null;
+  /** 按顶层声明行跨度估计的最大声明（最多 3 个）。 */
+  top: { symbol: string; kind: Decl['kind']; loc: number }[];
+}
+
+export interface StubRow {
+  file: string;
+  loc: number;
+  mode: 'type-stub' | 'manual';
+  symbols: string[];
+  stubLoc: number | null;
+  reason: string;
+}
+
 export interface ClosureReport {
   entry: string;
   entryPackage: string;
@@ -185,6 +213,18 @@ export interface ClosureReport {
   aliases: AliasHit[];
   /** js-ts：实际读过的 alias 配置文件（root 相对） */
   aliasConfigs: string[];
+  /** --minimal-closure：只收直接引用（关闭 package 补全）。 */
+  minimalClosure: boolean;
+  /** --stub-large 阈值（null = 不生成桩）。 */
+  stubLarge: number | null;
+  /** 膨胀报告：每个被拖进闭包的文件一行（按 loc 降序）。 */
+  inflation: InflationRow[];
+  /** --stub-large 的桩计划：type-stub（已生成/可生成）或 manual（不伪造语义）。 */
+  stubs: StubRow[];
+  /** 声明桩生效后的有效 include 行数（无桩时等于 totals.includeLoc）。 */
+  effectiveIncludeLoc: number;
+  /** 声明桩相比整文件复制省下的行数。 */
+  stubSavedLines: number;
   scannedFiles: number;
 }
 
@@ -195,6 +235,10 @@ export interface ExtractOptions {
   packageComplete?: boolean;
   /** js-ts：是否解析 tsconfig paths / vite alias（默认开；--no-alias 关闭）。 */
   aliases?: boolean;
+  /** 只收直接引用的顶层符号（关闭 package 补全），并给出 stubCandidate 标注。 */
+  minimalClosure?: boolean;
+  /** >n 行且仅类型/枚举引用时生成声明桩（null/缺省 = 不生成）。 */
+  stubLarge?: number | null;
 }
 
 // ---------------------------------------------------------------- 常量
@@ -1407,6 +1451,86 @@ function parseJsTsSource(rel: string, src: string, cfg: LangConfig): FileInfo {
   };
 }
 
+// ---------------------------------------------------------------- 膨胀报告 / 声明桩
+
+/** 可安全用「声明文本」代替整文件的声明种类：枚举/接口/typealias/注解。 */
+const STUB_SAFE_KINDS = new Set<Decl['kind']>(['enum', 'interface', 'typealias', 'annotation']);
+/** 大文件被小符号拖入的 stubCandidate 标记门槛（行）。 */
+const STUB_CANDIDATE_MIN_LOC = 80;
+
+/** 取某个顶层声明在源码里的完整文本（花括号配对；字符串/注释里的括号不算）。 */
+function declarationText(src: string, decl: Decl, nextDeclLine: number | null): string | null {
+  const starts = lineStarts(src);
+  if (decl.line < 1 || decl.line > starts.length) return null;
+  const start = starts[decl.line - 1];
+  const limit = nextDeclLine === null || nextDeclLine < 1 || nextDeclLine > starts.length
+    ? src.length
+    : starts[nextDeclLine - 1];
+  if (start >= limit) return null;
+  const segment = src.slice(start, limit);
+  const masked = stripCommentsAndStrings(segment);
+  if (decl.kind === 'typealias') {
+    const lineEnd = segment.indexOf('\n');
+    const text = (lineEnd < 0 ? segment : segment.slice(0, lineEnd)).trim();
+    return text.length > 0 ? text : null;
+  }
+  const brace = masked.indexOf('{');
+  if (brace < 0) {
+    const lineEnd = segment.indexOf('\n');
+    const text = (lineEnd < 0 ? segment : segment.slice(0, lineEnd)).trim();
+    return text.length > 0 ? text : null;
+  }
+  let depth = 0;
+  for (let index = brace; index < masked.length; index++) {
+    const ch = masked[index];
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return segment.slice(0, index + 1).replace(/[ \t]+$/gm, '').trimEnd();
+    }
+  }
+  return null;
+}
+
+/**
+ * 生成声明桩：只保留被闭包引用的顶层声明文本（原样，不改写），附来源注释。
+ * 无法安全提取（找不到声明/花括号不配对/引用了同文件其它声明）返回 null，由调用方标 manual。
+ */
+export function buildStubContent(index: ProjectIndex, rel: string, symbols: string[]): { content: string; stubLoc: number } | null {
+  const info = index.files.get(rel);
+  if (!info) return null;
+  let src: string;
+  try {
+    src = readFileSync(join(index.root, rel), 'utf8');
+  } catch {
+    return null;
+  }
+  const ordered = [...info.decls].sort((a, b) => a.line - b.line);
+  const wanted = [...new Set(symbols)]
+    .map((name) => ordered.find((decl) => decl.name === name))
+    .filter((decl): decl is Decl => decl !== undefined)
+    .sort((a, b) => a.line - b.line);
+  if (wanted.length === 0) return null;
+  const otherNames = new Set(info.decls.map((decl) => decl.name));
+  const texts: string[] = [];
+  for (const decl of wanted) {
+    const position = ordered.findIndex((item) => item.name === decl.name);
+    const nextLine = position + 1 < ordered.length ? ordered[position + 1].line : null;
+    const text = declarationText(src, decl, nextLine);
+    if (text === null) return null;
+    for (const other of otherNames) {
+      if (other === decl.name) continue;
+      if (new RegExp('\\b' + escapeRe(other) + '\\b').test(text)) return null;
+    }
+    texts.push(text);
+  }
+  const names = wanted.map((decl) => decl.name).sort();
+  const header = '// extract-closure --stub-large：仅保留声明 ' + names.join(', ') +
+    '（来源 ' + rel + '，原文件 ' + info.loc + ' 行）；未保留的成员/逻辑不在闭包里。\n';
+  const content = header + texts.join('\n\n') + '\n';
+  return { content, stubLoc: countLines(content) };
+}
+
 // ---------------------------------------------------------------- 闭包
 
 function sortVias(set: Set<Via>): Via[] {
@@ -1415,8 +1539,9 @@ function sortVias(set: Set<Via>): Via[] {
 }
 
 export function extractClosure(index: ProjectIndex, entryRel: string, options: ExtractOptions): ClosureReport {
-  // package 补全只对 jvm 有意义（js-ts 是路径导入，没有同包隐式引用）
-  const packageComplete = options.packageComplete !== false && index.lang === 'jvm';
+  // package 补全只对 jvm 有意义（js-ts 是路径导入，没有同包隐式引用）；--minimal-closure 强制关闭
+  const minimalClosure = options.minimalClosure === true;
+  const packageComplete = options.packageComplete !== false && !minimalClosure && index.lang === 'jvm';
   const entryInfo = index.files.get(entryRel);
   if (!entryInfo) throw new Error('entry 不在工程索引里：' + entryRel + '（检查 --root 与扩展名）');
   if (!entryInfo.pkg && index.lang === 'jvm') throw new Error('无法解析 entry：缺少 package 声明 —— ' + entryRel);
@@ -1629,6 +1754,125 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
   const files = [...rows.values()].sort((a, b) => a.path.localeCompare(b.path));
   for (const row of files) row.vias = sortVias(vias.get(row.path) ?? new Set<Via>());
 
+  // ---- 膨胀报告：每个被拖进闭包的文件，为什么进来、多大、能不能用声明桩替代
+  const pulledByMap = new Map<string, { symbol: string; fromFile: string; via: Via }[]>();
+  for (const edge of edges) {
+    if (edge.symbol === null) continue;
+    const list = pulledByMap.get(edge.to) ?? [];
+    list.push({ symbol: edge.symbol, fromFile: edge.from, via: edge.via });
+    pulledByMap.set(edge.to, list);
+  }
+  for (const [key, list] of pulledByMap) {
+    const seen = new Set<string>();
+    const unique = list.filter((item) => {
+      const itemKey = item.symbol + '\u0000' + item.fromFile + '\u0000' + item.via;
+      if (seen.has(itemKey)) return false;
+      seen.add(itemKey);
+      return true;
+    });
+    unique.sort((a, b) => (a.fromFile + '\u0000' + a.symbol).localeCompare(b.fromFile + '\u0000' + b.symbol));
+    pulledByMap.set(key, unique);
+  }
+
+  const stubLarge = options.stubLarge ?? null;
+  const inflation: InflationRow[] = [];
+  const stubs: StubRow[] = [];
+  for (const row of files) {
+    const info = index.files.get(row.path);
+    const pulled = pulledByMap.get(row.path) ?? [];
+    const neededNames = [...new Set(pulled.map((item) => item.symbol))]
+      .filter((symbol) => symbol !== '*' && symbol !== 'default')
+      .sort();
+    const decls = info?.decls ?? [];
+    const neededDecls = neededNames
+      .map((name) => decls.find((decl) => decl.name === name))
+      .filter((decl): decl is Decl => decl !== undefined);
+    const safeKinds = neededDecls.length > 0 && neededDecls.every((decl) => STUB_SAFE_KINDS.has(decl.kind));
+    const stubCandidate = row.role === 'include' && row.loc >= STUB_CANDIDATE_MIN_LOC && safeKinds;
+
+    const reasons: string[] = [];
+    const symbolsOfVia = (via: Via): string[] =>
+      [...new Set(pulled.filter((item) => item.via === via).map((item) => item.symbol))].sort();
+    if (row.vias.includes('entry')) reasons.push('entry');
+    if (row.vias.includes('import')) {
+      const symbols = symbolsOfVia('import');
+      reasons.push('import：' + (symbols.length > 0 ? symbols.join(', ') : '模块副作用'));
+    }
+    if (row.vias.includes('star-import')) reasons.push('star import 展开：' + symbolsOfVia('star-import').join(', '));
+    if (row.vias.includes('same-package')) reasons.push('同 package 隐式引用：' + symbolsOfVia('same-package').join(', '));
+    if (row.vias.includes('package-peer')) reasons.push('package 补全（同 package 下未被引用的纯逻辑 peer）');
+
+    const ordered = [...decls].sort((a, b) => a.line - b.line);
+    const top = ordered
+      .map((decl, position) => {
+        const next = position + 1 < ordered.length ? ordered[position + 1].line : (info ? info.loc + 1 : row.loc + 1);
+        return { symbol: decl.name, kind: decl.kind, loc: Math.max(1, next - decl.line) };
+      })
+      .sort((a, b) => (b.loc !== a.loc ? b.loc - a.loc : a.symbol.localeCompare(b.symbol)))
+      .slice(0, 3);
+
+    let stubReason: string | null = null;
+    if (stubCandidate) {
+      stubReason = '被 ' + neededNames.join(' / ') + ' 拖入（仅 ' +
+        [...new Set(neededDecls.map((decl) => decl.kind))].join('/') + ' 声明，可保留声明文本代替整文件）';
+    } else if (row.role === 'include' && row.loc >= STUB_CANDIDATE_MIN_LOC && neededNames.length > 0) {
+      stubReason = '被 ' + neededNames.join(' / ') + ' 拖入，但引用含非类型声明（' +
+        [...new Set(neededDecls.map((decl) => decl.kind))].join('/') + '），不能安全桩化';
+    }
+    inflation.push({
+      file: row.path,
+      role: row.role,
+      loc: row.loc,
+      packageComplete: row.vias.length === 1 && row.vias[0] === 'package-peer',
+      reasons,
+      pulledBy: pulled,
+      stubCandidate,
+      stubReason,
+      top,
+    });
+
+    if (stubLarge !== null && row.role === 'include' && row.loc > stubLarge) {
+      if (safeKinds) {
+        const stub = buildStubContent(index, row.path, neededNames);
+        if (stub !== null) {
+          row.stubbed = true;
+          row.stubLoc = stub.stubLoc;
+          stubs.push({
+            file: row.path, loc: row.loc, mode: 'type-stub',
+            symbols: neededNames.slice(),
+            stubLoc: stub.stubLoc,
+            reason: '仅 ' + [...new Set(neededDecls.map((decl) => decl.kind))].join('/') +
+              ' 引用；保留声明文本（原 ' + row.loc + ' 行 → 桩 ' + stub.stubLoc + ' 行）',
+          });
+        } else {
+          stubs.push({
+            file: row.path, loc: row.loc, mode: 'manual',
+            symbols: neededNames.slice(),
+            stubLoc: null,
+            reason: '声明文本无法安全提取（花括号不配对，或引用了同文件其它声明）；保留整文件',
+          });
+        }
+      } else {
+        stubs.push({
+          file: row.path, loc: row.loc, mode: 'manual',
+          symbols: neededNames.slice(),
+          stubLoc: null,
+          reason: neededDecls.length === 0
+            ? '找不到被引用符号的声明（无法定位）；保留整文件'
+            : '被 ' + [...new Set(neededDecls.map((decl) => decl.kind))].join('/') + ' 引用，无法安全桩化；保留整文件',
+        });
+      }
+    }
+  }
+  inflation.sort((a, b) => (b.loc !== a.loc ? b.loc - a.loc : a.file.localeCompare(b.file)));
+  stubs.sort((a, b) => a.file.localeCompare(b.file));
+  const includeRows = files.filter((row) => row.role === 'include');
+  const includeLoc = includeRows.reduce((sum, row) => sum + row.loc, 0);
+  const stubSavedLines = stubs
+    .filter((stub) => stub.mode === 'type-stub' && stub.stubLoc !== null)
+    .reduce((sum, stub) => sum + (stub.loc - (stub.stubLoc as number)), 0);
+  const effectiveIncludeLoc = includeLoc - stubSavedLines;
+
   const boundaries: BoundaryRow[] = [];
   for (const row of files) {
     if (row.role !== 'coupled') continue;
@@ -1712,6 +1956,12 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
     aliasesEnabled,
     aliases: aliasHits.slice().sort((a, b) => (a.fromFile + '\u0000' + a.specifier).localeCompare(b.fromFile + '\u0000' + b.specifier)),
     aliasConfigs: aliasConfig.configs.slice(),
+    minimalClosure,
+    stubLarge,
+    inflation,
+    stubs,
+    effectiveIncludeLoc,
+    stubSavedLines,
     scannedFiles: index.scanned,
   };
 }
@@ -1724,6 +1974,7 @@ const USAGE = [
   '用法：',
   '  node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]',
   '       [--out <dir>] [--report <path.json>] [--json] [--no-package-complete]',
+  '       [--minimal-closure] [--inflation-report <json|md>] [--stub-large <n>]',
   '',
   '参数：',
   '  --root <dir>       必填，工程根目录（全工程扫描一次，用于建 package/import/声明索引）',
@@ -1741,6 +1992,12 @@ const USAGE = [
   '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
   '  --no-package-complete  关闭 package 补全，只保留严格引用闭包（更小，可能缺同包符号）',
   '  --no-alias         js-ts：关闭 tsconfig paths / vite resolve.alias 解析（@/ 等别名回到 external）',
+  '  --minimal-closure  只收 entry 直接引用的顶层符号（强制关闭 package 补全），并标注 stubCandidate',
+  '  --inflation-report <json|md>  输出膨胀报告：每个被拖进闭包的文件给出 loc/pulledBy/reasons/',
+  '                     packageComplete/stubCandidate/top，正文是「为 symbol X 拖进 file Y，N 行」；',
+  '                     与 --json 互斥（都写 stdout）',
+  '  --stub-large <n>   配合 --out：>n 行且仅被类型/枚举（enum/interface/typealias/annotation）引用的',
+  '                     include 文件，用声明桩替代整文件复制；无法安全桩化的记 manual 并保留整文件',
   '  --help             显示本帮助（退出码 0）',
   '',
   'js-ts 规则：',
@@ -1763,7 +2020,10 @@ const USAGE = [
   '   boundaries[{file,reason,evidence,patterns,symbols,declarations,neededBy}],',
   '   unresolved[{symbol,fromFile,reason,kind}], removableImports[{symbol,fromFile,usage}],',
   '   manualExtractions[{symbol,kind,declaredIn,neededBy,reason}],',
-  '   aliasesEnabled, aliases[{specifier,alias,target,fromFile,source}], aliasConfigs[]}',
+  '   aliasesEnabled, aliases[{specifier,alias,target,fromFile,source}], aliasConfigs[],',
+  '   minimalClosure, stubLarge,',
+  '   inflation[{file,role,loc,packageComplete,reasons,pulledBy,stubCandidate,stubReason,top[]}],',
+  '   stubs[{file,loc,mode,type-stub|manual,symbols,stubLoc,reason}]}',
   '  boundaries[].symbols + manualExtractions 就是「手工抽取模块」的来源映射：',
   '  耦合文件里被闭包需要的每个声明，都能定位到 声明名 + 来源文件 + 谁需要它。',
   '',
@@ -1788,16 +2048,22 @@ interface CliArgs {
   force: boolean;
   allowOutInRoot: boolean;
   noAlias: boolean;
+  minimalClosure: boolean;
+  inflationReport: 'json' | 'md' | null;
+  stubLarge: number | null;
   help: boolean;
 }
 
-const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'no-alias', 'force', 'allow-out-in-root']);
-const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report']);
+const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'no-alias', 'force', 'allow-out-in-root', 'minimal-closure']);
+const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report', 'inflation-report', 'stub-large']);
 
 class UsageError extends Error {}
 
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { lang: 'jvm', json: false, packageComplete: true, force: false, allowOutInRoot: false, noAlias: false, help: false };
+  const args: CliArgs = {
+    lang: 'jvm', json: false, packageComplete: true, force: false, allowOutInRoot: false, noAlias: false,
+    minimalClosure: false, inflationReport: null, stubLarge: null, help: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith('-')) throw new UsageError('多余的参数：' + token);
@@ -1808,6 +2074,7 @@ function parseArgs(argv: string[]): CliArgs {
       else if (name === 'force') args.force = true;
       else if (name === 'allow-out-in-root') args.allowOutInRoot = true;
       else if (name === 'no-alias') args.noAlias = true;
+      else if (name === 'minimal-closure') args.minimalClosure = true;
       else args.packageComplete = false;
       continue;
     }
@@ -1819,7 +2086,17 @@ function parseArgs(argv: string[]): CliArgs {
     else if (name === 'entry') args.entry = value;
     else if (name === 'lang') args.lang = value;
     else if (name === 'out') args.out = value;
-    else args.report = value;
+    else if (name === 'report') args.report = value;
+    else if (name === 'inflation-report') {
+      if (value !== 'json' && value !== 'md') throw new UsageError('--inflation-report 只支持 json 或 md，实际：' + value);
+      args.inflationReport = value;
+    } else if (name === 'stub-large') {
+      if (!/^\d+$/.test(value) || Number(value) < 1) throw new UsageError('--stub-large 需要正整数，实际：' + value);
+      args.stubLarge = Number(value);
+    }
+  }
+  if (args.inflationReport !== null && args.json) {
+    throw new UsageError('--inflation-report 与 --json 不能同时使用（都写 stdout）');
   }
   return args;
 }
@@ -1934,12 +2211,105 @@ function cleanStaleOutputs(outDir: string, planned: Set<string>): string[] {
   return removed.sort();
 }
 
-function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string | null, copied: number, removed: number): string {
+function renderInflationJson(report: ClosureReport): string {
+  const include = report.files.filter((row) => row.role === 'include');
+  const packageCompleteFiles = include.filter((row) => row.vias.length === 1 && row.vias[0] === 'package-peer').length;
+  const payload = {
+    tool: 'extract-closure',
+    entry: report.entry,
+    lang: report.lang,
+    packageComplete: report.packageComplete,
+    minimalClosure: report.minimalClosure,
+    stubLarge: report.stubLarge,
+    totals: {
+      files: report.totals.files,
+      loc: report.totals.loc,
+      include: report.totals.include,
+      includeLoc: report.totals.includeLoc,
+      coupled: report.totals.coupled,
+      coupledLoc: report.totals.coupledLoc,
+      packageCompleteFiles,
+      stubCandidateFiles: report.inflation.filter((row) => row.stubCandidate).length,
+      stubbedFiles: report.stubs.filter((row) => row.mode === 'type-stub').length,
+      manualStubFiles: report.stubs.filter((row) => row.mode === 'manual').length,
+      effectiveIncludeLoc: report.effectiveIncludeLoc,
+      stubSavedLines: report.stubSavedLines,
+    },
+    inflation: report.inflation,
+    stubs: report.stubs,
+  };
+  return JSON.stringify(payload, null, 2) + '\n';
+}
+
+function renderInflationMd(report: ClosureReport): string {
+  const include = report.files.filter((row) => row.role === 'include');
+  const packageCompleteFiles = include.filter((row) => row.vias.length === 1 && row.vias[0] === 'package-peer').length;
+  const lines: string[] = [];
+  lines.push('# extract-closure 膨胀报告');
+  lines.push('');
+  lines.push('- entry：' + report.entry);
+  lines.push('- lang：' + report.lang + '；package 补全：' + (report.packageComplete ? 'on' : 'off') +
+    '；minimal-closure：' + (report.minimalClosure ? 'on' : 'off'));
+  lines.push('- 文件 ' + report.totals.files + '（include ' + report.totals.include + ' / coupled ' +
+    report.totals.coupled + ' / test ' + report.totals.test + '），行数 ' + report.totals.loc +
+    '（include ' + report.totals.includeLoc + '）');
+  lines.push('- package 补全单独拖入 ' + packageCompleteFiles + ' 个文件；stubCandidate ' +
+    report.inflation.filter((row) => row.stubCandidate).length + ' 个；桩计划 ' + report.stubs.length +
+    ' 个（type-stub ' + report.stubs.filter((row) => row.mode === 'type-stub').length +
+    ' / manual ' + report.stubs.filter((row) => row.mode === 'manual').length + '）');
+  if (report.stubSavedLines > 0) {
+    lines.push('- 声明桩后有效 include 行数：' + report.effectiveIncludeLoc +
+      '（省 ' + report.stubSavedLines + ' 行）');
+  }
+  lines.push('');
+  lines.push('## 「为 symbol X 拖进 file Y，N 行」（按 loc 降序）');
+  lines.push('');
+  for (const row of report.inflation.filter((item) => item.role === 'include')) {
+    const symbols = [...new Set(row.pulledBy.map((item) => item.symbol))].sort();
+    if (symbols.length > 0) {
+      lines.push('- 为 ' + symbols.join('/') + ' 拖进 ' + row.file + '，' + row.loc + ' 行（' +
+        row.reasons.join('；') + (row.stubCandidate ? '；stubCandidate' : '') + '）');
+      for (const item of row.pulledBy.slice(0, 4)) {
+        lines.push('    - ' + item.symbol + ' ← ' + item.fromFile + '（' + item.via + '）');
+      }
+    } else {
+      lines.push('- （无符号来源）拖进 ' + row.file + '，' + row.loc + ' 行（' + row.reasons.join('；') + '）');
+    }
+  }
+  const coupled = report.files.filter((row) => row.role === 'coupled');
+  if (coupled.length > 0) {
+    lines.push('');
+    lines.push('## 耦合边界（不进 include，只报告）');
+    lines.push('');
+    for (const row of coupled.sort((a, b) => (b.loc !== a.loc ? b.loc - a.loc : a.path.localeCompare(b.path)))) {
+      const inflation = report.inflation.find((item) => item.file === row.path);
+      const symbols = inflation === undefined ? [] : [...new Set(inflation.pulledBy.map((item) => item.symbol))].sort();
+      lines.push('- ' + row.path + '，' + row.loc + ' 行（' + row.vias.join(',') +
+        (symbols.length > 0 ? '；被需要的声明：' + symbols.join(',') : '') + '）');
+    }
+  }
+  if (report.stubs.length > 0) {
+    lines.push('');
+    lines.push('## --stub-large ' + report.stubLarge + ' 的桩计划');
+    lines.push('');
+    for (const stub of report.stubs) {
+      lines.push('- [' + stub.mode + '] ' + stub.file + '：原 ' + stub.loc + ' 行' +
+        (stub.stubLoc === null ? '' : ' → 桩 ' + stub.stubLoc + ' 行') +
+        '；symbols=' + stub.symbols.join(','));
+      lines.push('    - ' + stub.reason);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string | null, copied: number, removed: number, stubbed: number): string {
   const lines: string[] = [];
   lines.push('extract-closure: ' + report.entry);
-  lines.push('package ' + report.entryPackage + '  |  lang ' + report.lang + '  |  package 补全 ' + (report.packageComplete ? 'on' : 'off'));
+  lines.push('package ' + report.entryPackage + '  |  lang ' + report.lang + '  |  package 补全 ' + (report.packageComplete ? 'on' : 'off')
+    + (report.minimalClosure ? '  |  minimal-closure' : ''));
   lines.push('扫描 ' + report.scannedFiles + ' 个源文件 / ' + elapsedMs.toFixed(0) + ' ms');
   lines.push('');
+  if (report.stubSavedLines > 0) lines.push('声明桩后有效 include 行数 ' + report.effectiveIncludeLoc + '（省 ' + report.stubSavedLines + ' 行）');
   lines.push('闭包 ' + report.totals.files + ' 文件 / ' + report.totals.loc + ' 行：'
     + 'include ' + report.totals.include + '（' + report.totals.includeLoc + ' 行）'
     + ' / coupled ' + report.totals.coupled + '（' + report.totals.coupledLoc + ' 行）'
@@ -2009,7 +2379,17 @@ function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string |
   if (outDir !== null) {
     lines.push('');
     lines.push('--out 已复制 ' + copied + ' 个 include 文件到 ' + outDir
+      + (stubbed > 0 ? '（其中声明桩 ' + stubbed + ' 个）' : '')
       + (removed > 0 ? '（清理旧产物 ' + removed + ' 个）' : ''));
+  }
+  if (report.stubs.length > 0) {
+    lines.push('');
+    lines.push('--stub-large ' + report.stubLarge + '：桩计划 ' + report.stubs.length + ' 个');
+    for (const stub of report.stubs) {
+      lines.push('  [' + stub.mode + '] ' + stub.file + '  原 ' + stub.loc + ' 行' +
+        (stub.stubLoc === null ? '' : ' → 桩 ' + stub.stubLoc + ' 行') + '  symbols: ' + stub.symbols.join(', '));
+      lines.push('      ' + stub.reason);
+    }
   }
   return lines.join('\n');
 }
@@ -2077,18 +2457,21 @@ function main(): void {
   const reportPath = args.report ? resolve(args.report) : null;
 
   const t0 = Date.now();
+  let index: ProjectIndex | null = null;
   let report: ClosureReport | null = null;
   try {
-    const index = scanProject(root, lang);
+    index = scanProject(root, lang);
     report = extractClosure(index, entryRel, {
       root, entry: entryRel, lang, packageComplete: args.packageComplete, aliases: !args.noAlias,
+      minimalClosure: args.minimalClosure, stubLarge: args.stubLarge,
     });
   } catch (error) {
     fail((error as Error).message, 1);
   }
-  if (report === null) fail('闭包提取失败', 1);
+  if (report === null || index === null) fail('闭包提取失败', 1);
   const elapsedMs = Date.now() - t0;
   const finalReport = report;
+  const projectIndex = index as ProjectIndex;
 
   const entryRow = finalReport.files.find((row) => row.path === entryRel);
   if (entryRow && entryRow.role === 'test') console.error('extract-closure: 提示：entry 在测试源集里，闭包角色记为 test');
@@ -2101,25 +2484,45 @@ function main(): void {
   }
   let copied = 0;
   let removed = 0;
+  let stubbed = 0;
   if (outDir !== null) {
     mkdirSync(outDir, { recursive: true });
     const planned = new Set<string>();
     for (const row of finalReport.files) if (row.role === 'include') planned.add(row.path);
     removed = cleanStaleOutputs(outDir, planned).length;
+    const stubContents = new Map<string, string>();
+    if (args.stubLarge !== null) {
+      for (const stub of finalReport.stubs) {
+        if (stub.mode !== 'type-stub') continue;
+        const built = buildStubContent(projectIndex, stub.file, stub.symbols);
+        if (built !== null) stubContents.set(stub.file, built.content);
+      }
+    }
     for (const rel of [...planned].sort()) {
-      const from = join(root, rel);
       const to = join(outDir, rel);
       mkdirSync(dirname(to), { recursive: true });
-      copyFileSync(from, to);
+      const stub = stubContents.get(rel);
+      if (stub !== undefined) {
+        writeFileSync(to, stub, 'utf8');
+        stubbed++;
+        continue;
+      }
+      copyFileSync(join(root, rel), to);
       copied++;
     }
     writeOutManifest(outDir, planned);
+  }
+  if (args.inflationReport !== null) {
+    process.stdout.write(args.inflationReport === 'json'
+      ? renderInflationJson(finalReport)
+      : renderInflationMd(finalReport));
+    return;
   }
   if (args.json) {
     process.stdout.write(json);
     return;
   }
-  console.log(humanSummary(finalReport, elapsedMs, outDir, copied, removed));
+  console.log(humanSummary(finalReport, elapsedMs, outDir, copied, removed, stubbed));
   if (reportPath !== null) console.log('\n报告已写入 ' + reportPath);
 }
 

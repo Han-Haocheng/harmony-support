@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "source": "arkts-restrictions.md",
+  "note": "由 cli/arkts-query.ts 从 rules/arkts-restrictions.md 生成；severity 仅来自文档标注。",
+  "rules": [
+    {
+      "id": "arkts-no-untyped-obj-literals",
+      "title": "对象字面量必须对应显式声明的 class/interface",
+      "severity": "error",
+      "meaning": "对象字面量必须对应显式声明的 class/interface",
+      "fix": "把内联对象类型抽成 interface",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-no-obj-literals-as-types",
+      "title": "不能用内联对象类型做参数类型",
+      "severity": "error",
+      "meaning": "不能用内联对象类型做参数类型",
+      "fix": "同上，构造器参数改为具名 interface",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-unique-names",
+      "title": "类型名与值名不能同名",
+      "severity": "error",
+      "meaning": "类型名与值名不能同名",
+      "fix": "type X + const X → 类型改名 XValue",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-no-as-const",
+      "title": "禁止 as const",
+      "severity": "error",
+      "meaning": "禁止 as const",
+      "fix": "删掉，需要字面量类型处显式标注",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-no-globalthis",
+      "title": "禁止 globalThis",
+      "severity": "warn",
+      "meaning": "禁止 globalThis",
+      "fix": "改模块级变量",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-no-any-unknown",
+      "title": "禁止 unknown",
+      "severity": "error",
+      "meaning": "禁止 unknown",
+      "fix": "换具体类型",
+      "source": "arkts-restrictions.md#rules"
+    },
+    {
+      "id": "arkts-no-aliases-by-index",
+      "title": "禁止按索引取类型别名",
+      "severity": "error",
+      "meaning": "禁止按索引取类型别名",
+      "fix": "显式声明",
+      "source": "arkts-restrictions.md#rules"
+    }
+  ]
+}

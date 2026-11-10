@@ -345,6 +345,24 @@ const TOOLS: ToolSpec[] = [
       HELP_ARG,
     ],
   },
+  {
+    name: 'arkts_query',
+    script: 'cli/arkts-query.ts',
+    description: '本地查询 ArkTS/HarmonyOS API 声明、ArkTS 规则、Android 等价映射（版本化索引；不联网）',
+    args: [
+      arg('query', '--query', 'string', '关键词：exact > prefix > 子串（api 搜 name/module/signature/doc；rule 搜 id/title/meaning/fix；android 搜 android/harmony）'),
+      arg('kind', '--kind', 'string', '限定类型：api | rule | android | all（默认 all）'),
+      arg('module', '--module', 'string', '只查某个 module（如 @ohos.data.relationalStore，也接受子串）'),
+      arg('limit', '--limit', 'number', '最多返回条数（默认 20，上限 200）'),
+      arg('android', '--android', 'string', 'Android → Harmony 等价映射查询（如 RoomDatabase）'),
+      arg('rule', '--rule', 'string', 'ArkTS 规则查询（如 arkts-no-as-const）'),
+      arg('sdk', '--sdk', 'string', 'OpenHarmony SDK 根（默认 $OHOS_BASE_SDK_HOME）'),
+      arg('index', '--index', 'string', '索引目录（默认 out/arkts-index；缺失时自动构建）'),
+      arg('project', '--project', 'string', '鸿蒙工程根：版本守卫（compileSdkVersion 必须与 SDK platformVersion 一致）'),
+      arg('json', '--json', 'boolean', '输出结构化 JSON'),
+      HELP_ARG,
+    ],
+  },
 ];
 
 const USAGE = [

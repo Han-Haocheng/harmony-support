@@ -212,7 +212,7 @@ test('About 类 fixture：生成 .ets + mapping，@State/保留字/未映射/指
   assert.equal(report.ok, true);
   assert.equal(report.dryRun, false);
   assert.equal(report.composable, 'DemoAboutScreen');
-  assert.deepEqual(report.rules.version, 3);
+  assert.deepEqual(report.rules.version, 4);
   assert.match(report.rules.sha256, /^[0-9a-f]{64}$/);
   assert.match(report.sha256, /^[0-9a-f]{64}$/);
   assert.ok(report.coverage.nodes > 0);
@@ -223,9 +223,14 @@ test('About 类 fixture：生成 .ets + mapping，@State/保留字/未映射/指
   assert.ok(report.unmapped.includes('SettingItem'));
   assert.ok(report.manualPoints.length > 0);
   assert.ok(report.state.renamed.some((entry) => entry.from === 'enabled' && entry.to === 'ruleEnabled'));
-  assert.ok(report.stubs.length > 0, '未映射组件应生成 stub 记录');
+  assert.ok(report.stubs.length > 0, '无模板未映射组件应生成 stub 记录');
+  assert.ok(report.stubs.every((item: { component: string }) => item.component === 'Icon'));
   assert.ok(report.stubLines > 0);
-  assert.ok(report.manualLinesEstimate > 0);
+  assert.ok(report.templates.length > 0, '应命中 1:N 模板');
+  assert.ok(report.templates.some((item: { id: string }) => item.id === 'text-card'));
+  assert.ok(report.templates.some((item: { id: string }) => item.id === 'setting-item'));
+  assert.ok(report.constructCoverage.expanded > report.coverage.mappedNodes, '构造覆盖应包含模板展开');
+  assert.ok(report.constructCoverage.pct >= report.coverage.pct);
   assert.equal(report.compileFixLinesEstimate, 0);
 
   const etsPath = join(out, report.struct + '.ets');
@@ -243,13 +248,15 @@ test('About 类 fixture：生成 .ets + mapping，@State/保留字/未映射/指
   assert.match(ets, /Button\(/);
   assert.match(ets, /Column\(\) \{/);
   assert.match(ets, /@Builder/);
-  assert.match(ets, /this\.StubTextCard\(\)/);
-  assert.match(ets, /this\.StubSettingItem\(\)/);
+  assert.match(ets, /this\.StubIcon\(\)/);
+  assert.match(ets, /Text\('v1'\)/);
+  assert.doesNotMatch(ets, /this\.StubTextCard\(\)/);
+  assert.doesNotMatch(ets, /\{\{[a-z]+\}\}/, '模板占位符必须全部替换');
   const md = readFileSync(mdPath, 'utf8');
   assert.match(md, /# UI 骨架映射/);
-  assert.match(md, /## 未映射组件/);
+  assert.match(md, /## 未映射/);
   assert.match(md, /## 人工点/);
-  assert.match(md, /rules\/ui-mapping\.json version=3 sha256=/);
+  assert.match(md, /rules\/ui-mapping\.json version=4 sha256=/);
 });
 
 test('List 类 fixture：LazyColumn → List，SelectionItemCard 计入未映射', (t) => {
@@ -261,9 +268,12 @@ test('List 类 fixture：LazyColumn → List，SelectionItemCard 计入未映射
   assert.ok(report.unmapped.includes('SelectionItemCard'));
   const ets = readFileSync(join(out, report.struct + '.ets'), 'utf8');
   assert.match(ets, /List\(\) \{/);
-  assert.match(ets, /ForEach\(this\.items/);
-  assert.match(ets, /@State items: string\[\]/);
-  assert.ok(report.safeRules.some((rule: { id: string; count: number }) => rule.id === 'lazyItems' && rule.count > 0));
+  assert.match(ets, /LazyForEach\(this\.dataSource/);
+  assert.match(ets, /class BasicDataSource implements IDataSource/);
+  assert.match(ets, /@State dataSource: BasicDataSource = new BasicDataSource\(\)/);
+  assert.ok(report.templates.some((item: { id: string }) => item.id === 'lazy-list'));
+  assert.ok(report.templates.some((item: { id: string }) => item.id === 'selection-item-card'));
+  assert.equal(report.constructCoverage.pct, 100);
   assert.match(String(report.coverage.pct), /^\d+(\.\d)?$/);
 });
 
@@ -332,9 +342,9 @@ test('无 @Composable / 无白名单组件 → exit 1', (t) => {
   assert.match(second.stderr, /白名单/);
 });
 
-test('rules/ui-mapping.json：version=3，sha256 与 payload 自洽', () => {
+test('rules/ui-mapping.json：version=4，sha256 与 payload 自洽', () => {
   const raw = JSON.parse(readFileSync(rulesPath, 'utf8')) as Record<string, unknown>;
-  assert.equal(raw.version, 3);
+  assert.equal(raw.version, 4);
   const payload = {
     version: raw.version,
     components: raw.components,
@@ -345,6 +355,7 @@ test('rules/ui-mapping.json：version=3，sha256 与 payload 自洽', () => {
     weightMap: raw.weightMap,
     alignMap: raw.alignMap,
     colorMap: raw.colorMap,
+    templates: raw.templates,
     reserved: raw.reserved,
     rename: raw.rename,
     unmappedKnown: raw.unmappedKnown,
@@ -368,15 +379,15 @@ test('stub：未映射组件生成 @Builder 占位并计入 manualLinesEstimate'
   assert.equal(res.code, 0, res.stderr);
   const report = reportOf(res.stdout);
   const stubNames = report.stubs.map((entry: { component: string; stub: string }) => entry.stub);
-  assert.ok(stubNames.includes('StubTextCard'));
-  assert.ok(stubNames.includes('StubSettingItem'));
-  assert.ok(stubNames.includes('StubIcon'));
+  assert.deepEqual(stubNames, ['StubIcon'], '有模板的复合组件不应退化为 stub');
   const ets = readFileSync(join(out, report.struct + '.ets'), 'utf8');
   for (const stub of stubNames) {
     assert.match(ets, new RegExp('@Builder\\s+' + stub + '\\(\\)'));
   }
-  assert.match(ets, /\[stub\] TextCard/);
+  assert.match(ets, /\[stub\] Icon/);
   assert.match(ets, /非真实 UI/);
+  assert.ok(report.templates.some((item: { id: string }) => item.id === 'setting-item'));
+  assert.match(ets, /Text\('settings'\)/);
 });
 
 interface CopyFixture {
@@ -480,6 +491,29 @@ test('safe rules 不做资源映射：stringResource 保持字面量，不生成
   assert.doesNotMatch(ets, /\$r\('app\.media\.(?!app_icon)/);
   const raw = JSON.parse(readFileSync(rulesPath, 'utf8')) as { excludedRules: string[] };
   assert.ok(raw.excludedRules.some((rule) => rule.includes('stringResource')));
+});
+
+test('1:N 模板：app-text-field/app-modal-sheet 展开、占位符替换、manualPoints', (t) => {
+  const { src, out } = fixture(t, 'tplform', FORM_KT);
+  const res = runTool(['--src', src, '--out', out, '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const report = reportOf(res.stdout);
+  const ids = report.templates.map((template: { id: string }) => template.id);
+  assert.ok(ids.includes('app-modal-sheet'));
+  assert.ok(ids.includes('app-text-field'));
+  assert.ok(ids.includes('round-dropdown-menu'));
+  for (const template of report.templates as Array<{ manualPoints: string[] }>) {
+    assert.ok(template.manualPoints.length > 0, '每个 1:N 模板都必须带 manualPoints');
+  }
+  const ets = readFileSync(join(out, report.struct + '.ets'), 'utf8');
+  assert.match(ets, /Text\('Title'\)/, 'AppTextField 模板应展开 label Text');
+  assert.match(ets, /TextInput\(\{ placeholder: 'Title', text: this\.title \}\)/);
+  assert.doesNotMatch(ets, /\{\{[a-z]+\}\}/, '占位符必须全部替换');
+  assert.ok(report.constructCoverage.expanded > report.coverage.mappedNodes);
+  assert.ok(report.templates.some((template: { id: string }) => template.id === 'app-modal-sheet'));
+  const md = readFileSync(join(out, 'mapping.md'), 'utf8');
+  assert.match(md, /## 1:N 模板展开/);
+  assert.match(md, /构造覆盖（1:N 展开口径）/);
 });
 
 test('真实三页 smoke：About/List/Form 输出非空、指标合理、未映射合理', (t) => {

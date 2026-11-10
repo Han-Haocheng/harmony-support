@@ -285,7 +285,8 @@ test('src 永不被修改', () => {
 
 test('报告结构：summary 只含约定的 7 个计数，changes/residuals 字段齐全', () => {
   const { report, stdoutJson } = runFixture('pairs');
-  assert.deepEqual(Object.keys(report).sort(), ['changes', 'residuals', 'summary']);
+  assert.deepEqual(Object.keys(report).sort(), ['changes', 'importTypeRewrites', 'residuals', 'summary']);
+  assert.ok(Array.isArray(report.importTypeRewrites));
   assert.deepEqual(Object.keys(report.summary).sort(), ['asConst', 'filesChanged', 'filesScanned', 'options', 'patches', 'renames', 'residuals']);
   assert.deepEqual(stdoutJson, report, '--json 的 stdout 必须等于 --report 写出的 JSON');
 
@@ -441,4 +442,176 @@ test('--ets：只改扩展名的文件以 extension-rename 计入 changes[]，fi
   const secondReport = JSON.parse(second.stdout) as { summary: { filesChanged: number }; changes: unknown[] };
   assert.equal(secondReport.summary.filesChanged, 0);
   assert.deepEqual(secondReport.changes, []);
+});
+
+// ---------------------------------------------------------------- import type（--ets）
+
+test('--ets import type：仅类型用途的 import 改成 import type；值 import 与已有 import type 不动', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'types.ts'), 'export interface Foo { value: number }\n', 'utf8');
+  writeFileSync(join(src, 'helper.ts'), 'export function helper(): number { return 1 }\n', 'utf8');
+  writeFileSync(join(src, 'main.ts'), [
+    "import { Foo } from './types.ts'",
+    "import { helper } from './helper.ts'",
+    '',
+    'export function run(value: Foo): number {',
+    '  return helper() + value.value',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(dir, 'out');
+  const result = runCli(['--src', src, '--out', outDir, '--ets', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as {
+    importTypeRewrites: Array<{ file: string; line: number; specifier: string }>;
+    residuals: Array<{ code: string; line: number }>;
+    changes: Array<{ file: string; line: number; rule: string }>;
+  };
+  const main = readFileSync(join(outDir, 'main.ets'), 'utf8');
+  assert.ok(main.includes("import type { Foo } from './types'"), main);
+  assert.ok(main.includes("import { helper } from './helper'"), '值 import 不能被改');
+  assert.deepEqual(report.importTypeRewrites, [{ file: 'main.ts', line: 1, specifier: './types.ts' }]);
+  assert.equal(report.residuals.some((item) => item.code === 'import-type-mixed'), false);
+  assert.ok(report.changes.some((item) => item.rule === 'import-type' && item.file === 'main.ts' && item.line === 1));
+});
+
+test('--ets import type：类型/值混用不改，报 import-type-mixed residual（可审计）', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'mix.ts'), 'export interface Foo { value: number }\nexport function helper(): number { return 1 }\n', 'utf8');
+  writeFileSync(join(src, 'main.ts'), [
+    "import { Foo, helper } from './mix.ts'",
+    '',
+    'export function run(value: Foo): number {',
+    '  return helper() + value.value',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(dir, 'out');
+  const result = runCli(['--src', src, '--out', outDir, '--ets', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as {
+    importTypeRewrites: unknown[];
+    residuals: Array<{ code: string; line: number; snippet: string }>;
+  };
+  const main = readFileSync(join(outDir, 'main.ets'), 'utf8');
+  assert.ok(main.includes("import { Foo, helper } from './mix'"), '混用不能整句改 import type');
+  assert.deepEqual(report.importTypeRewrites, []);
+  const mixed = report.residuals.filter((item) => item.code === 'import-type-mixed');
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].line, 1);
+  assert.match(mixed[0].snippet, /import/);
+});
+
+test('--ets import type：别名、重复 import、default import 都按绑定判定', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'types.ts'), 'export interface Foo { value: number }\nexport default interface Def { n: number }\n', 'utf8');
+  writeFileSync(join(src, 'main.ts'), [
+    "import { Foo as Bar } from './types.ts'",
+    "import { Foo } from './types.ts'",
+    "import Def from './types.ts'",
+    '',
+    'export function run(a: Bar, b: Foo, c: Def): number {',
+    '  return a.value + b.value + c.n',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(dir, 'out');
+  const result = runCli(['--src', src, '--out', outDir, '--ets', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as { importTypeRewrites: Array<{ file: string; line: number; specifier: string }>; residuals: unknown[] };
+  const main = readFileSync(join(outDir, 'main.ets'), 'utf8');
+  assert.ok(main.includes("import type { Foo as Bar } from './types'"), main);
+  assert.ok(main.includes("import type { Foo } from './types'"));
+  assert.ok(main.includes("import type Def from './types'"));
+  assert.equal(report.importTypeRewrites.length, 3);
+  assert.deepEqual(report.residuals, []);
+});
+
+test('--ets import type：混用里的不确定用法不改也不误报成纯值（保守）；两次运行确定性/幂等', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'types.ts'), 'export interface Foo { value: number }\n', 'utf8');
+  writeFileSync(join(src, 'helper.ts'), 'export const pick: unique symbol = Symbol()\n', 'utf8');
+  writeFileSync(join(src, 'main.ts'), [
+    "import { Foo } from './types.ts'",
+    '',
+    'export function run(value: Foo): number {',
+    '  return value.value',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const first = runCli(['--src', src, '--out', join(dir, 'out1'), '--ets', '--json']);
+  const second = runCli(['--src', src, '--out', join(dir, 'out2'), '--ets', '--json']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readFileSync(join(dir, 'out1', 'main.ets'), 'utf8'), readFileSync(join(dir, 'out2', 'main.ets'), 'utf8'));
+  assert.equal(first.stdout, second.stdout, '两次 --json 报告必须逐字节相同');
+  // 幂等：对 .ets 产物再跑一次，不应再改
+  const third = runCli(['--src', join(dir, 'out1'), '--out', join(dir, 'out3'), '--ets', '--json']);
+  const thirdReport = JSON.parse(third.stdout) as { importTypeRewrites: unknown[]; changes: unknown[] };
+  assert.deepEqual(thirdReport.importTypeRewrites, []);
+  assert.deepEqual(thirdReport.changes, []);
+});
+
+test('非 --ets：不做 import type 改写（保持 .ts 说明符与原 import）', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'types.ts'), 'export interface Foo { value: number }\n', 'utf8');
+  writeFileSync(join(src, 'main.ts'), [
+    "import { Foo } from './types.ts'",
+    '',
+    'export function run(value: Foo): number {',
+    '  return value.value',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(dir, 'out');
+  const result = runCli(['--src', src, '--out', outDir, '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as { importTypeRewrites: unknown[] };
+  const main = readFileSync(join(outDir, 'main.ts'), 'utf8');
+  assert.ok(main.includes("import { Foo } from './types.ts'"), main);
+  assert.deepEqual(report.importTypeRewrites, []);
+});
+
+test('--ets import type 与跨文件改名兼容：类型-only 值 import 先改 import type，再完成改名', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'tone.ts'), [
+    'export type Tone = "A" | "B";',
+    '',
+    'export const Tone = {',
+    '  A: "A",',
+    '  B: "B",',
+    '} as const;',
+    '',
+  ].join('\n'), 'utf8');
+  writeFileSync(join(src, 'consumer.ts'), [
+    "import { Tone } from './tone.ts';",
+    '',
+    'export const typed: Tone = "A";',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(dir, 'out');
+  const result = runCli(['--src', src, '--out', outDir, '--ets', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout) as {
+    importTypeRewrites: Array<{ file: string; line: number }>;
+    residuals: Array<{ code: string }>;
+  };
+  const consumer = readFileSync(join(outDir, 'consumer.ets'), 'utf8');
+  const tone = readFileSync(join(outDir, 'tone.ets'), 'utf8');
+  assert.ok(consumer.includes('import type { ToneValue } from \'./tone\';'), consumer);
+  assert.ok(consumer.includes('export const typed: ToneValue = "A";'));
+  assert.ok(tone.includes('export type ToneValue = "A" | "B";'));
+  assert.equal(report.residuals.some((item) => item.code === 'crossfile-type-ref'), false);
 });

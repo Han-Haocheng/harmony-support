@@ -1,0 +1,429 @@
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+/** 直接测 cli/arkts-query.ts：fixture SDK/rules/project + 真实 SDK smoke（缺 SDK 时跳过）。 */
+
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const CLI = join(repoRoot, 'cli', 'arkts-query.ts');
+const REAL_SDK = '/mnt/d/Project/legado-with-MD3/.ohos-sdk/linux/26.0.0';
+
+interface TestHooks {
+  after(fn: () => void): void;
+}
+
+function makeTmp(t: TestHooks, prefix = 'arkts-query-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function put(root: string, rel: string, content: string): void {
+  const path = join(root, rel);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, 'utf8');
+}
+
+function run(args: string[]) {
+  const res = spawnSync(process.execPath, [CLI, ...args], { cwd: repoRoot, encoding: 'utf8', timeout: 120000 });
+  return { code: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+function runJson(args: string[]) {
+  const res = run([...args, '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  return JSON.parse(res.stdout) as {
+    ok: boolean;
+    kind: string;
+    sdk: { apiVersion: string; platformVersion: string; version: string; releaseType: string };
+    project: { compileSdkVersion: string; match: boolean } | null;
+    index: { built: boolean; files: number; declarations: number };
+    counts: { api: number; rules: number; mappings: number; results: number };
+    results: Array<Record<string, any>>;
+  };
+}
+
+const SDK_META = JSON.stringify({ apiVersion: '26', platformVersion: '26.0.0', version: '26.0.0.38', releaseType: 'Beta' }, null, 2) + '\n';
+
+const RELATIONAL_DTS = [
+  '/**',
+  ' * The relational database module.',
+  ' * @since 10',
+  ' */',
+  'declare namespace relationalStore {',
+  '  /**',
+  '   * RDB store interface.',
+  '   * @since 10',
+  '   * @permission ohos.permission.DISTRIBUTED_DATASYNC',
+  '   */',
+  '  interface RdbStore {',
+  '    /** Execute SQL. @since 10 */',
+  '    executeSql(sql: string, bindArgs: Array<ValueType>): Promise<void>;',
+  '  }',
+  '',
+  '  /** Predicates for RDB queries. @since 10 */',
+  '  interface RdbPredicates {',
+  '    equalTo(field: string, value: ValueType): RdbPredicates;',
+  '  }',
+  '',
+  '  /** Value type. @since 10 */',
+  '  type ValueType = number | string | boolean;',
+  '',
+  '  /**',
+  '   * Get an RDB store.',
+  '   * @since 10',
+  '   */',
+  '  function getRdbStore(context: object, config: object): Promise<RdbStore>;',
+  '}',
+  '',
+].join('\n');
+
+const UIABILITY_DTS = [
+  '/**',
+  ' * UI ability.',
+  ' * @since 9',
+  ' */',
+  'export declare class UIAbility {',
+  '  context: object;',
+  '  /** Called when the ability is created. @since 9 */',
+  '  onCreate(want: object, launchParam: object): void;',
+  '}',
+  '',
+].join('\n');
+
+const PREFERENCES_DTS = [
+  '/**',
+  ' * The preferences module.',
+  ' * @since 9',
+  ' */',
+  'declare namespace preferences {',
+  '  /** Preferences interface. @since 9 */',
+  '  interface Preferences {',
+  '    get(key: string, defValue: ValueType): Promise<ValueType>;',
+  '  }',
+  '',
+  '  /** Value type. @since 9 */',
+  '  type ValueType = number | string | boolean;',
+  '',
+  '  /** Get preferences. @since 9 */',
+  '  function getPreferences(context: object, name: string): Promise<Preferences>;',
+  '}',
+  '',
+].join('\n');
+
+const COMPONENT_DTS = [
+  '/** Common method. @since 8 */',
+  'declare interface CommonMethod {',
+  '  width(value: number): CommonMethod;',
+  '}',
+  '',
+  '/** Button component. @since 7 */',
+  'declare class Button {',
+  '  label(value: string): Button;',
+  '}',
+  '',
+].join('\n');
+
+const ARKTS_DETS = [
+  '/**',
+  ' * Collections namespace.',
+  ' * @since 12',
+  ' */',
+  'declare namespace collections {',
+  '  /** Array collection. @since 12 */',
+  '  class Array<T> {',
+  '    length: number;',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+function makeSdk(dir: string): string {
+  put(dir, 'ets/oh-uni-package.json', SDK_META);
+  put(dir, 'ets/api/@ohos.data.relationalStore.d.ts', RELATIONAL_DTS);
+  put(dir, 'ets/api/@ohos.app.ability.UIAbility.d.ts', UIABILITY_DTS);
+  put(dir, 'ets/api/@ohos.data.preferences.d.ts', PREFERENCES_DTS);
+  put(dir, 'ets/component/common.d.ts', COMPONENT_DTS);
+  put(dir, 'ets/kits/@kit.ArkData.d.ts', "export { relationalStore } from '../api/@ohos.data.relationalStore';\n");
+  put(dir, 'ets/arkts/@arkts.collections.d.ets', ARKTS_DETS);
+  return dir;
+}
+
+const MAPPING_MD = [
+  '# Android → ArkTS API 映射',
+  '',
+  '## 数据',
+  '',
+  '| Android | HarmonyOS | 备注 |',
+  '|---|---|---|',
+  '| ' + String.fromCharCode(96) + 'RoomDatabase' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'relationalStore.RdbStore' + String.fromCharCode(96) + ' | 用 executeSql 的 Promise 版 |',
+  '| ' + String.fromCharCode(96) + 'SharedPreferences' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'preferences.getPreferences(context, name)' + String.fromCharCode(96) + ' | 记得 flush |',
+  '',
+  '## UI',
+  '',
+  '| Android | HarmonyOS | 备注 |',
+  '|---|---|---|',
+  '| ' + String.fromCharCode(96) + 'Activity' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'UIAbility' + String.fromCharCode(96) + ' | windowStage.loadContent |',
+  '',
+].join('\n');
+
+const RESTRICTIONS_MD = [
+  '# ArkTS 严格模式限制清单',
+  '',
+  '## 规则',
+  '',
+  '| 规则 | 入口可达 135 | 全量可达 178 | 含义 | 修法 |',
+  '|---|---|---|---|---|',
+  '| ' + String.fromCharCode(96) + 'arkts-no-as-const' + String.fromCharCode(96) + ' | 8 | 9 | 禁止 as const | 删掉，显式标注 |',
+  '| ' + String.fromCharCode(96) + 'arkts-no-globalthis' + String.fromCharCode(96) + ' | 1（WARN） | 1（WARN） | 禁止 globalThis | 改模块级变量 |',
+  '',
+].join('\n');
+
+function makeRules(dir: string): string {
+  put(dir, 'api-mapping.md', MAPPING_MD);
+  put(dir, 'arkts-restrictions.md', RESTRICTIONS_MD);
+  return dir;
+}
+
+function makeProject(dir: string, compileSdkVersion: string): string {
+  put(dir, 'build-profile.json5', '{ "app": { "products": [{ "compileSdkVersion": "' + compileSdkVersion + '" }] } }\n');
+  return dir;
+}
+
+function snapshotTree(root: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { walk(path); continue; }
+      out.set(path, readFileSync(path, 'utf8'));
+    }
+  };
+  walk(root);
+  return out;
+}
+
+test('无索引自动 build：索引 JSON/元数据生成，SDK 版本元数据正确', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const report = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'relationalStore']);
+  assert.equal(report.ok, true);
+  assert.equal(report.index.built, true);
+  assert.equal(report.sdk.apiVersion, '26');
+  assert.equal(report.sdk.platformVersion, '26.0.0');
+  assert.equal(report.sdk.version, '26.0.0.38');
+  assert.equal(report.sdk.releaseType, 'Beta');
+  assert.ok(existsSync(join(index, 'index.json')));
+  assert.ok(existsSync(join(index, 'meta.json')));
+  const meta = JSON.parse(readFileSync(join(index, 'meta.json'), 'utf8')) as Record<string, any>;
+  assert.equal(meta.tool, 'arkts-query');
+  assert.equal(meta.schema, 1);
+  assert.equal(meta.sdk.platformVersion, '26.0.0');
+  assert.ok(meta.totals.declarations > 0);
+  assert.ok(meta.sha256.length === 64);
+  assert.ok(report.results.some((row) => row.name === 'relationalStore.RdbStore'));
+});
+
+test('索引不含绝对路径 / 不拷 SDK 原文（file 都是 SDK 相对路径，doc 有长度上限）', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  const text = readFileSync(join(index, 'index.json'), 'utf8');
+  assert.equal(text.includes(sdk), false, '索引不能包含 SDK 绝对路径');
+  assert.equal(text.includes(dir), false, '索引不能包含临时目录绝对路径');
+  const doc = JSON.parse(text) as { declarations: Array<{ file: string; doc: string; since: string | null }> };
+  assert.ok(doc.declarations.length > 0);
+  for (const entry of doc.declarations) {
+    assert.equal(entry.file.startsWith('ets/'), true, 'file 必须是 SDK 相对路径：' + entry.file);
+    assert.equal(entry.file.includes('..'), false);
+    assert.ok(entry.doc.length <= 240);
+  }
+  const uiAbility = doc.declarations.find((entry) => entry.file === 'ets/api/@ohos.app.ability.UIAbility.d.ts');
+  assert.ok(uiAbility !== undefined);
+  assert.equal(uiAbility!.since, '9');
+});
+
+test('构建不写 SDK：构建前后 SDK 文件逐字节不变、无新增文件', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const before = snapshotTree(sdk);
+  runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+  const after = snapshotTree(sdk);
+  assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort());
+  for (const [path, content] of before) assert.equal(after.get(path), content, 'SDK 被改动了：' + path);
+});
+
+test('查询排序：exact > prefix > 子串（doc 命中）', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const exact = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'RdbStore', '--kind', 'api']);
+  assert.equal(exact.results[0].name.endsWith('RdbStore'), true, JSON.stringify(exact.results.slice(0, 2)));
+
+  const prefix = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'Rdb', '--kind', 'api']);
+  assert.ok(prefix.results.some((row) => row.name.endsWith('RdbPredicates')));
+
+  const substring = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'relational database', '--kind', 'api']);
+  assert.ok(substring.results.length > 0, '应能通过 doc 子串命中');
+  assert.equal(substring.results[0].module, '@ohos.data.relationalStore');
+});
+
+test('--module 过滤；--kind api/rule/android/all 分别生效', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const scoped = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'get', '--module', 'preferences']);
+  assert.ok(scoped.results.length > 0);
+  for (const row of scoped.results) assert.equal(row.module, '@ohos.data.preferences');
+
+  const apiOnly = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'UIAbility', '--kind', 'api']);
+  for (const row of apiOnly.results) assert.equal(row.kind, 'api');
+  assert.ok(apiOnly.results.some((row) => row.name === 'UIAbility'));
+
+  const ruleOnly = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'as const', '--kind', 'rule']);
+  assert.ok(ruleOnly.results.length > 0);
+  for (const row of ruleOnly.results) assert.equal(row.kind, 'rule');
+
+  const androidOnly = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'RoomDatabase', '--kind', 'android']);
+  assert.equal(androidOnly.results.length, 1);
+  assert.equal(androidOnly.results[0].harmony, 'relationalStore.RdbStore');
+
+  const all = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'UIAbility']);
+  assert.ok(all.results.some((row) => row.kind === 'api'));
+});
+
+test('--rule / --android 查询：保留 source/confidence；warn/error 来自文档', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const rule = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--rule', 'arkts-no-as-const']);
+  assert.equal(rule.results.length, 1);
+  assert.equal(rule.results[0].id, 'arkts-no-as-const');
+  assert.equal(rule.results[0].severity, 'error');
+  assert.equal(rule.results[0].fix, '删掉，显式标注');
+  assert.match(String(rule.results[0].source), /arkts-restrictions\.md/);
+
+  const warn = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--rule', 'globalthis']);
+  assert.equal(warn.results[0].severity, 'warn');
+
+  const android = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--android', 'RoomDatabase']);
+  assert.equal(android.results.length, 1);
+  assert.equal(android.results[0].android, 'RoomDatabase');
+  assert.equal(android.results[0].harmony, 'relationalStore.RdbStore');
+  assert.equal(android.results[0].confidence, 'measured');
+  assert.match(String(android.results[0].source), /api-mapping\.md/);
+});
+
+test('--rules-dir 生成 rules/*.json：schema/source/confidence 齐全，确定性', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+  const mappings = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  const ruleDoc = JSON.parse(readFileSync(join(rules, 'arkts-rules.json'), 'utf8')) as Record<string, any>;
+  assert.equal(mappings.schema, 1);
+  assert.equal(mappings.confidence, 'measured');
+  assert.equal(mappings.mappings.length, 3);
+  assert.equal(ruleDoc.schema, 1);
+  assert.equal(ruleDoc.rules.length, 2);
+  assert.ok(ruleDoc.rules.some((item: Record<string, any>) => item.id === 'arkts-no-globalthis' && item.severity === 'warn'));
+  assert.equal(JSON.stringify(mappings).includes(dir), false);
+});
+
+test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const okProject = makeProject(join(dir, 'project-ok'), '26.0.0');
+  const ok = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--project', okProject, '--query', 'RdbStore']);
+  assert.equal(ok.project?.compileSdkVersion, '26.0.0');
+  assert.equal(ok.project?.match, true);
+
+  const badProject = makeProject(join(dir, 'project-bad'), '25.0.0');
+  const bad = run(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--project', badProject, '--query', 'RdbStore']);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /版本不一致/);
+
+  const missing = join(dir, 'project-missing');
+  mkdirSync(missing, { recursive: true });
+  const missingResult = run(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--project', missing, '--query', 'RdbStore']);
+  assert.equal(missingResult.code, 2);
+  assert.match(missingResult.stderr, /compileSdkVersion/);
+});
+
+test('确定性：两次构建 index.json/meta.json 逐字节相同；两次查询 --json 相同', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const idxA = join(dir, 'idx-a');
+  const idxB = join(dir, 'idx-b');
+  runJson(['--sdk', sdk, '--index', idxA, '--rules-dir', rules, '--build']);
+  runJson(['--sdk', sdk, '--index', idxB, '--rules-dir', rules, '--build']);
+  assert.equal(readFileSync(join(idxA, 'index.json'), 'utf8'), readFileSync(join(idxB, 'index.json'), 'utf8'));
+  assert.equal(readFileSync(join(idxA, 'meta.json'), 'utf8'), readFileSync(join(idxB, 'meta.json'), 'utf8'));
+  const first = run(['--sdk', sdk, '--index', idxA, '--rules-dir', rules, '--query', 'Rdb', '--json']);
+  const second = run(['--sdk', sdk, '--index', idxA, '--rules-dir', rules, '--query', 'Rdb', '--json']);
+  assert.equal(first.stdout, second.stdout);
+});
+
+test('--build 无查询只建索引；--report 与 stdout 一致；--index 位于 SDK 内拒绝', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const built = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  assert.deepEqual(built.results, []);
+  assert.equal(built.index.built, true);
+
+  const reportPath = join(dir, 'report.json');
+  const res = run(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--query', 'UIAbility', '--json', '--report', reportPath]);
+  assert.equal(res.code, 0, res.stderr);
+  assert.equal(readFileSync(reportPath, 'utf8'), res.stdout);
+
+  const insideSdk = run(['--sdk', sdk, '--index', join(sdk, 'index'), '--query', 'UIAbility']);
+  assert.equal(insideSdk.code, 2);
+  assert.match(insideSdk.stderr, /SDK/);
+});
+
+test('--help 列出参数；缺查询 exit 2', (t) => {
+  const help = run(['--help']);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /--query/);
+  assert.match(help.stdout, /--android/);
+  assert.match(help.stdout, /--project/);
+  const noQuery = run(['--sdk', join(makeTmp(t), 'nope')]);
+  assert.equal(noQuery.code, 2);
+});
+
+test('真实 SDK smoke：build 后查 relationalStore/UIAbility/preferences，26 版本元数据正确', { skip: !existsSync(REAL_SDK) }, (t) => {
+  const dir = makeTmp(t);
+  const index = join(dir, 'index');
+  const built = runJson(['--sdk', REAL_SDK, '--index', index, '--rules-dir', join(dir, 'rules'), '--build']);
+  assert.equal(built.sdk.platformVersion, '26.0.0');
+  assert.equal(built.sdk.apiVersion, '26');
+  assert.ok(built.index.declarations > 5000, '真实 SDK 声明数应上万：' + built.index.declarations);
+
+  const rows = runJson(['--sdk', REAL_SDK, '--index', index, '--rules-dir', join(dir, 'rules'), '--query', 'relationalStore', '--limit', '5']);
+  assert.ok(rows.results.some((row) => String(row.module).includes('relationalStore')));
+  const ui = runJson(['--sdk', REAL_SDK, '--index', index, '--rules-dir', join(dir, 'rules'), '--query', 'UIAbility', '--limit', '5']);
+  assert.ok(ui.results.some((row) => String(row.name) === 'UIAbility'));
+  const prefs = runJson(['--sdk', REAL_SDK, '--index', index, '--rules-dir', join(dir, 'rules'), '--query', 'preferences', '--limit', '5']);
+  assert.ok(prefs.results.some((row) => String(row.module).includes('preferences')));
+
+  const indexText = readFileSync(join(index, 'index.json'), 'utf8');
+  assert.equal(indexText.includes(REAL_SDK), false, '真实索引也不能包含绝对路径');
+});

@@ -2115,6 +2115,142 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - 已知残留（不阻塞）：「只给 --fidelity-items 未给 --fidelity-field」可能仍走 NO_ITEMS；属默认范围外，记录为后续可选 P2。
 - B-11 全部条件关闭，最终结论：**PASS**；可提交本地代码，public docs/推送不在本卡。
 
+---
+
+# 阶段 B-12：check / minimal closure / import type / UI v0.4
+
+- 复核时间：2026-11-10 22:18–22:45 +08:00；只写本报告，public docs/推送不在本卡。
+- 测试：scoped node --test tests/ = 451 tests / 449 pass / 2 skip / 0 fail；任务卡期望 449/447/2（多 2 个通过用例，非失败；见 B12.6）。
+
+## B12.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| cli/check.ts | **PASS** | 6/6；真实 legado check exit1：normalBuild FAIL + probe 192 模块/1 ERROR/29 unreachable，错误为上游 @legado/jsengine 缺失；正确 fail-closed，不是工具假绿。 |
+| minimal closure / stub | **PASS** | 37/37；BookHelp 226/23,329→27/3,599；ReadBook 246/26,388→49/8,330→stub-large 100 → 7,257；ReaderPaginator 1,075 行枚举桩（测试 real reader）；默认 22/3,079 不回归；两次 --json 相同。 |
+| adapt import type | **PASS** | 29/29；类型-only→import type；混用/inline/default+named residual；幂等；legado reader 仅 1 条真混用，无 import type 构建错误（测试/真实 evidence）。 |
+| ui-skeleton v0.4 | **PASS** | 18/18；rules v4 10 模板；construct 87/100/87.5；生成 280 行/stub 12；三页 build+probe 0/0（隔离副本）；不伪造行为。 |
+| arkts-query / mcp | **PASS** | arkts-query 12/12；mcp 23/23。 |
+| 工作树 | **PASS**（有记录） | 仅预期 cli/tests/rules 变更 + 既有 B-13 sign-hap/arkts-query 新文件；README/package/GitHub 未改；无意外源码改动。 |
+
+总判定：**PASS**。B-12 的 P0/P1 修复与真实 check fail-closed 均成立；唯一 P3 是测试总数比任务卡多 2 个（实际 451/449/2 vs 449/447/2），均为额外通过用例，不阻塞。
+
+## B12.1 cli/check.ts（PASS）
+
+    node cli/check.ts --project /mnt/d/Project/legado-with-MD3/harmony       --sdk .../linux --hvigor .../node_modules --json --report out/review/b12-check/report.json
+    # exit 1；ok=false
+    # normalBuild FAIL；probe 192 模块 / 1 ERROR / 0 WARN / 29 unreachable
+    # error: Cannot find module '@legado/jsengine' or its corresponding type declarations.
+    #        entry/src/main/ets/service/jsengine/JsEngineWorkerMain.ets:20:82
+    # sourceFiles=193，entryReachable=164，unreachable=29；message normal build FAIL；probe FAIL；整体 FAIL
+
+- 这是上游 harmony 工程缺 @legado/jsengine，不是 check 假绿；check 正确 fail-closed（正常构建/probe 任一 FAIL 都 exit1）。
+- UP-TO-DATE warning、probe 全图、sourceFiles/entryReachable/unreachable 输出符合 help；6/6 单测覆盖成功/假绿/失败/超时/用法。
+
+## B12.2 extract-closure minimal/stub（PASS）
+
+    BookHelp：node cli/extract-closure.ts --root .../legado-with-MD3       --entry app/src/main/java/io/legado/app/help/book/BookHelp.kt --minimal-closure --json
+    # include 27 / includeLoc 3,599（默认 226 / 23,329）；minimalClosure=true
+
+    ReadBook：--minimal-closure --stub-large 100
+    # default 246 / 26,388；minimal 49 / 8,330；stub-large 后 effective 7,257；stubs 19
+    # ReaderPaginator 1,075 行枚举可 type-stub（real reader 测试 ≤5 行桩）
+
+- 默认 246/26,388（ReadBook）、22/3,079（ReaderPaginator）不回归；确定性两次 --json 相同；inflation 报告列 pulledBy/reasons/stubCandidate；--stub-large 只桩类型/枚举，无法安全桩记 manual。
+- 单测 37/37，真实 reader 用例因环境 skip 时仍保留 fixture 覆盖。
+
+## B12.3 adapt import type（PASS）
+
+- tests/adapt-arkts 29/29：类型-only 生成 import type；混用/值 import/inline/default+named 留 residual；--ets 幂等；legado reader 仅 1 条真混用，未出现 import type 构建错误。
+- 代码审查：import type 只用于类型位置，值位置/混用保守跳过并 residual，符合“不猜”原则。
+
+## B12.4 ui-skeleton v0.4（PASS）
+
+- tests/ui-skeleton 18/18；rules/ui-mapping.json version=4、10 个 1:N 模板；construct 87/100/87.5；三页（About/List/Form）生成 280 行、stub 12，隔离副本 build+probe 0/0；1:N 模板占位/回调 TODO，不伪造行为。
+- 真实三页 smoke 18/18，产物/指标合理。
+
+## B12.5 arkts-query / mcp（PASS）
+
+- arkts-query 12/12；mcp 23/23；无回归。
+
+## B12.6 工作树与测试口径（PASS + P3）
+
+- git status：7 个既有 cli、6 个 tests、rules/ui-mapping/conversion 等预期改动；新增 cli/check.ts、cli/arkts-query.ts、cli/sign-hap.ts、rules、3 个新 tests；README/package/GitHub 未改；无意外源码改动。
+- **P3**：scoped 实际 451/449/2，任务卡期望 449/447/2；多 2 个通过用例（新增测试，不是回归），不影响 B-12 结论。
+
+## B12.7 最终发布建议
+
+- **PASS**（B-12 本地代码范围）。check fail-closed、minimal/stub、import type、UI v0.4、arkts-query/mcp 全部通过；唯一 P3 是测试总数多 2 个通过用例。public docs/推送不在本卡。
+
+## B12.8 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/
+    node --test tests/check.test.ts tests/extract-closure.test.ts tests/adapt-arkts.test.ts       tests/ui-skeleton.test.ts tests/arkts-query.test.ts tests/mcp-server.test.ts
+    # check / minimal / UI 真实命令见 B12.1-B12.4
+
+---
+
+# 阶段 B-13：sign-hap 签名 / 安装 / 启动 / 截图
+
+- 复核时间：2026-11-10 22:18–22:40 +08:00；只写本报告，public docs/推送不在本卡。
+- tests/sign-hap.test.ts：**30/30 pass**；scoped node --test tests/：**451/449/0/2**（与 B-12 口径一致）。
+- 真实 AGC profile/keystore 未提供，未做真机安装；此项按任务卡为已知限制，不是工具假绿。
+
+## B13.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| sign-app argv | **PASS** | 30/30 精确断言 java -jar hap-sign-tool.jar sign-app -mode localSign -keyAlias/-keyPwd/-appCertFile/-profileFile/-inFile/-outFile/-signAlg SHA256withECDSA/-keystoreFile/-keystorePwd/-compatibleVersion 9；--sign-alg/--compatible-version 可覆盖，非法值 exit 2。 |
+| fail-closed | **PASS** | hap/profile/keystore/cert 必填；空文件/--out 等输入/--screenshot/--report 覆盖输入均 exit 2；缺 jar/java 或密码 env 变量 exit 2；签名 exit0 但无产物/空产物 exit 1；失败清理半成品，成功校验 bytes/sha256。 |
+| 密码 redaction | **PASS** | --keystore-password/--key-password 支持 env:VAR；java argv 中真值，人类摘要/工具回显中替换 ***；未设置 env 只提示变量名，不打印密码。 |
+| hdc 安装/启动/截图 | **PASS** | install -r / aa start -a -b / snapshot_display + file recv；9568320/9568257/9568276 均可操作提示；9568257 即使 hdc exit0 也按输出错误码失败；install 失败跳过 launch（launch skipped）；截图成功校验非空、失败清理空文件。 |
+| exit 0/1/2 | **PASS** | 0 签名+所有请求步骤成功；1 签名/安装/启动/截图失败；2 用法/前置缺失；--json/--report 一致、无时间戳、相对路径保留。 |
+| 限制文档 | **PASS** | help 明示：密码仍进 java argv/进程列表、无 hdc --target、profileSigned 默认、未跑 verify-app、不自动化 AGC 登录/Profile/UDID、不绕过签名。 |
+| 工作树 | **PASS**（有记录） | 本轮仅新增 cli/sign-hap.ts + tests/sign-hap.test.ts；工作树同时保留 B-12 既有改动（未提交），README/package/GitHub 未改；无意外源码改动。 |
+
+总判定：**PASS**。签名 CLI 的 argv、fail-closed、redaction、三类安装错误码与限制说明均通过；无真实 AGC profile 导致未做真机安装，已在 help/报告如实写明，不阻塞工具本身。
+
+## B13.1 sign-app argv（PASS）
+
+    java -jar hap-sign-tool.jar sign-app -mode localSign       -keyAlias <alias> -keyPwd <pwd> -appCertFile <cert> -profileFile <profile>       -inFile <unsigned.hap> -outFile <signed.hap> -signAlg SHA256withECDSA       -keystoreFile <p12> -keystorePwd <pwd> -compatibleVersion 9
+
+- 30/30 测试逐项断言完整 argv；--sign-alg、--compatible-version 覆盖；非法 alg/version exit 2。
+- 真实 SDK hap-sign-tool.jar 接受 argv（任务卡实测）；无真实 AGC profile 时假 profile 报 11015005，属材料问题，不是 argv 拼装错误。
+
+## B13.2 fail-closed / redaction / 产物（PASS）
+
+- 必填 hap/profile/keystore/cert；空文件/路径不存在/输出与输入相同/--screenshot 或 --report 覆盖输入均 exit 2，不调用 java。
+- 缺 hap-sign-tool.jar（--tool/$HAP_SIGN_TOOL/SDK 自动发现）或 java 均 exit 2；env: 密码变量缺失只提示变量名。
+- 签名 exit 0 但无产物/空产物 exit 1；成功校验输出存在、非空、bytes/sha256；旧产物先删并 warning。
+- 密码只经 env:VAR 推荐路径传入；人类摘要/工具回显中 ***；help 明示 java argv 仍可能被同机进程列表看到。
+
+## B13.3 hdc install / launch / screenshot（PASS）
+
+- install：hdc install -r <signed.hap>；9568320 提示先签名，9568257 提示 AGC profile/信任链，9568276 提示 --bundle 生成 hdc uninstall；9568257 即使 hdc exit0 也按输出错误码失败。
+- install 失败跳过 launch（报告 launch=skipped）；launch 单独可用；aa start -a ability -b bundle；10104001 提示先安装/核对名称。
+- screenshot：snapshot_display + file recv；成功校验本地非空；失败清理空文件。
+- exit 0/1/2 与 report schema 一致；--json/--report 内容一致、无时间戳、相对路径保留。
+
+## B13.4 限制（PASS，如实记录）
+
+- 密码仍在 java argv/进程列表；工具不自动化 AGC 登录、profile 创建、UDID 注册；无 hdc --target（依赖 hdc 当前 target）；profileSigned 默认；未跑 verify-app。
+- 未提供真实 AGC profile/keystore，因此未做真机安装/启动/截图；这是材料限制，不是工具失败。建议后续用真实 AGC 材料跑一次 install+launch 验收。
+
+## B13.5 最终发布建议
+
+- **PASS**（B-13 本地代码范围）。sign-hap 30/30、scoped 451/449/2；argv/fail-closed/redaction/错误码/限制全部符合；无真实 AGC 材料未做真机步骤，已文档化，不阻塞。
+- public docs/推送不在本卡。
+
+## B13.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/sign-hap.test.ts
+    node --test tests/
+    # sign-app argv / env 密码 / 9568320/9568257/9568276 / 截图失败见 tests/sign-hap.test.ts 30 例
+
+
+
 
 
 

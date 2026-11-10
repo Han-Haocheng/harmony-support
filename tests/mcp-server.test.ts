@@ -149,7 +149,7 @@ function isErrorOf(response: RpcResponse): boolean {
 const EXPECTED_TOOLS = [
   'doctor', 'analyze-coupling', 'extract-closure', 'pack-context', 'gen-golden',
   'verify-fidelity', 'adapt-arkts', 'diff-gate', 'explain-errors', 'lint-arkts',
-  'reachability-probe', 'build-hap', 'device-test', 'port', 'docs-metrics', 'stage-case', 'acceptance',
+  'reachability-probe', 'build-hap', 'device-test', 'port', 'docs-metrics', 'stage-case', 'acceptance', 'arkts_query',
 ];
 
 // ---------------------------------------------------------------------------
@@ -177,13 +177,13 @@ test('initialize：未知 protocolVersion 回落到默认版本', async (t) => {
   assert.equal((response.result as Record<string, any>).protocolVersion, '2024-11-05');
 });
 
-test('tools/list：17 个工具，name/description/inputSchema 齐全且与 --help 一致', async (t) => {
+test('tools/list：18 个工具，name/description/inputSchema 齐全且与 --help 一致', async (t) => {
   const client = withServer(t);
   await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   client.notify('notifications/initialized');
   const response = await client.request('tools/list');
   const tools = (response.result as { tools: ToolInfo[] }).tools;
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 18);
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [...EXPECTED_TOOLS].sort());
   for (const tool of tools) {
     assert.ok(tool.description.length > 0, tool.name + ' 缺 description');
@@ -217,6 +217,16 @@ test('tools/list：17 个工具，name/description/inputSchema 齐全且与 --he
   );
   assert.equal(deviceTest.inputSchema.properties.check.type, 'boolean');
   assert.equal(deviceTest.inputSchema.properties.install.type, 'boolean');
+
+  const arktsQuery = toolByName(tools, 'arkts_query');
+  assert.deepEqual(
+    Object.keys(arktsQuery.inputSchema.properties).sort(),
+    ['android', 'help', 'index', 'json', 'kind', 'limit', 'module', 'project', 'query', 'rule', 'sdk'],
+  );
+  assert.equal(arktsQuery.inputSchema.properties.limit.type, 'number');
+  assert.match(arktsQuery.description, /SDK|API/);
+  assert.match(arktsQuery.description, /Android/);
+  assert.match(arktsQuery.description, /不联网/);
 });
 
 // ---------------------------------------------------------------------------
@@ -256,6 +266,69 @@ test('tools/call：verify-fidelity 真实比对 cases/legado，pass=true', async
   const parsed = JSON.parse(textOf(response)) as Record<string, any>;
   assert.equal(parsed.pass, true);
   assert.equal(parsed.fidelityPct, 100);
+});
+
+test('tools/call：arkts_query 查询 SDK 声明 / 规则 / Android 映射（fixture SDK）', async (t) => {
+  const client = withServer(t);
+  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-aq-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sdk = join(dir, 'sdk');
+  mkdirSync(join(sdk, 'ets', 'api'), { recursive: true });
+  writeFileSync(join(sdk, 'ets', 'oh-uni-package.json'), JSON.stringify({
+    apiVersion: '26', platformVersion: '26.0.0', version: '26.0.0.38', releaseType: 'Beta',
+  }), 'utf8');
+  writeFileSync(join(sdk, 'ets', 'api', '@ohos.data.relationalStore.d.ts'), [
+    '/**',
+    ' * The relational database module.',
+    ' * @since 10',
+    ' */',
+    'declare namespace relationalStore {',
+    '  /**',
+    '   * RDB store interface.',
+    '   * @since 10',
+    '   */',
+    '  interface RdbStore {',
+    '    executeSql(sql: string): Promise<void>;',
+    '  }',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const index = join(dir, 'index');
+
+  const query = await client.request('tools/call', {
+    name: 'arkts_query',
+    arguments: { sdk, index, query: 'relationalStore', json: true },
+  });
+  assert.equal(isErrorOf(query), false, textOf(query));
+  const queryReport = JSON.parse(textOf(query)) as Record<string, any>;
+  assert.equal(queryReport.ok, true);
+  assert.equal(queryReport.sdk.platformVersion, '26.0.0');
+  assert.ok(queryReport.index.declarations >= 2);
+  assert.ok(queryReport.results.some((row: Record<string, any>) => row.name === 'relationalStore.RdbStore'));
+
+  const android = await client.request('tools/call', {
+    name: 'arkts_query',
+    arguments: { sdk, index, android: 'RoomDatabase', json: true },
+  });
+  assert.equal(isErrorOf(android), false, textOf(android));
+  const androidReport = JSON.parse(textOf(android)) as Record<string, any>;
+  assert.equal(androidReport.kind, 'android');
+  assert.ok(androidReport.results.some((row: Record<string, any>) => row.harmony === 'relationalStore.RdbStore'));
+
+  const help = await client.request('tools/call', { name: 'arkts_query', arguments: { help: true } });
+  assert.equal(isErrorOf(help), false);
+  assert.match(textOf(help), /--query/);
+
+  // 版本守卫：project compileSdkVersion 与 SDK platformVersion 不一致 → isError
+  const project = join(dir, 'project');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 'build-profile.json5'), '{ "app": { "products": [{ "compileSdkVersion": "25.0.0" }] } }\n', 'utf8');
+  const mismatch = await client.request('tools/call', {
+    name: 'arkts_query',
+    arguments: { sdk, index, project, query: 'relationalStore' },
+  });
+  assert.equal(isErrorOf(mismatch), true);
+  assert.match(textOf(mismatch), /版本不一致/);
 });
 
 test('tools/call gen-golden js-ts：不需要 src，两次 golden 逐字节稳定', async (t) => {

@@ -73,7 +73,23 @@ interface RulesShape {
   weightMap?: Record<string, string>;
   alignMap?: Record<string, string>;
   colorMap?: Record<string, string>;
+  templates?: TemplateRule[];
   manualRules: string[];
+}
+
+interface TemplateRule {
+  id: string;
+  match: { component?: string; construct?: string };
+  emit: string;
+  confidence?: number;
+  container?: boolean;
+  imports?: string[];
+  requires?: string[];
+  manualPoints?: string[];
+}
+
+function templateFor(rules: RulesShape, source: string): TemplateRule | undefined {
+  return (rules.templates ?? []).find((template) => template.match.component === source);
 }
 
 interface ComponentNode {
@@ -180,7 +196,7 @@ function isWithin(child: string, parent: string): boolean {
 function loadRules(): RulesShape {
   if (!isFile(RULES_PATH)) fail('缺少规则文件：' + RULES_PATH);
   const raw = JSON.parse(readFileSync(RULES_PATH, 'utf8')) as RulesShape;
-  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) fail('规则版本不支持：' + String(raw.version));
+  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3 && raw.version !== 4) fail('规则版本不支持：' + String(raw.version));
   if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256)) fail('规则 sha256 非法');
   if (raw.components === undefined || raw.containers === undefined) fail('规则结构不完整');
   return raw;
@@ -428,8 +444,9 @@ function parseComponents(code: string, original: string, bodyStart: number, body
         mappedSources.set(source, (mappedSources.get(source) ?? 0) + 1);
       } else if (rules.unmappedKnown.includes(source)) {
         const depth = depthBefore(code, bodyStart, pos);
+        const tpl = templateFor(rules, source);
         const node: ComponentNode = {
-          source, arkui: '', container: false, depth, pos, label: '', attrs: [], children: [],
+          source, arkui: '', container: tpl !== undefined && tpl.container === true, depth, pos, label: componentLabel(segment), attrs: [], children: [],
           unmapped: true, stubName: 'Stub' + source.replace(/[^A-Za-z0-9_]/g, ''),
         };
         nodes.push(node);
@@ -469,9 +486,51 @@ function buildTree(nodes: ComponentNode[]): ComponentNode[] {
 interface RenderContext {
   states: StateVar[];
   stringCursor: number;
+  usedTemplates: Set<string>;
+  rules: RulesShape;
+}
+
+function renderTemplate(template: TemplateRule, node: ComponentNode, indent: string, ctx: RenderContext): string[] {
+  ctx.usedTemplates.add(template.id);
+  const label = node.label === '' ? node.source : node.label;
+  let stateExpr = 'false';
+  if (template.id === 'app-text-field') {
+    const stringStates = ctx.states.filter((state) => state.type === 'string');
+    const bound = stringStates[ctx.stringCursor % (stringStates.length === 0 ? 1 : stringStates.length)];
+    if (stringStates.length > 0) ctx.stringCursor++;
+    stateExpr = bound === undefined ? "''" : 'this.' + bound.name;
+  }
+  const childLines: string[] = [];
+  for (const child of node.children) {
+    for (const line of renderNode(child, '', ctx)) childLines.push(line);
+  }
+  const out: string[] = [];
+  for (const rawLine of template.emit.split('\n')) {
+    if (rawLine.includes('{{children}}')) {
+      const prefix = rawLine.slice(0, rawLine.indexOf('{{children}}'));
+      for (const line of childLines) out.push(prefix + line);
+      continue;
+    }
+    out.push(rawLine
+      .replace(/\{\{label\}\}/g, escapeArkString(label))
+      .replace(/\{\{name\}\}/g, node.source)
+      .replace(/\{\{args\}\}/g, '')
+      .replace(/\{\{state\}\}/g, stateExpr));
+  }
+  return out.map((line) => (line === '' ? '' : indent + line));
 }
 
 function renderNode(node: ComponentNode, indent: string, ctx: RenderContext): string[] {
+  // 1:N 模板优先：List + items（LazyForEach）、项目复合组件、Scaffold/Sheet/TextField/TopBar
+  const lazyTemplate = (ctx.rules.templates ?? []).find((template) => template.id === 'lazy-list');
+  if (node.arkui === 'List' && lazyTemplate !== undefined && node.children.some((child) => child.forEach === true)) {
+    const itemNodes = node.children.find((child) => child.forEach === true)?.children ?? [];
+    return renderTemplate(lazyTemplate, { ...node, children: itemNodes }, indent, ctx);
+  }
+  const template = templateFor(ctx.rules, node.source);
+  if (template !== undefined && node.arkui !== 'List' && node.forEach !== true) {
+    return renderTemplate(template, node, indent, ctx);
+  }
   if (node.unmapped === true) {
     return [indent + 'this.' + String(node.stubName) + '()'];
   }
@@ -551,11 +610,20 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   const manual: string[] = [];
   const states = parseStates(originalBody, rules, manual);
   const parsed = parseComponents(code, sourceText, primary.bodyStart, primary.bodyEnd, rules);
+  const roots = buildTree(parsed.nodes);
+  const hasLazyList = (nodes: ComponentNode[]): boolean => nodes.some((node) =>
+    (node.arkui === 'List' && node.children.some((child) => child.forEach === true)) || hasLazyList(node.children));
   const forEachCount = parsed.nodes.filter((node) => node.forEach === true).length;
   const verticalScrollCount = parsed.nodes.filter((node) => node.verticalScroll === true).length;
-  if (forEachCount > 0 && !states.some((state) => state.name === 'items')) {
+  const lazyTemplate = (rules.templates ?? []).find((template) => template.id === 'lazy-list');
+  const lazyUsed = lazyTemplate !== undefined && hasLazyList(roots);
+  if (forEachCount > 0 && !lazyUsed && !states.some((state) => state.name === 'items')) {
     states.push({ name: 'items', original: 'items', type: 'string[]', initial: "['示例项 1', '示例项 2']", renamed: false });
     manual.push('ForEach 数据 items 为静态占位（safe rule lazyItems；真实数据未生成）');
+  }
+  if (lazyUsed && !states.some((state) => state.name === 'dataSource')) {
+    states.push({ name: 'dataSource', original: 'dataSource', type: 'BasicDataSource', initial: 'new BasicDataSource()', renamed: false });
+    manual.push('LazyForEach 使用 BasicDataSource stub（示例数据/监听未接真实数据源；IDataSource 需按业务实现）');
   }
   const mappedNodeCount = parsed.nodes.filter((node) => node.unmapped !== true).length;
   if (mappedNodeCount === 0) fail('找到 @Composable 但没有白名单组件可映射：' + primary.name);
@@ -570,7 +638,6 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     launchedEffect: (originalBody.match(/LaunchedEffect\s*\(/g) ?? []).length,
   };
 
-  const roots = buildTree(parsed.nodes);
   const launchedEffects = (maskSource(originalBody).match(/LaunchedEffect\s*\(/g) ?? []).length;
   if (launchedEffects > 0) manual.push('LaunchedEffect ' + launchedEffects + ' 处 → aboutToAppear 占位（未实现协程/延迟状态机）');
   manual.push('嵌套关系由花括号深度启发式推断（未做 Kotlin AST），可能需人工调整');
@@ -581,8 +648,10 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   const structBase = primary.name;
   const structName = /(?:Page|Screen|Sheet|View|Component)$/.test(structBase) ? structBase : structBase + 'Page';
 
-  // v0.2：未映射组件 → @Builder 占位 stub（只保证可编译，不伪造真实 UI）
-  const stubSources = [...parsed.unmappedSources.keys()].sort();
+  // v0.4：有模板的未映射组件走 1:N 展开；没有模板的才生成 @Builder stub
+  const stubSources = [...parsed.unmappedSources.keys()]
+    .filter((source) => templateFor(rules, source) === undefined)
+    .sort();
   const stubBlocks: string[][] = [];
   const stubs: Array<Record<string, unknown>> = [];
   const stubPerComponent = rules.stubLinesPerComponent ?? 4;
@@ -608,15 +677,55 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     manual.push('未映射组件 ' + stubs.length + ' 类 → @Builder stub 占位（可编译；替换为真实 UI 估计 ' + manualLinesEstimate + ' 行）');
   }
 
+  const collectTemplateIds = (nodes: ComponentNode[], ids: Set<string>): void => {
+    for (const node of nodes) {
+      if (node.arkui === 'List' && node.children.some((child) => child.forEach === true)) {
+        if (lazyTemplate !== undefined) ids.add(lazyTemplate.id);
+      } else {
+        const tpl = templateFor(rules, node.source);
+        if (tpl !== undefined) ids.add(tpl.id);
+      }
+      collectTemplateIds(node.children, ids);
+    }
+  };
+  const templateIds = new Set<string>();
+  collectTemplateIds(roots, templateIds);
+  const usedTemplateRules = [...templateIds]
+    .map((id) => (rules.templates ?? []).find((template) => template.id === id))
+    .filter((template): template is TemplateRule => template !== undefined);
+
   const lines: string[] = [];
+  for (const template of usedTemplateRules) {
+    for (const importLine of template.imports ?? []) {
+      const line = importLine.startsWith('import ') ? importLine : 'import ' + importLine;
+      if (!lines.includes(line)) lines.push(line);
+    }
+  }
+  if (lines.length > 0) lines.push('');
   lines.push('/**');
-  lines.push(' * 由 cli/ui-skeleton.ts 生成的 ArkTS 骨架（MVP v0.3；需 build-hap + reachability-probe 门禁）。');
+  lines.push(' * 由 cli/ui-skeleton.ts 生成的 ArkTS 骨架（MVP v0.4；需 build-hap + reachability-probe 门禁）。');
   lines.push(' * 来源：' + relative(process.cwd(), sourcePath));
   lines.push(' * 主 Composable：' + primary.name);
-  lines.push(' * safe rules：Spacer/size/Text 样式/verticalScroll/onClick TODO/items/LaunchedEffect TODO；');
-  lines.push(' * 只做白名单结构映射；未映射组件用 @Builder stub 占位（非真实 UI）；');
+  lines.push(' * 1:N 模板：LazyForEach/Scaffold/Sheet/复合组件展开（结构近似，回调/状态语义不伪造）；');
+  lines.push(' * 未映射且无模板的组件用 @Builder stub 占位（非真实 UI）；');
   lines.push(' * 不承诺像素/行为等价；门禁：build-hap + reachability-probe。');
   lines.push(' */');
+  if (lazyUsed) {
+    lines.push('class BasicDataSource implements IDataSource {');
+    lines.push('  private listeners: DataChangeListener[] = [];');
+    lines.push("  private data: string[] = ['示例项 1', '示例项 2'];");
+    lines.push('  totalCount(): number { return this.data.length; }');
+    lines.push('  getData(index: number): string { return this.data[index]; }');
+    lines.push('  registerDataChangeListener(listener: DataChangeListener): void {');
+    lines.push('    if (this.listeners.indexOf(listener) < 0) { this.listeners.push(listener); }');
+    lines.push('  }');
+    lines.push('  unregisterDataChangeListener(listener: DataChangeListener): void {');
+    lines.push('    const index = this.listeners.indexOf(listener);');
+    lines.push('    if (index >= 0) { this.listeners.splice(index, 1); }');
+    lines.push('  }');
+    lines.push('}');
+    lines.push('');
+  }
   lines.push('@Entry');
   lines.push('@Component');
   lines.push('struct ' + structName + ' {');
@@ -633,9 +742,14 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   lines.push('');
   lines.push('  build() {');
   lines.push('    Column() {');
-  const renderContext: RenderContext = { states, stringCursor: 0 };
+  const renderContext: RenderContext = { states, stringCursor: 0, usedTemplates: new Set<string>(), rules };
   for (const root of roots) {
     for (const line of renderNode(root, '      ', renderContext)) lines.push(line);
+  }
+  for (const template of usedTemplateRules) {
+    for (const point of template.manualPoints ?? []) {
+      if (!manual.includes(point)) manual.push(point);
+    }
   }
   lines.push('    }');
   lines.push("    .width('100%')");
@@ -655,6 +769,18 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     count: safeCounts[rule.id] ?? 0,
   }));
   const pct = total === 0 ? 0 : Math.round((mappedNodes / total) * 1000) / 10;
+  const templateExpandedCount = parsed.unmapped
+    .filter((node) => templateFor(rules, node.source) !== undefined).length;
+  const stubUnmappedCount = unmappedNodes - templateExpandedCount;
+  const expandedConstructs = mappedNodes + templateExpandedCount;
+  const constructPct = total === 0 ? 0 : Math.round((expandedConstructs / total) * 1000) / 10;
+  const templateReport = usedTemplateRules.map((template) => ({
+    id: template.id,
+    component: template.match.component ?? '',
+    confidence: template.confidence ?? 0,
+    emitLines: template.emit.split('\n').length,
+    manualPoints: template.manualPoints ?? [],
+  }));
   const rawLines = sourceText.split('\n').length;
   const sourceLines = sourceText.endsWith('\n') ? rawLines - 1 : rawLines;
   const generatedLines = ets.split('\n').length;
@@ -668,7 +794,8 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   md.push('- 源文件：' + relative(process.cwd(), sourcePath) + '（' + sourceLines + ' 行）');
   md.push('- 主 Composable：' + primary.name + '（取白名单节点最多的函数）');
   md.push('- 生成骨架：' + structName + '.ets（' + generatedLines + ' 行）');
-  md.push('- 节点覆盖：' + mappedNodes + ' / ' + total + '（' + pct + '%）');
+  md.push('- 节点覆盖（旧口径）：' + mappedNodes + ' / ' + total + '（' + pct + '%）');
+  md.push('- 构造覆盖（1:N 展开口径）：' + expandedConstructs + ' / ' + total + '（' + constructPct + '%）；剩余 stub ' + stubUnmappedCount);
   md.push('- 规则：rules/ui-mapping.json version=' + rules.version + ' sha256=' + rules.sha256);
   md.push('');
   md.push('## 状态映射');
@@ -687,6 +814,14 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   md.push('|---|---|---|');
   for (const entry of mappedBySource) md.push('| ' + entry[0] + ' | ' + (rules.components[entry[0]] ?? '?') + ' | ' + entry[1] + ' |');
   md.push('');
+  md.push('## 1:N 模板展开（v0.4）');
+  md.push('');
+  md.push('| 模板 | 置信度 | 模板行 | 人工点 |');
+  md.push('|---|---|---|---|');
+  for (const template of templateReport) {
+    md.push('| ' + template.id + ' | ' + template.confidence + ' | ' + template.emitLines + ' | ' + template.manualPoints.join('；') + ' |');
+  }
+  md.push('');
   md.push('## Safe rules（v0.3，无资源依赖子集）');
   md.push('');
   md.push('| 规则 | 置信度 | 应用次数 |');
@@ -697,7 +832,7 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   md.push('');
   md.push('- 未纳入：' + (rules.excludedRules ?? []).join('；'));
   md.push('');
-  md.push('## 未映射组件（已生成 @Builder stub）');
+  md.push('## 未映射且无模板（已生成 @Builder stub）');
   md.push('');
   if (unmappedBySource.length === 0) md.push('- （无）');
   for (const entry of unmappedBySource) md.push('- ' + entry[0] + ' ×' + entry[1] + '（复合组件/平台 API，人工实现）');
@@ -751,6 +886,13 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     manualLinesEstimate,
     compileFixLinesEstimate: 0,
     safeRules: safeRuleReport,
+    templates: templateReport,
+    constructCoverage: {
+      sourceConstructs: total,
+      expanded: expandedConstructs,
+      stubs: stubUnmappedCount,
+      pct: constructPct,
+    },
     coverage: { nodes: total, mappedNodes, unmappedNodes, pct },
     rules: { version: rules.version, sha256: rules.sha256 },
     sha256: createHash('sha256').update(ets).digest('hex'),

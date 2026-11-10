@@ -44,11 +44,12 @@
  *     "summary": { "filesScanned": n, "filesChanged": n, "options": n, "patches": n,
  *                  "renames": n, "asConst": n, "residuals": n },
  *     "changes":   [ { "file": "a/b.ts", "line": 12, "rule": "constructor-options" } ],
+ *     "importTypeRewrites": [ { "file": "a/b.ts", "line": 3, "specifier": "./types" } ],
  *     "residuals": [ { "file": "a/b.ts", "line": 8, "code": "inline-object-type",
  *                      "hint": "...", "snippet": "static key(element: { ... })" } ]
  *   }
  *
- * changes.rule:      constructor-options | copy-patch | type-rename | type-ref | map-interface | ets-import | extension-rename
+ * changes.rule:      constructor-options | copy-patch | type-rename | type-ref | map-interface | ets-import | extension-rename | import-type
  *                    （extension-rename = 只改扩展名的文件：x.ts → x.ets，line 固定 1，文本未变）
  * residuals.code:    globalThis | as-unknown | any-unknown | indexed-type-access | inline-object-type |
  *                    unsupported-constructor | partial-remaining | as-const-unpaired |
@@ -75,6 +76,8 @@ const RULE_MAP = 'map-interface';
 const RULE_ETS_IMPORT = 'ets-import';
 /** 仅扩展名变化（--ets：x.ts → x.ets，文本未变）；保证 filesChanged 与 changes[] 能对上。 */
 const RULE_EXTENSION_RENAME = 'extension-rename';
+/** --ets：import 的所有绑定都只用于类型位置 → 语句改成 import type。 */
+const RULE_IMPORT_TYPE = 'import-type';
 
 const RESIDUAL_HINTS: Record<string, string> = {
   globalThis: 'ArkTS 禁 globalThis；改成模块级变量 + 宿主注入（参见 cases/legado 的 ReaderPerformanceTimer 修法）',
@@ -89,6 +92,8 @@ const RESIDUAL_HINTS: Record<string, string> = {
   'crossfile-type-ref': '跨文件引用不是 import type 或含值位置用法；这一对没有改（避免改坏），人工处理',
   'rename-uncertain': '文件内有无法判定是类型还是值的用法；这一对没有改（避免把值位置改坏），人工处理',
   'map-keys-unsupported': '对象常量的键不是简单标识符/字符串（或含展开）；无法生成 XMap，人工处理',
+  'import-type-mixed': 'import 里既有仅类型用途、又有值用途的绑定，整句不能改成 import type；拆成 import type { ... } + 值 import',
+  'import-type-inline': 'import 已有内联 type 修饰符或 default+named 混合形态，需人工改成 import type（或拆分），本次未自动改',
 };
 
 const USAGE = [
@@ -1611,6 +1616,82 @@ function rewriteEtsImports(file: FileState): void {
   for (const line of lines) file.changes.push({ rule: RULE_ETS_IMPORT, line });
 }
 
+/**
+ * --ets：把「所有绑定都只用于类型位置」的 import 改成 import type。
+ * - 只看 import 绑定的使用位置（classifyOccurrenceRole 的类型位置白名单，避免把值位置改坏）；
+ * - 绑定里只要出现值/属性访问/不确定用法 → 整句不动；有仅类型绑定 + 值绑定混用 → residual（可审计）；
+ * - 已经有内联 type 或 default+named 形态 → residual（整句改写语法不成立）；
+ * - unused 绑定不动（import type 会抹掉模块求值副作用，保守跳过）。
+ */
+function rewriteImportTypes(file: FileState, rewrites: ImportTypeRewrite[]): void {
+  refreshMask(file);
+  const text = file.text;
+  const mask = file.mask;
+  const analysis = analyzeFileText(text, mask);
+  const importRanges: Array<[number, number]> = analysis.imports.map((info) => [info.stmtStart, info.stmtEnd]);
+  const outsideImports = (index: number): boolean => {
+    for (const range of importRanges) if (index >= range[0] && index < range[1]) return false;
+    return true;
+  };
+  const edits: Edit[] = [];
+  const lines: number[] = [];
+  const residual = (index: number, code: string): void => {
+    file.residuals.push({ line: lineOf(text, index), code, snippet: lineTextAt(text, index).trim().slice(0, 160) });
+  };
+  for (const info of analysis.imports) {
+    if (info.typeOnly || info.kind === 'namespace' || info.bindings.length === 0) continue;
+    const line = lineOf(text, info.stmtStart);
+    if (info.bindings.some((binding) => binding.typeOnly)) {
+      residual(info.stmtStart, 'import-type-inline');
+      continue;
+    }
+    if (info.kind === 'named') {
+      const braceOffset = text.indexOf('{', info.stmtStart);
+      if (braceOffset >= 0 && braceOffset < info.stmtEnd) {
+        const prefix = text.slice(info.stmtStart + 6, braceOffset).trim();
+        if (prefix.endsWith(',')) {
+          residual(info.stmtStart, 'import-type-inline');
+          continue;
+        }
+      }
+    }
+    let typeBindings = 0;
+    let valueBindings = 0;
+    let uncertainBindings = 0;
+    let unusedBindings = 0;
+    for (const binding of info.bindings) {
+      const occurrences = collectIdentifierOccurrences(text, mask, binding.localName).filter(outsideImports);
+      if (occurrences.length === 0) {
+        unusedBindings++;
+        continue;
+      }
+      let hasType = false;
+      let hasValue = false;
+      let hasUncertain = false;
+      for (const index of occurrences) {
+        const role = classifyOccurrenceRole(text, analysis, index, binding.localName);
+        if (role === 'type' || role === 'import-type') hasType = true;
+        else if (role === 'value' || role === 'member' || role === 'import-value') hasValue = true;
+        else hasUncertain = true;
+      }
+      if (hasValue) valueBindings++;
+      else if (hasUncertain) uncertainBindings++;
+      else if (hasType) typeBindings++;
+    }
+    if (typeBindings === info.bindings.length && valueBindings === 0 && uncertainBindings === 0 && unusedBindings === 0) {
+      edits.push({ start: info.stmtStart + 6, end: info.stmtStart + 6, text: ' type' });
+      lines.push(line);
+      rewrites.push({ file: file.rel, line, specifier: info.spec });
+    } else if (typeBindings > 0) {
+      residual(info.stmtStart, 'import-type-mixed');
+    }
+  }
+  if (edits.length === 0) return;
+  file.text = applyEdits(file.text, edits);
+  refreshMask(file);
+  for (const line of lines) file.changes.push({ rule: RULE_IMPORT_TYPE, line });
+}
+
 /* ------------------------------------------------------------------ 残留扫描 */
 
 function overlaps(spans: Span[], index: number): boolean {
@@ -1884,6 +1965,12 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   return { kind: 'run', message: '', options };
 }
 
+interface ImportTypeRewrite {
+  file: string;
+  line: number;
+  specifier: string;
+}
+
 interface Report {
   summary: {
     filesScanned: number;
@@ -1896,6 +1983,7 @@ interface Report {
   };
   changes: ChangeRow[];
   residuals: ResidualRow[];
+  importTypeRewrites: ImportTypeRewrite[];
 }
 
 interface RunResult {
@@ -1925,6 +2013,12 @@ function runAdapt(options: CliOptions): RunResult {
     known.set(rel, state);
   }
 
+  // import type 必须在跨文件改名之前：改名规则只接受 import type 的引用（兼容 + 首次运行即可改到位）
+  const importTypeRewrites: ImportTypeRewrite[] = [];
+  if (options.ets) {
+    for (const file of files) rewriteImportTypes(file, importTypeRewrites);
+  }
+  importTypeRewrites.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line));
   transformAllPairs(files, known);
   for (const file of files) transformClassRules(file);
   if (options.ets) {
@@ -1966,6 +2060,7 @@ function runAdapt(options: CliOptions): RunResult {
     },
     changes,
     residuals,
+    importTypeRewrites,
   };
 
   if (options.report !== '') {
@@ -1985,6 +2080,12 @@ function formatHuman(result: RunResult): string {
       ' renames=' + summary.renames + ' asConst=' + summary.asConst,
   );
   lines.push('改动：' + summary.filesChanged + ' 文件');
+  const rewrites = result.report.importTypeRewrites;
+  if (rewrites.length > 0) {
+    lines.push('import type：' + rewrites.length + ' 处（' +
+      rewrites.slice(0, 5).map((item) => item.file + ':' + item.line).join('，') +
+      (rewrites.length > 5 ? ' …' : '') + '）');
+  }
   lines.push('残留：' + summary.residuals + ' 处（不会自动改；--fail-on-residual 时退出码 3）');
   for (const residual of result.report.residuals.slice(0, 20)) {
     lines.push('  ' + residual.file + ':' + residual.line + '  ' + residual.code + '  ' + residual.snippet);

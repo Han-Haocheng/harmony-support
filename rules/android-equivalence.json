@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "source": "api-mapping.md",
+  "confidence": "measured",
+  "note": "由 cli/arkts-query.ts 从 rules/api-mapping.md 生成；只收录文档里已实测的映射。",
+  "mappings": [
+    {
+      "android": "RoomDatabase",
+      "harmony": "relationalStore.RdbStore",
+      "note": "用 executeSql/querySql 的 Promise 版最省事",
+      "confidence": "measured",
+      "source": "api-mapping.md#数据"
+    },
+    {
+      "android": "@Entity 字段",
+      "harmony": "CREATE TABLE DDL",
+      "note": "Room 实体可脚本转 SQL",
+      "confidence": "measured",
+      "source": "api-mapping.md#数据"
+    },
+    {
+      "android": "SharedPreferences",
+      "harmony": "preferences.getPreferences(context, name)",
+      "note": "记得 flush()",
+      "confidence": "measured",
+      "source": "api-mapping.md#数据"
+    },
+    {
+      "android": "ContentProvider / MediaStore",
+      "harmony": "无直接对应",
+      "note": "走 picker + 沙箱复制",
+      "confidence": "measured",
+      "source": "api-mapping.md#数据"
+    },
+    {
+      "android": "java.io.File",
+      "harmony": "@kit.CoreFileKit 的 fileIo",
+      "note": "kit 导出名是 fileIo，不是 fs",
+      "confidence": "measured",
+      "source": "api-mapping.md#文件与解析"
+    },
+    {
+      "android": "ZipInputStream",
+      "harmony": "zlib.decompressFile",
+      "note": "只能整包解压",
+      "confidence": "measured",
+      "source": "api-mapping.md#文件与解析"
+    },
+    {
+      "android": "XmlPullParser",
+      "harmony": "@kit.ArkTS 的 xml.XmlPullParser",
+      "note": "见 pitfalls",
+      "confidence": "measured",
+      "source": "api-mapping.md#文件与解析"
+    },
+    {
+      "android": "Charset.forName(\"GBK\")",
+      "harmony": "util.TextDecoder.create('gbk')",
+      "note": "入参是 Uint8Array",
+      "confidence": "measured",
+      "source": "api-mapping.md#文件与解析"
+    },
+    {
+      "android": "Activity",
+      "harmony": "UIAbility + windowStage.loadContent",
+      "note": "",
+      "confidence": "measured",
+      "source": "api-mapping.md#ui"
+    },
+    {
+      "android": "Intent 跳转",
+      "harmony": "Navigation + NavPathStack",
+      "note": "router 已废弃",
+      "confidence": "measured",
+      "source": "api-mapping.md#ui"
+    },
+    {
+      "android": "Compose Text",
+      "harmony": "ArkUI Text",
+      "note": "声明式但布局/测量模型不同，**不能自动转**",
+      "confidence": "measured",
+      "source": "api-mapping.md#ui"
+    },
+    {
+      "android": "Compose LazyColumn",
+      "harmony": "List + LazyForEach + IDataSource",
+      "note": "大数据量必须用 LazyForEach",
+      "confidence": "measured",
+      "source": "api-mapping.md#ui"
+    }
+  ]
+}
