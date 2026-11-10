@@ -2,7 +2,7 @@
 
 [Documentation index](README.md) · [简体中文](tools.zh-CN.md)
 
-The repository exposes **19 entrypoints**: 17 TypeScript CLIs in `cli/` plus 2 Node scripts in `scripts/`. All of them run on Node >= 22 with no runtime dependencies and no build step. Every entrypoint supports `--help`; unknown or malformed options exit 2.
+The repository exposes **22 entrypoints**: 20 TypeScript CLIs in `cli/` plus 2 Node scripts in `scripts/`. All of them run on Node >= 22 with no runtime dependencies and no build step. Every entrypoint supports `--help`; unknown or malformed options exit 2.
 
 Reports are deterministic JSON. Unless stated otherwise, `--json` writes the report to stdout and `--report <path>` writes the same report to a file. Paths below use placeholders: `<project>` for a HarmonyOS project, `<sdk>` for the OpenHarmony SDK, `<hvigor>` for the hvigor `node_modules` directory, `<refs>` for external case evidence, and `<case>` for a case directory.
 
@@ -11,6 +11,8 @@ Reports are deterministic JSON. Unless stated otherwise, `--json` writes the rep
 | Entrypoint | Purpose | Key flags | Exit codes |
 |---|---|---|---|
 | `cli/analyze-coupling.ts` | Triage: count source files and lines that are not coupled to the original platform, compute the auto-convertible share, and rank modules. | `--root`, `--lang`, `--top`, `--json`, `--list-langs` | 0 success; 2 usage or no matching files |
+| `cli/triage-boundary.ts` | Boundary-splitting triage of Kotlin files into `splittable-candidate`, `boundary-only`, `ui`, and `not-worth` using platform coupling, dependency surface, UI markers, and size; emits funnel counts and top-N candidates. | `--root`, `--json`/`--md`, `--out`, `--min-lines` (default 100), `--top` (default 8) | 0 success; 1 read/write failure; 2 usage |
+| `cli/assess-conversion.ts` | Four-share conversion assessment (automated / semi-automated / manual / non-convertible) driven by `rules/conversion-share.json`; reports `ruleVersion` and `ruleSha256`; evaluates only, never converts. | `--root`, `--lang` (`jvm`), `--json`/`--md`, `--out` | 0 assessment completed; 1 invariant broken (`unclassified` > 0, the four shares do not sum to 100%, or `automated` exceeds the `analyze-coupling` auto share); 2 usage |
 | `cli/doctor.ts` | 13-point preflight: SDK layout, hvigor, `build-profile.json5`, version strings, `runtimeOS`, `deviceTypes`, entry files, `NODE_HOME`, environment alignment, and case data. | `--project`, `--sdk`, `--hvigor`, `--case`, `--json`, `--report` | 0 no FAIL (WARN allowed); 1 FAIL; 2 usage |
 | `cli/extract-closure.ts` | Extract a minimal dependency closure from an entry. Classifies `include`, `coupled` boundaries, and `test` files; reports unresolved symbols, removable imports, and aliases. | `--root`, `--entry`, `--lang`, `--out`, `--report`, `--json`, `--no-package-complete`, `--no-alias`, `--force` | 0 success; 1 unreadable entry; 2 usage |
 | `cli/pack-context.ts` | Build a deterministic Markdown context pack: file list, signature index without function bodies, `F32:` markers, and fixed-name shards when over `--max-bytes`. | `--closure`, `--lang`, `--out`, `--max-bytes`, `--exclude`, `--no-members`, `--json`, `--report` | 0 success; 1 read failure; 2 usage |
@@ -28,6 +30,7 @@ Notes:
 |---|---|---|---|
 | `cli/verify-fidelity.ts` | Compare golden and actual arrays item by item and scenario by scenario. A scenario present in golden and absent from actual is `MISSING` and fails. | `--golden`, `--actual`, `--key`, `--items`, `--field`, `--json` | 0 100% and no missing; 1 difference or missing; 2 usage |
 | `cli/adapt-arkts.ts` | Deterministic ArkTS codemod for four mechanical patterns: constructor options, copy patches, `as const` declarations, and paired type/const renames. Writes residuals rather than unsafe rewrites. | `--src`, `--out`, `--ets`, `--report`, `--json`, `--fail-on-residual` | 0 success (residual may remain); 1 transformation error; 2 usage; 3 residual with `--fail-on-residual` |
+| `cli/arkts-fix.ts` | High-confidence mechanical repair of `adapt-arkts --ets` output: `as const` object plus `typeof`/`keyof` alias → `enum`; single object-type alias → `interface`. Non-target code is left untouched; zero transforms is still success. | `--src`, `--out`, `--json`, `--report`, `--dry-run`, `--no-obj-type-alias` | 0 success (zero transforms is still success); 1 rule inconsistency or read/write failure; 2 usage |
 | `cli/diff-gate.ts` | Line-level diff between pre- and post-adaptation trees. Classifies hunks as `type-only`, `import-path`, or `needs-review`; zero dependencies. | `--before`, `--after`, `--max`, `--strict`, `--json`, `--report` | 0 no `needs-review`; 3 `needs-review`; 1 with `--strict` or read error; 2 usage |
 | `cli/explain-errors.ts` | Turn hvigor logs or error JSON into rule, `file:line:col`, source excerpt, and remediation anchor. Errors without a position are listed separately. | `--log`, `--root`, `--max`, `--rule`, `--json`, `--report` | 0 read success (even with errors); 2 usage or unparsable input |
 | `cli/lint-arkts.ts` | In-project hvigor build. Counts ERROR plus WARN-level `arkts-*` violations. Cleans build caches by default to prevent `UP-TO-DATE` false passes. | `--project`, `--sdk`, `--hvigor`, `--json`, `--report`, `--log`, `--log-in-project`, `--no-clean` | 0 no ArkTS errors; 1 errors or build failure; 2 usage or missing prerequisite |
@@ -40,7 +43,7 @@ The codemod's two rename-related rules are deliberately narrow: rule 3 only rewr
 | Entrypoint | Purpose | Key flags | Exit codes |
 |---|---|---|---|
 | `cli/build-hap.ts` | Build a HAP through hvigor, keep the full log on disk, and print a short summary. The reference project produces an unsigned HAP because it has no signing configuration. | `--project`, `--mode` (`debug` or `release`), `--sdk`, `--hvigor`, `--log` | 0 `BUILD SUCCESSFUL`; 1 build failure; 2 usage or missing prerequisite |
-| `cli/port.ts` | Run the eight-stage gate machine: `analyze → adapt → diff → fidelity → lint → reach → build → device`. Fixed order, per-stage summary, logs, JSON report. Stops on FAIL unless `--continue`. | `--project`, `--case`, `--src`, `--adapted`, `--actual`, `--sdk`, `--hvigor`, `--stages`, `--report`, `--device`, `--signed-hap`, `--bundle`, `--ability`, `--hdc`, `--json`, `--continue`, `--strict-diff` | 0 no FAIL and no SKIP; 1 any FAIL or SKIP; 2 usage |
+| `cli/port.ts` | Run the nine-stage gate machine: `analyze → adapt → autofix → diff → fidelity → lint → reach → build → device`. `autofix` is opt-in via `--autofix`; the fixed copy only feeds `diff`, while `lint`/`reach`/`build` still use `--project`. Fixed order, per-stage summary, logs, JSON report. Stops on FAIL unless `--continue`. | `--project`, `--case`, `--src`, `--adapted`, `--actual`, `--sdk`, `--hvigor`, `--stages`, `--autofix`, `--no-autofix`, `--arkts-fix-out`, `--report`, `--device`, `--signed-hap`, `--bundle`, `--ability`, `--hdc`, `--json`, `--continue`, `--strict-diff` | 0 no FAIL and no SKIP; 1 any FAIL or SKIP; 2 usage |
 | `cli/case.ts` | Manifest-driven case runner: discovers `cases/*/case.json`, runs the declared stages or the case's own runner, and aggregates the existing gate results. | `--case`, `--stage`, `--list`, `--json`, `--report`, `--update`, `--refs`, `--sdk`, `--hvigor`, `--device`, `--continue`, `--timeout`, `--case-arg` | 0 all PASS/WARN (optional SKIP allowed); 1 FAIL; 2 usage; 3 required stage SKIP without FAIL |
 | `cli/device-test.ts` | Check a device, install and launch a signed HAP, collect hilog, and take a screenshot. Installation failures are mapped to documented error codes and AGC fixes; signing is never bypassed. | `--target`, `--check`, `--hap`, `--install`, `--bundle`, `--ability`, `--screenshot`, `--hilog-filter`, `--json`, `--report`, `--log`, `--timeout`, `--hdc` | 0 all requested steps succeed; 1 any failure or timeout; 2 usage or missing `hdc` |
 
@@ -48,7 +51,8 @@ The codemod's two rename-related rules are deliberately narrow: rule 3 only rewr
 
 Practical notes:
 
-- Without `--device`, `port` runs seven stages. The device stage exists only when `--device <host:port>` is provided.
+- Without `--device` and `--autofix`, `port` runs seven stages; `--autofix` adds the opt-in autofix stage. The device stage exists only when `--device <host:port>` is provided.
+- `autofix` only affects `diff`: it never edits `--project`, so a repaired fixed copy changes the `diff` input, not what `lint`, `reach`, or `build` compile. The stage is `SKIP` when `--adapted` is absent or its directory does not exist, and `FAIL` when `--autofix` is enabled but `cli/arkts-fix.ts` is missing.
 - Without `--signed-hap`, the device stage is check-only. Install and launch require `--signed-hap` and `--bundle`.
 - A `diff` warning (exit 3) is recorded as `WARN` and does not block later stages. `--strict-diff` promotes it to `FAIL`.
 - `lint` and `reach` failures automatically trigger `explain-errors`. The diagnostic is informational; it does not change the stage status.
@@ -97,7 +101,7 @@ reach         build         port          stage         acceptance
 mcp           js-ts-case    device-test   docs-metrics  test
 ```
 
-`js-ts-case` runs `cases/js-ts/run.mjs`. `stage` and `acceptance` map to the two scripts above. `test` runs the Node test suite. The rest map one-to-one to `cli/<name>.ts`. `cli/case.ts` has no npm alias; invoke it directly.
+`js-ts-case` runs `cases/js-ts/run.mjs`. `stage` and `acceptance` map to the two scripts above. `test` runs the Node test suite via `node --test tests/` (scoped to `tests/` so copies under `out/` are not discovered). The rest map one-to-one to `cli/<name>.ts`. `cli/case.ts` has no npm alias; invoke it directly.
 
 ## 7. Conventions
 

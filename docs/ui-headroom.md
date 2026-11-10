@@ -1,5 +1,7 @@
 # UI 可转换性评估（Compose/XML → ArkUI；task-57）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-10。对象：legado app/src/main/java/io/legado/app/ui 与 res/layout。
 > 口径：不喊「UI 能/不能转」，按 **布局/结构树 → 状态/交互/生命周期 → 自定义布局/绘制/动画/手势 → 验证** 四层分别给证据与比例。
 > 关键前提：当前 pipeline 的 fail-closed 依赖 **Node 重放 golden**（gen-golden 两次逐字节一致 + verify-fidelity 100%）；UI 没有这种标量 golden。「能生成骨架」≠「能验证等价」。

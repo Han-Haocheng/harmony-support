@@ -40,20 +40,21 @@ These steps run once per module, before the orchestrated gate sequence.
 
 `extract-closure --out` must be outside `--root` (debugging with `--force` is the only exception); the tool keeps a manifest and removes stale managed files. For JS/TS, relative imports (ESM, CommonJS, dynamic `import()`, directory indexes, extension swaps) and non-relative imports are resolved. Non-relative specifiers are looked up through `tsconfig.json`/`jsconfig.json` `baseUrl` + `paths` first and `vite.config` `resolve.alias` second, by static parsing without `eval`; anything still unresolved becomes `external`. `--no-alias` disables alias resolution.
 
-### 3.2 The eight `port` stages
+### 3.2 The nine `port` stages
 
-`port` runs stages in a fixed order. `--stages` selects a subset but never changes the order. Without `--device`, the default sequence has seven stages.
+`port` runs stages in a fixed order. `--stages` selects a subset but never changes the order. `autofix` is opt-in; without `--device` and `--autofix`, the default sequence has seven stages.
 
 | # | Stage | Tool and input | Passes when | Missing input |
 |---|---|---|---|---|
 | 1 | `analyze` | `analyze-coupling` on `--src` | Analysis completes | `SKIP` when no `--src` |
 | 2 | `adapt` | `adapt-arkts` from `--adapt-src`/`--src` to `--adapted` | No residual, unless `--allow-residuals`; scanning zero files is a failure | `SKIP` when the adapter cannot run |
-| 3 | `diff` | `diff-gate` before/after adaptation | Exit 0 (no `needs-review`) | `SKIP` when inputs are absent |
-| 4 | `fidelity` | `verify-fidelity` on case golden and actual | 100% items and scenarios; no `MISSING` | `SKIP` when the case is absent |
-| 5 | `lint` | `lint-arkts` on `--project` | 0 ERROR + 0 WARN-level `arkts-*` | `SKIP` without SDK or hvigor |
-| 6 | `reach` | `reachability-probe` on `--project` | 0 ERROR + 0 WARN-level `arkts-*` across all modules | `SKIP` without SDK or hvigor |
-| 7 | `build` | `build-hap` on `--project` | `BUILD SUCCESSFUL` | `SKIP` without SDK or hvigor |
-| 8 | `device` | `device-test` | Requested steps succeed; check-only unless a signed HAP is supplied | Opt-in only: absent `--device` leaves the stage out |
+| 3 | `autofix` | `arkts-fix` from the adaptation output to a fixed copy | `arkts-fix` exits 0; zero transforms is still success; when files change, only `diff` uses the fixed copy | Opt-in only: absent `--autofix`; `SKIP` when the adaptation output is absent |
+| 4 | `diff` | `diff-gate` before/after adaptation | Exit 0 (no `needs-review`) | `SKIP` when inputs are absent |
+| 5 | `fidelity` | `verify-fidelity` on case golden and actual | 100% items and scenarios; no `MISSING` | `SKIP` when the case is absent |
+| 6 | `lint` | `lint-arkts` on `--project` | 0 ERROR + 0 WARN-level `arkts-*` | `SKIP` without SDK or hvigor |
+| 7 | `reach` | `reachability-probe` on `--project` | 0 ERROR + 0 WARN-level `arkts-*` across all modules | `SKIP` without SDK or hvigor |
+| 8 | `build` | `build-hap` on `--project` | `BUILD SUCCESSFUL` | `SKIP` without SDK or hvigor |
+| 9 | `device` | `device-test` | Requested steps succeed; check-only unless a signed HAP is supplied | Opt-in only: absent `--device` leaves the stage out |
 
 For `fidelity`, actual data is selected in this order: `--actual`, then a replay through `cases/<case>/replay.ts`, then `<case>/actual.json`. After a `lint` or `reach` failure, `port` automatically runs `explain-errors` and adds a compact diagnostic to the stage summary. That diagnostic does not change the gate result.
 
@@ -147,13 +148,13 @@ Adding a language means filling those hooks, not editing the gate sequence. The 
 |---|---|
 | `cli/` | Deterministic entrypoints shared by humans, CI, and MCP |
 | `adapters/` | Language contracts and coupling rules |
-| `rules/` | ArkTS restrictions, pitfalls, and API mapping |
+| `rules/` | ArkTS restrictions, pitfalls, API mapping, and conversion-share rules |
 | `skills/arkts-port/` | Fixed operating procedure for agents |
 | `cases/` | Reproducible harnesses, goldens, actuals, and case scripts |
 | `scripts/` | External evidence staging and end-to-end acceptance |
 | `templates/` | Harness scaffolds for each language |
 | `tests/` | Node test suite for the CLIs and gates |
-| `docs/` | Architecture, tool reference, and case evidence |
+| `docs/` | Architecture, tool reference, case evidence, and internal analyses |
 
 ## 10. Limits and threats to validity
 

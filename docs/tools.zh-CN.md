@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [English](tools.md)
 
-本仓库共暴露 **19 个入口**：`cli/` 中的 17 个 TypeScript CLI，加上 `scripts/` 中的 2 个 Node 脚本。它们全部运行在 Node >= 22 上，没有运行时依赖，也没有构建步骤。每个入口都支持 `--help`；未知或格式错误的选项以退出码 2 结束。
+本仓库共暴露 **22 个入口**：`cli/` 中的 20 个 TypeScript CLI，加上 `scripts/` 中的 2 个 Node 脚本。它们全部运行在 Node >= 22 上，没有运行时依赖，也没有构建步骤。每个入口都支持 `--help`；未知或格式错误的选项以退出码 2 结束。
 
 报告是确定性的 JSON。除非另有说明，`--json` 会把报告写到 stdout，`--report <path>` 会把同一份报告写入文件。下文的路径使用占位符：`<project>` 表示 HarmonyOS 工程，`<sdk>` 表示 OpenHarmony SDK，`<hvigor>` 表示 hvigor 的 `node_modules` 目录，`<refs>` 表示外部 case 证据，`<case>` 表示 case 目录。
 
@@ -11,6 +11,8 @@
 | 入口 | 用途 | 关键 flag | 退出码 |
 |---|---|---|---|
 | `cli/analyze-coupling.ts` | 分诊：统计未与原平台耦合的源文件数与行数，计算可自动转换占比，并对模块排序。 | `--root`, `--lang`, `--top`, `--json`, `--list-langs` | 0 成功；2 用法错误或无匹配文件 |
+| `cli/triage-boundary.ts` | 对 Kotlin 文件做边界拆分分诊：按平台耦合、依赖面、UI 标记与行数归入 `splittable-candidate`、`boundary-only`、`ui`、`not-worth`，输出漏斗计数与 top-N 候选。 | `--root`, `--json`/`--md`, `--out`, `--min-lines`（默认 100）, `--top`（默认 8） | 0 成功；1 读写失败；2 用法错误 |
+| `cli/assess-conversion.ts` | 四类转换占比评估（automated / semi-automated / manual / non-convertible），规则来自 `rules/conversion-share.json`；报告 `ruleVersion` 与 `ruleSha256`；只评估，绝不转换。 | `--root`, `--lang`（`jvm`）, `--json`/`--md`, `--out` | 0 评估完成；1 不变量被破坏（`unclassified` > 0、四类合计不等于 100%，或 `automated` 超出 `analyze-coupling` 的 auto 占比）；2 用法错误 |
 | `cli/doctor.ts` | 13 项预检：SDK 布局、hvigor、`build-profile.json5`、版本字符串、`runtimeOS`、`deviceTypes`、入口文件、`NODE_HOME`、环境对齐以及 case 数据。 | `--project`, `--sdk`, `--hvigor`, `--case`, `--json`, `--report` | 0 无 FAIL（允许 WARN）；1 FAIL；2 用法错误 |
 | `cli/extract-closure.ts` | 从入口提取最小依赖闭包。将文件归类为 `include`、`coupled` 边界与 `test` 文件；报告未解析符号、可移除导入与别名。 | `--root`, `--entry`, `--lang`, `--out`, `--report`, `--json`, `--no-package-complete`, `--no-alias`, `--force` | 0 成功；1 入口不可读；2 用法错误 |
 | `cli/pack-context.ts` | 构建确定性的 Markdown 上下文包：文件清单、不含函数体的签名索引、`F32:` 标记，以及超过 `--max-bytes` 时按固定名称分片。 | `--closure`, `--lang`, `--out`, `--max-bytes`, `--exclude`, `--no-members`, `--json`, `--report` | 0 成功；1 读取失败；2 用法错误 |
@@ -28,6 +30,7 @@
 |---|---|---|---|
 | `cli/verify-fidelity.ts` | 逐项、逐场景比较 golden 与 actual 数组。golden 中存在而 actual 中缺失的场景记为 `MISSING` 并判定失败。 | `--golden`, `--actual`, `--key`, `--items`, `--field`, `--json` | 0 100% 且无缺失；1 有差异或缺失；2 用法错误 |
 | `cli/adapt-arkts.ts` | 针对四类机械模式的确定性 ArkTS codemod：构造函数选项、copy 补丁、`as const` 声明，以及成对的 type/const 重命名。它写出残留，而不是不安全的改写。 | `--src`, `--out`, `--ets`, `--report`, `--json`, `--fail-on-residual` | 0 成功（可能仍有残留）；1 转换错误；2 用法错误；3 在 `--fail-on-residual` 下存在残留 |
+| `cli/arkts-fix.ts` | 对 `adapt-arkts --ets` 产物做高置信机械修复：`as const` 对象加 `typeof`/`keyof` 别名 → `enum`；单个对象类型别名 → `interface`。非目标代码保持不动；零命中仍算成功。 | `--src`, `--out`, `--json`, `--report`, `--dry-run`, `--no-obj-type-alias` | 0 成功（零命中仍算成功）；1 规则内部不一致或读写失败；2 用法错误 |
 | `cli/diff-gate.ts` | 适配前后两棵目录树的行级 diff。将 hunk 归类为 `type-only`、`import-path` 或 `needs-review`；零依赖。 | `--before`, `--after`, `--max`, `--strict`, `--json`, `--report` | 0 无 `needs-review`；3 存在 `needs-review`；1 在 `--strict` 下或读取错误；2 用法错误 |
 | `cli/explain-errors.ts` | 把 hvigor 日志或错误 JSON 转成规则、`file:line:col`、源码摘录与修复锚点。没有位置的错误单独列出。 | `--log`, `--root`, `--max`, `--rule`, `--json`, `--report` | 0 读取成功（即使存在错误）；2 用法错误或输入无法解析 |
 | `cli/lint-arkts.ts` | 在工程内执行 hvigor 构建。统计 ERROR 加上 WARN 级 `arkts-*` 违规。默认清理构建缓存，以避免 `UP-TO-DATE` 造成的假通过。 | `--project`, `--sdk`, `--hvigor`, `--json`, `--report`, `--log`, `--log-in-project`, `--no-clean` | 0 无 ArkTS 错误；1 有错误或构建失败；2 用法错误或缺少前置条件 |
@@ -40,7 +43,7 @@ codemod 中两条与重命名相关的规则刻意保持狭窄：规则 3 只改
 | 入口 | 用途 | 关键 flag | 退出码 |
 |---|---|---|---|
 | `cli/build-hap.ts` | 通过 hvigor 构建 HAP，将完整日志留在磁盘上，并打印简短摘要。参考工程没有签名配置，因此产出未签名的 HAP。 | `--project`, `--mode`（`debug` 或 `release`）, `--sdk`, `--hvigor`, `--log` | 0 `BUILD SUCCESSFUL`；1 构建失败；2 用法错误或缺少前置条件 |
-| `cli/port.ts` | 运行八阶段门禁机：`analyze → adapt → diff → fidelity → lint → reach → build → device`。固定顺序、逐阶段摘要、日志、JSON 报告。遇到 FAIL 即停止，除非指定 `--continue`。 | `--project`, `--case`, `--src`, `--adapted`, `--actual`, `--sdk`, `--hvigor`, `--stages`, `--report`, `--device`, `--signed-hap`, `--bundle`, `--ability`, `--hdc`, `--json`, `--continue`, `--strict-diff` | 0 无 FAIL 且无 SKIP；1 任一 FAIL 或 SKIP；2 用法错误 |
+| `cli/port.ts` | 运行九阶段门禁机：`analyze → adapt → autofix → diff → fidelity → lint → reach → build → device`。`autofix` 需 `--autofix` 显式启用；fixed 副本只供 `diff`，`lint`/`reach`/`build` 仍按 `--project`。固定顺序、逐阶段摘要、日志、JSON 报告。遇到 FAIL 即停止，除非指定 `--continue`。 | `--project`, `--case`, `--src`, `--adapted`, `--actual`, `--sdk`, `--hvigor`, `--stages`, `--autofix`, `--no-autofix`, `--arkts-fix-out`, `--report`, `--device`, `--signed-hap`, `--bundle`, `--ability`, `--hdc`, `--json`, `--continue`, `--strict-diff` | 0 无 FAIL 且无 SKIP；1 任一 FAIL 或 SKIP；2 用法错误 |
 | `cli/case.ts` | 清单驱动的 case runner：发现 `cases/*/case.json`，按清单跑 stages 或委托 case 自带 runner，聚合现有门禁结果。 | `--case`、`--stage`、`--list`、`--json`、`--report`、`--update`、`--refs`、`--sdk`、`--hvigor`、`--device`、`--continue`、`--timeout`、`--case-arg` | 0 全 PASS/WARN（允许 optional SKIP）；1 FAIL；2 用法错误；3 无 FAIL 但必需 stage 因外部前置缺失 SKIP |
 | `cli/device-test.ts` | 检查设备、安装并启动签名 HAP、采集 hilog 并截图。安装失败会映射到已记录的错误码与 AGC 修复方法；签名从不被绕过。 | `--target`, `--check`, `--hap`, `--install`, `--bundle`, `--ability`, `--screenshot`, `--hilog-filter`, `--json`, `--report`, `--log`, `--timeout`, `--hdc` | 0 所有请求步骤成功；1 任一步骤失败或超时；2 用法错误或缺少 `hdc` |
 
@@ -48,7 +51,8 @@ codemod 中两条与重命名相关的规则刻意保持狭窄：规则 3 只改
 
 实践提示：
 
-- 不带 `--device` 时，`port` 运行七个阶段。仅当提供 `--device <host:port>` 时才会出现 device 阶段。
+- 不带 `--device` 且不带 `--autofix` 时，`port` 运行七个阶段；`--autofix` 会增加可选的 autofix 阶段。仅当提供 `--device <host:port>` 时才会出现 device 阶段。
+- `autofix` 只影响 `diff`：它从不修改 `--project`，因此修复后的 fixed 副本改变的是 `diff` 的输入，而不是 `lint`、`reach`、`build` 所编译的内容。缺少 `--adapted` 或其目录不存在时该阶段为 `SKIP`；已启用 `--autofix` 但缺少 `cli/arkts-fix.ts` 时为 `FAIL`。
 - 不带 `--signed-hap` 时，device 阶段只做检查。安装与启动需要 `--signed-hap` 与 `--bundle`。
 - `diff` 警告（退出码 3）记为 `WARN`，不会阻塞后续阶段。`--strict-diff` 会将其提升为 `FAIL`。
 - `lint` 与 `reach` 失败会自动触发 `explain-errors`。该诊断仅供参考，不会改变阶段状态。
@@ -97,7 +101,7 @@ reach         build         port          stage         acceptance
 mcp           js-ts-case    device-test   docs-metrics  test
 ```
 
-`js-ts-case` 运行 `cases/js-ts/run.mjs`。`stage` 与 `acceptance` 映射到上面两个脚本。`test` 运行 Node 测试套件。其余脚本与 `cli/<name>.ts` 一一对应。`cli/case.ts` 没有 npm 别名；请直接调用。
+`js-ts-case` 运行 `cases/js-ts/run.mjs`。`stage` 与 `acceptance` 映射到上面两个脚本。`test` 通过 `node --test tests/` 运行 Node 测试套件（范围限定在 `tests/`，因此 `out/` 下的副本不会被发现）。其余脚本与 `cli/<name>.ts` 一一对应。`cli/case.ts` 没有 npm 别名；请直接调用。
 
 ## 7. 约定
 

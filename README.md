@@ -17,7 +17,7 @@ arkts-port does not promise one-click APK-to-HAP conversion. It makes each migra
 
 ## What you get
 
-- **Zero-dependency deterministic CLIs.** 19 entrypoints (17 `cli/*.ts` + 2 scripts) and 20 npm scripts run directly on Node >= 22, with no build step and no runtime dependencies.
+- **Zero-dependency deterministic CLIs.** 22 entrypoints (20 `cli/*.ts` + 2 scripts) and 20 npm scripts run directly on Node >= 22, with no build step and no runtime dependencies.
 - **A golden baseline or no result.** `gen-golden` runs the original twice and writes a baseline only when both runs are byte-identical; `verify-fidelity` requires 100% item and scenario equality.
 - **Two-phase conversion.** Kotlin/Java or JS/TS is first represented as runnable TypeScript, then adapted to ArkTS. The executable intermediate layer is what makes behavioral comparison possible.
 - **Fail-closed gates.** WARN-level `arkts-*` diagnostics count as errors, missing fidelity scenarios fail, adaptation residuals fail unless explicitly waived, and lint rebuilds cleanly to avoid cache-driven false passes.
@@ -33,9 +33,9 @@ upstream source (Kotlin/Java, JS/TS)
   │ analyze-coupling → extract-closure → pack-context → gen-golden
   │ semantic transcript in TypeScript → verify-fidelity (100%)
   ▼
-port — eight stages in fixed order
-  analyze → adapt → diff → fidelity → lint → reach → build → device*
-  (* opt-in: requires --device; install also requires a signed HAP)
+port — nine stages in fixed order (autofix opt-in)
+  analyze → adapt → autofix* → diff → fidelity → lint → reach → build → device*
+  (* autofix requires --autofix; device requires --device; install also requires a signed HAP)
   ▼
 unsigned HAP, or a signed HAP installed and launched on a device
 ```
@@ -76,10 +76,10 @@ node cli/port.ts --device <device>:<port> --signed-hap <signed.hap> \
 
 Every tool supports `--help`. Full flags, report fields, and exit codes are in [docs/tools.md](docs/tools.md).
 
-- **Triage and environment:** `analyze-coupling`, `doctor`.
+- **Triage and environment:** `analyze-coupling`, `triage-boundary`, `assess-conversion`, `doctor`.
 - **Closure and context:** `extract-closure`, `pack-context`.
 - **Baselines and fidelity:** `gen-golden`, `verify-fidelity`.
-- **Adaptation and diagnostics:** `adapt-arkts`, `diff-gate`, `explain-errors`.
+- **Adaptation and diagnostics:** `adapt-arkts`, `arkts-fix`, `diff-gate`, `explain-errors`.
 - **Gates and build:** `lint-arkts`, `reachability-probe`, `build-hap`, `port`.
 - **Evidence and device:** `case`, `docs-metrics`, `device-test`, `stage-case`, `acceptance`.
 - **Agent interface:** `mcp-server` (17 tools).
@@ -111,7 +111,7 @@ The case READMEs under [cases/](cases/) are Chinese-only; the table above is the
 ## Status and boundaries
 
 - Node >= 22 is required (validated on 26.13.0); the CLIs have no runtime dependencies.
-- 19 entrypoints (17 `cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: 282 tests, 280 passing, 2 skipped. `docs-metrics --check` reports 0 mismatches.
+- 22 entrypoints (20 `cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: 322 tests, 320 passing, 2 skipped. `docs-metrics --check` reports 0 mismatches.
 - The JVM legado case exercises the full chain end to end. JS/TS is validated at mechanism scale (`cases/js-ts`) and at 3.3k-line scale (`cases/js-ts-yoga`). Dart, C/C++, and Swift have adapter contracts but no end-to-end module validation; C/C++ is restricted to pure algorithm libraries.
 - Only modules that can produce a runnable golden baseline are in scope. UI, layout, gesture, and rendering code are rewritten by hand, not transpiled.
 - ArkTS behavior is compile-gated on the ArkTS side; semantic equivalence is proven on the TypeScript side. The device stage verifies installation, launch, and screens on a real device, not rendering equivalence.

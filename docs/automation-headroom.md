@@ -1,5 +1,7 @@
 # 自动化提升空间评估（task-50；task-54 按 task-51 实测修正）
 
+[文档索引](README.md)
+
 > 只分析，不写实现。审计日期：2026-11-10。范围：`cases/legado`、`cases/js-ts`、`cases/js-ts-yoga` 与本地候选源码；不修改 README/公开 docs/GitHub。
 > 方法：复跑 `analyze-coupling`、`reachability-probe` 报告、既有 `cases/*` 证据；对本机 3 个案例的 315 条 ArkTS 违规做规则归一；对 legado 1,524 个 coupled 文件做 API token 频次与行级统计（内联 Node 分析，未落脚本）。
 > **修订（2026-11-10，task-54）**：按 task-51 的 `cli/arkts-fix.ts` 实测修正 Top 1——yoga **136→12**（-91.2%，22 处变换）、legado **0 命中**；原「legado 人工点 4→0-2」不成立。

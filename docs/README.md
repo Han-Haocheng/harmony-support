@@ -8,7 +8,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | 文档 / Doc | English | 中文 | 讲什么 / What it covers |
 |---|---|---|---|
 | 架构 / Architecture | [architecture.md](architecture.md) | [architecture.zh-CN.md](architecture.zh-CN.md) | 阶段模型、两段式设计、fail-closed 规则、确定性与边界。 / Stage model, two-phase design, fail-closed rules, determinism, and limits. |
-| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 19 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 19 entrypoints. |
+| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 22 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 22 entrypoints. |
 | 案例证据 / Case evidence | [cases.md](cases.md) | [cases.zh-CN.md](cases.zh-CN.md) | 三个案例的可复跑证据与许可边界。 / Reproducible evidence and licensing boundaries for the three cases. |
 
 ## 设计与分析（内部）/ Design & analysis (internal)
@@ -21,6 +21,8 @@ The root README only lists entry points; the complete documentation lives here. 
 | js-ts 规模化候选 / JS-TS scale candidates | — | [js-ts-scale-candidates.md](js-ts-scale-candidates.md) | 规模化候选筛选与 yoga-layout 选型。 / Scale-candidate scan and the yoga-layout selection. |
 | 工具化 backlog / Tooling backlog | — | [tooling-backlog.md](tooling-backlog.md) | 工具清单、token 估算与剩余工程。 / Tool inventory, token estimates, and remaining work. |
 | 独立复核报告 / Independent review | — | [review-report.md](review-report.md) | 阶段 A 的复跑证据与数字口径复核。 / Re-run evidence and metric audit for phase A. |
+| 自动化提升空间 / Automation headroom | — | [automation-headroom.md](automation-headroom.md) | task-50/51/54 的自动化提升空间评估：口径澄清、arkts-fix 实测、边界拆分试点与 Top 2。 / Automation headroom assessment: metric clarifications, measured arkts-fix, boundary-split pilot, and top 2. |
+| UI 可转换性 / UI headroom | — | [ui-headroom.md](ui-headroom.md) | Compose/XML → ArkUI 的四层口径、比例证据与 Go/No-Go。 / Four-layer Compose/XML-to-ArkUI convertibility assessment, ratio evidence, and go/no-go. |
 
 ## 支撑文档 / Supporting docs
 
@@ -31,6 +33,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | ArkTS 限制 / ArkTS restrictions | [arkts-restrictions.en.md](../rules/arkts-restrictions.en.md) | [arkts-restrictions.md](../rules/arkts-restrictions.md) | ArkTS 严格模式限制与 codemod 覆盖范围。 / ArkTS strict-mode rules and codemod coverage. |
 | API 映射 / API mapping | [api-mapping.en.md](../rules/api-mapping.en.md) | [api-mapping.md](../rules/api-mapping.md) | 已实测的 Android → HarmonyOS API 映射。 / Measured Android-to-HarmonyOS API mappings. |
 | 踩坑清单 / Pitfalls | [pitfalls.en.md](../rules/pitfalls.en.md) | [pitfalls.md](../rules/pitfalls.md) | 构建工具链与类型检查的坑。 / Build-toolchain and type-checking pitfalls. |
+| 转换占比规则 / Conversion-share rules | — | [conversion-share.json](../rules/conversion-share.json) | 四类转换占比（automated/semi-automated/manual/non-convertible）的规则与版本。 / Rules and version for the four conversion shares. |
 | Agent 流程 / Agent workflow | [SKILL.en.md](../skills/arkts-port/SKILL.en.md) | [SKILL.md](../skills/arkts-port/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
 
 ## 案例与交接 / Cases and handoff

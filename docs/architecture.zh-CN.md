@@ -40,20 +40,21 @@ arkts-port 把源码模块迁移到 HarmonyOS ArkTS。它围绕一个不变量�
 
 `extract-closure --out` 必须位于 `--root` 之外（用 `--force` 调试是唯一例外）；工具会维护清单并删除过期的受管文件。对 JS/TS，相对导入（ESM、CommonJS、动态 `import()`、目录索引、扩展名替换）与非相对导入都会被解析。非相对说明符先通过 `tsconfig.json`/`jsconfig.json` 的 `baseUrl` + `paths`、再通过 `vite.config` 的 `resolve.alias` 查找，采用静态解析，不使用 `eval`；仍然无法解析的一律归为 `external`。`--no-alias` 会关闭别名解析。
 
-### 3.2 `port` 的八个阶段
+### 3.2 `port` 的九个阶段
 
-`port` 以固定顺序运行各阶段。`--stages` 可以选择子集，但从不改变顺序。不带 `--device` 时，默认序列为七个阶段。
+`port` 以固定顺序运行各阶段。`--stages` 可以选择子集，但从不改变顺序。`autofix` 需显式启用；不带 `--device` 与 `--autofix` 时，默认序列为七个阶段。
 
 | # | 阶段 | 工具与输入 | 通过条件 | 缺少输入时 |
 |---|---|---|---|---|
 | 1 | `analyze` | 对 `--src` 运行 `analyze-coupling` | 分析完成 | 没有 `--src` 时为 `SKIP` |
 | 2 | `adapt` | 从 `--adapt-src`/`--src` 到 `--adapted` 运行 `adapt-arkts` | 无残留，除非指定 `--allow-residuals`；扫描到零个文件即为失败 | 适配器无法运行时为 `SKIP` |
-| 3 | `diff` | 在适配前后运行 `diff-gate` | 退出码 0（无 `needs-review`） | 输入缺失时为 `SKIP` |
-| 4 | `fidelity` | 对 case 的 golden 与 actual 运行 `verify-fidelity` | 条目与场景 100%；无 `MISSING` | case 不存在时为 `SKIP` |
-| 5 | `lint` | 对 `--project` 运行 `lint-arkts` | 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
-| 6 | `reach` | 对 `--project` 运行 `reachability-probe` | 所有模块 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
-| 7 | `build` | 对 `--project` 运行 `build-hap` | `BUILD SUCCESSFUL` | 没有 SDK 或 hvigor 时为 `SKIP` |
-| 8 | `device` | `device-test` | 请求的步骤成功；除非提供签名 HAP，否则只做检查 | 仅按需启用：没有 `--device` 时该阶段不出现 |
+| 3 | `autofix` | 从适配产物运行 `arkts-fix` 到修复副本 | `arkts-fix` 退出码 0；零命中仍算成功；有修复时仅 `diff` 使用 fixed 副本 | 仅按需启用：没有 `--autofix` 时该阶段不出现；适配产物缺失时为 `SKIP` |
+| 4 | `diff` | 在适配前后运行 `diff-gate` | 退出码 0（无 `needs-review`） | 输入缺失时为 `SKIP` |
+| 5 | `fidelity` | 对 case 的 golden 与 actual 运行 `verify-fidelity` | 条目与场景 100%；无 `MISSING` | case 不存在时为 `SKIP` |
+| 6 | `lint` | 对 `--project` 运行 `lint-arkts` | 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
+| 7 | `reach` | 对 `--project` 运行 `reachability-probe` | 所有模块 0 ERROR + 0 WARN 级 `arkts-*` | 没有 SDK 或 hvigor 时为 `SKIP` |
+| 8 | `build` | 对 `--project` 运行 `build-hap` | `BUILD SUCCESSFUL` | 没有 SDK 或 hvigor 时为 `SKIP` |
+| 9 | `device` | `device-test` | 请求的步骤成功；除非提供签名 HAP，否则只做检查 | 仅按需启用：没有 `--device` 时该阶段不出现 |
 
 对 `fidelity`，actual 数据按以下顺序选取：`--actual`，然后通过 `cases/<case>/replay.ts` 重放，最后是 `<case>/actual.json`。`lint` 或 `reach` 失败后，`port` 会自动运行 `explain-errors`，并在阶段摘要中加入精简诊断。该诊断不改变门禁结果。
 
@@ -147,13 +148,13 @@ legado case 测量了这一差距：
 |---|---|
 | `cli/` | 供人类、CI 与 MCP 共用的确定性入口 |
 | `adapters/` | 语言契约与耦合规则 |
-| `rules/` | ArkTS 限制、陷阱与 API 映射 |
+| `rules/` | ArkTS 限制、陷阱、API 映射与 conversion-share 规则 |
 | `skills/arkts-port/` | 给 agent 的固定操作流程 |
 | `cases/` | 可复现的 harness、golden、actual 与 case 脚本 |
 | `scripts/` | 外部证据暂存与端到端验收 |
 | `templates/` | 各语言的 harness 脚手架 |
 | `tests/` | CLI 与门禁的 Node 测试套件 |
-| `docs/` | 架构、工具参考与 case 证据 |
+| `docs/` | 架构、工具参考、case 证据与内部分析 |
 
 ## 10. 局限与有效性威胁
 
