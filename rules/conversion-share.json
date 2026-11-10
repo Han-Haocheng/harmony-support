@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "description": "四类转换占比评估规则（确定性、可审计；只评估不转换）。改规则请升 version。",
+  "version": "1.1.0",
+  "description": "四类转换占比评估规则（确定性、可审计；只评估不转换）。v1.1：新增 conservative profile（默认），broad 保留 v1.0 口径作对照；改规则请升 version。",
   "languages": {
     "jvm": {
       "extensions": [
@@ -314,6 +314,290 @@
             "无 android/androidx/com.google.android/dagger/kotlinx.coroutines import 的非 UI 文件",
             "仅用 java.*/kotlin.*/项目内部依赖的算法、解析、数据结构代码"
           ]
+        }
+      },
+      "conservative": {
+        "definition": "独立子智能体严格口径的保守评估：A 纯逻辑、S 有界边界、M 人工移植、N 严格不可转；宽口径 broad 保留作对照。",
+        "denominator": {
+          "includeTestVariants": true,
+          "productionOnlyPathRules": [
+            {
+              "id": "test-variant",
+              "regex": "(^|/)src/(testComic|androidTestComic)/",
+              "reason": "test-macrobenchmark"
+            },
+            {
+              "id": "baseline-profile",
+              "regex": "(^|/)baselineProfile/",
+              "reason": "test-macrobenchmark"
+            }
+          ],
+          "note": "默认分母 2,108/404,343（含 testComic/androidTestComic 13 文件/1,378 行 + baselineProfile 2 文件/210 行）；--production-only 再排除 baselineProfile，2,093/402,755；XML 单列、不进分母。与 broad 的差异：broad 额外排除 test-variant，故 2,095/402,965。"
+        },
+        "reference": {
+          "source": "out/conversion-share/REPORT.md + numbers.json（独立子智能体严格口径，任务卡转录）",
+          "capturedAt": "2026-11-10",
+          "denominator": {
+            "files": 2108,
+            "lines": 404343
+          },
+          "productionOnly": {
+            "files": 2093,
+            "lines": 402755
+          },
+          "categories": {
+            "automated": {
+              "files": 385,
+              "lines": 27577,
+              "percent": 6.82
+            },
+            "semiAutomated": {
+              "files": 423,
+              "lines": 50571,
+              "percent": 12.51
+            },
+            "manual": {
+              "files": 1235,
+              "lines": 315932,
+              "percent": 78.13
+            },
+            "nonConvertible": {
+              "files": 65,
+              "lines": 10263,
+              "percent": 2.54
+            }
+          },
+          "tolerancePt": 0.5,
+          "note": "REPORT.md/numbers.json 在当前工作区已被清理，数字按任务卡转录；运行目录内若存在 numbers.json 则优先读取，否则用本 reference。差异文件 top N 仅能给出本工具侧样本（子智能体逐文件标签不可得）。"
+        },
+        "categories": {
+          "nonConvertible": {
+            "definition": "严格 N0：Rhino/JS 引擎、JNI/Cronet/libarchive、JVM test/macrobenchmark；不含 Ktor/Android 组件/vendored 库移植",
+            "confidence": 0.9,
+            "samples": [
+              "modules/rhino/**：Rhino JS 引擎模块",
+              "System.loadLibrary / external fun：JNI",
+              "org.chromium.net / libarchive：Cronet 与解压 native",
+              "src/testComic、src/androidTestComic、baselineProfile：JVM test/macrobenchmark"
+            ]
+          },
+          "manual": {
+            "definition": "UI/Compose/View/Activity/Fragment/ViewModel/生命周期/服务/绘制/动画/WebView/media/引擎/vendored 库移植；人工重写但可行",
+            "confidence": 0.9,
+            "samples": [
+              "androidx.compose / @Composable：ArkUI 重写",
+              "service/**、media/**：后台/媒体能力重写",
+              "app/lib/**、modules/book/**：vendored 库移植"
+            ]
+          },
+          "semiAutomated": {
+            "definition": "非 UI 有界 adapter/boundary：Room/DAO/entity、prefs/settings、窄 repo/usecase、file/context/uri、窄 help、UI 包内窄 support；vendored/复杂引擎不算 S；S 是边界拆分候选，不代表已实现半自动",
+            "confidence": 0.65,
+            "samples": [
+              "data/dao、data/entities、data/repository：Room/DAO/entity 与窄 repo",
+              "help/config、settings、utils：prefs/settings 与 file/context/uri 边界",
+              "ui/** 内非 UI 的窄 support；domain/gateway 接口"
+            ]
+          },
+          "automated": {
+            "definition": "纯逻辑/数据：无 android/androidx/compose、无 java.io/zip/crypto、无三方运行时依赖、无 coroutines、无 UI/生命周期；annotation-only 平台 import 可 A",
+            "confidence": 0.8,
+            "disclaimer": "能力上限：由 conservative 静态规则判定，不代表该文件已实际移植/编译/通过 golden 验证；与子智能体严格口径对齐仍允许 ±0.5pt 行占比误差。",
+            "samples": [
+              "无平台 import 的算法/解析/数据结构",
+              "annotation-only 平台 import 的纯数据类",
+              "仅用 java.*/kotlin.*/项目内部依赖的纯逻辑"
+            ]
+          }
+        },
+        "rules": {
+          "nonConvertible": {
+            "pathRules": [
+              {
+                "id": "test-variant",
+                "regex": "(^|/)src/(testComic|androidTestComic)/"
+              },
+              {
+                "id": "baseline-profile",
+                "regex": "(^|/)baselineProfile/"
+              },
+              {
+                "id": "rhino-module",
+                "regex": "(^|/)modules/rhino/"
+              },
+              {
+                "id": "libarchive-wrapper",
+                "regex": "(^|/)utils/ArchiveUtils\\.kt$"
+              },
+              {
+                "id": "js-engine-bridge",
+                "regex": "(^|/)help/JsExtensions\\.kt$"
+              }
+            ],
+            "importRules": [
+              {
+                "id": "cronet",
+                "regex": "^org\\.chromium\\.(net|cronet)"
+              },
+              {
+                "id": "libarchive",
+                "regex": "libarchive"
+              }
+            ],
+            "contentRules": [
+              {
+                "id": "jni-load-library",
+                "regex": "\\bSystem\\.loadLibrary\\b"
+              },
+              {
+                "id": "jni-external-fun",
+                "regex": "\\bexternal\\s+fun\\b"
+              }
+            ],
+            "rhinoImportRule": {
+              "id": "rhino-import",
+              "regex": "^org\\.mozilla\\.javascript\\."
+            },
+            "rhinoExceptionPathRules": [
+              {
+                "id": "service",
+                "regex": "(^|/)service/"
+              },
+              {
+                "id": "media",
+                "regex": "(^|/)(media|audio|tts|exoplayer|player|readaloud)/"
+              }
+            ]
+          },
+          "automated": {
+            "pathExcludeRules": [
+              {
+                "id": "vendored-font-parser",
+                "regex": "(^|/)model/analyzeRule/QueryTTF\\.java$"
+              }
+            ],
+            "blockedImportRules": [
+              {
+                "id": "java-io",
+                "regex": "^java\\.io\\."
+              },
+              {
+                "id": "java-zip",
+                "regex": "^java\\.util\\.zip\\.|^java\\.util\\.jar\\."
+              },
+              {
+                "id": "java-nio-file",
+                "regex": "^java\\.nio\\.file\\."
+              },
+              {
+                "id": "java-crypto",
+                "regex": "^javax\\.crypto\\.|^java\\.security\\.|^javax\\.net\\.ssl\\."
+              },
+              {
+                "id": "coroutines",
+                "regex": "^kotlinx\\.coroutines\\."
+              }
+            ],
+            "platformImportRules": [
+              {
+                "id": "android",
+                "regex": "^android\\."
+              },
+              {
+                "id": "androidx",
+                "regex": "^androidx\\."
+              },
+              {
+                "id": "google-android",
+                "regex": "^com\\.google\\.android\\."
+              }
+            ],
+            "annotationImportRule": {
+              "id": "annotation",
+              "regex": "^androidx?\\.annotation\\.|^android\\.annotation\\."
+            },
+            "thirdPartyAnnotationRegex": "\\.annotations?\\.|^com\\.google\\.gson\\.annotations\\.",
+            "allowedImportPrefixes": [
+              "java\\.",
+              "javax\\.",
+              "kotlin\\.",
+              "io\\.legado\\.app\\.",
+              "com\\.script\\.",
+              "kotlinx\\."
+            ],
+            "excludedPathRules": [
+              {
+                "id": "vendored-lib",
+                "regex": "(^|/)app/lib/"
+              },
+              {
+                "id": "modules-book",
+                "regex": "(^|/)modules/book/"
+              },
+              {
+                "id": "lib-dir",
+                "regex": "(^|/)lib/"
+              }
+            ],
+            "note": "A 判定顺序：N0/UI/vendored 先排除；再查 blocked imports（java.io/zip/nio.file/crypto/coroutines）；平台 import 仅 annotation-only 允许；三方 import 仅 annotation-like 允许；pathExcludeRules 的 vendored 引擎（QueryTTF）不算 A。"
+          },
+          "semiAutomated": {
+            "pathIncludeRules": [
+              {
+                "id": "room-dao-entity",
+                "regex": "(^|/)data/(dao|entities|prefs|settings|repository|database)/"
+              },
+              {
+                "id": "help",
+                "regex": "(^|/)help/"
+              },
+              {
+                "id": "ui-support",
+                "regex": "(^|/)ui/"
+              },
+              {
+                "id": "settings-config",
+                "regex": "(^|/)(settings|config|preferences)/|(^|/)constant/"
+              },
+              {
+                "id": "gateway",
+                "regex": "(^|/)domain/gateway/"
+              },
+              {
+                "id": "utils",
+                "regex": "(^|/)utils/"
+              }
+            ],
+            "maxLines": 850,
+            "capExemptPathRules": [
+              {
+                "id": "room-dao-entity",
+                "regex": "(^|/)data/(dao|entities)/"
+              }
+            ],
+            "excludedPathRules": [
+              {
+                "id": "service",
+                "regex": "(^|/)service/"
+              },
+              {
+                "id": "media",
+                "regex": "(^|/)(media|audio|tts|exoplayer|player|readaloud)/"
+              },
+              {
+                "id": "vendored-lib",
+                "regex": "(^|/)app/lib/"
+              },
+              {
+                "id": "modules-book",
+                "regex": "(^|/)modules/book/"
+              }
+            ],
+            "note": "S 判定顺序：非 N0、非 UI、非 vendored/service/media；命中 pathIncludeRules；行数 <= maxLines（Room DAO/entity 例外，始终 S）；否则 M。"
+          },
+          "manual": {
+            "note": "M = 其余：UI/服务/media/复杂引擎/大文件/vendored 库；含 UI import 或 UI content 的文件优先归 M。"
+          }
         }
       }
     }

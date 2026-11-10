@@ -39,8 +39,9 @@ function writeFile(path: string, lines: string[]): void {
   writeFileSync(path, lines.join(NL) + NL, 'utf8');
 }
 
-function runAssess(args: string[], cwd: string): RunResult {
-  const res = spawnSync(process.execPath, [assessPath, ...args], {
+function runAssess(args: string[], cwd: string, profile: 'broad' | 'conservative' | 'default' = 'broad'): RunResult {
+  const fullArgs = profile === 'default' ? args : [...args, '--profile', profile];
+  const res = spawnSync(process.execPath, [assessPath, ...fullArgs], {
     cwd,
     encoding: 'utf8',
     timeout: 120000,
@@ -358,5 +359,208 @@ test('非法参数：缺 root / root 不存在 / 缺 lang / 未知 lang / 未知
     assert.equal(res.code, 2, '应 exit 2：' + JSON.stringify(args) + '\n' + res.stdout + res.stderr);
     assert.match(res.stderr, /assess-conversion: /);
   }
+  const badProfile = runAssess(['--root', fixture.root, '--lang', 'jvm', '--profile', 'dart'], fixture.dir, 'default');
+  assert.equal(badProfile.code, 2);
+  assert.match(badProfile.stderr, /--profile 只支持 broad \| conservative/);
   assert.equal(runAssess(['--help'], fixture.dir).code, 0);
+});
+
+
+// ---------------------------------------------------------------------------
+// conservative profile（默认）：严格口径 + production-only + broad 不回归
+// ---------------------------------------------------------------------------
+
+interface ConservativeFixture {
+  dir: string;
+  root: string;
+  out: string;
+}
+
+function makeConservativeFixture(t: TestHooks): ConservativeFixture {
+  const dir = makeTmp(t);
+  const root = join(dir, 'repo');
+  const out = join(dir, 'out');
+  const main = join(root, 'app', 'src', 'main');
+
+  writeFile(join(main, 'Pure.kt'), ['package io.legado.app.pure', '', 'fun add(a: Int, b: Int): Int = a + b']);
+  writeFile(join(main, 'data', 'dao', 'BookDao.kt'), [
+    'package io.legado.app.data.dao',
+    '',
+    'import androidx.room.Dao',
+    '',
+    '@Dao',
+    'interface BookDao',
+  ]);
+  writeFile(join(main, 'data', 'dao', 'Plain.kt'), [
+    'package io.legado.app.data.dao',
+    '',
+    'import java.io.File',
+    '',
+    'fun bean(file: File): String = file.name',
+  ]);
+  writeFile(join(main, 'Ui.kt'), [
+    'package io.legado.app.ui',
+    '',
+    'import androidx.compose.runtime.Composable',
+    '',
+    '@Composable',
+    'fun Screen() {}',
+  ]);
+  writeFile(join(main, 'Native.kt'), [
+    'package io.legado.app.native',
+    '',
+    'class Native {',
+    '  fun load() { System.loadLibrary("x") }',
+    '}',
+  ]);
+  writeFile(join(main, 'MixedNativeUi.kt'), [
+    'package io.legado.app.mixed',
+    '',
+    'import androidx.compose.runtime.Composable',
+    '',
+    '@Composable',
+    'fun X() { System.loadLibrary("y") }',
+  ]);
+  writeFile(join(main, 'data', 'dao', 'MixedUiDao.kt'), [
+    'package io.legado.app.data.dao',
+    '',
+    'import androidx.compose.runtime.Composable',
+    '',
+    '@Composable',
+    'fun daoUi() {}',
+  ]);
+  writeFile(join(root, 'app', 'src', 'testComic', 'TC.kt'), ['package t', '', 'class TC']);
+  writeFile(join(root, 'baselineProfile', 'src', 'main', 'java', 'B.kt'), ['package b', '', 'class B']);
+  writeFile(join(root, 'app', 'src', 'test', 'T.kt'), ['package t', '', 'class T']);
+  writeFile(join(root, 'res', 'layout', 'a.xml'), ['<resources/>']);
+  return { dir, root, out };
+}
+
+function readProfileReport(out: string, profile: 'broad' | 'conservative'): Record<string, any> {
+  const name = profile === 'conservative' ? 'conservative-report.json' : 'tool-report.json';
+  return parseJson(readFileSync(join(out, name), 'utf8'));
+}
+
+test('conservative 默认：分母含 test-variant/baseline、四类、XML 单列、S 免责声明', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const res = runAssess(['--root', fixture.root, '--lang', 'jvm', '--out', fixture.out, '--json'], fixture.dir, 'default');
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = parseJson(res.stdout);
+  assert.equal(report.profile, 'conservative');
+  assert.equal(report.productionOnly, false);
+  assert.equal(report.denominator.files, 9, '9 个主源码 + testComic + baselineProfile');
+  assert.ok(readdirSync(fixture.out).includes('conservative-report.json'));
+  assert.ok(readdirSync(fixture.out).includes('conservative-report.md'));
+
+  assert.equal(report.categories.automated.files, 1, 'Pure 纯逻辑');
+  assert.equal(report.categories.semiAutomated.files, 2, 'BookDao + Plain（java.io → S）');
+  assert.equal(report.categories.manual.files, 2, 'Ui + MixedUiDao（UI 优先于 S）');
+  assert.equal(report.categories.nonConvertible.files, 4, 'Native + MixedNativeUi + testComic + baselineProfile');
+
+  assert.equal(report.unclassified, 0);
+  assert.equal(report.checks.percentFilesTotal, 100);
+  assert.equal(report.checks.percentLinesTotal, 100);
+  assert.equal(report.ok, true);
+  assert.equal(typeof report.categories.semiAutomated.disclaimer, 'string');
+  assert.match(String(report.categories.semiAutomated.disclaimer), /不代表已实现半自动/);
+  assert.equal(report.xml.files, 1);
+  const reasons = new Map(report.denominator.excluded.byReason.map((bucket: any) => [bucket.reason, bucket.files]));
+  assert.equal(reasons.get('test'), 1);
+  assert.equal(reasons.get('test-macrobenchmark'), undefined, '默认应含 test-variant/baseline');
+});
+
+test('conservative --production-only：分母排除 test-variant + baselineProfile', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const res = runAssess(['--root', fixture.root, '--lang', 'jvm', '--production-only', '--out', fixture.out, '--json'], fixture.dir, 'conservative');
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = parseJson(res.stdout);
+  assert.equal(report.productionOnly, true);
+  assert.equal(report.denominator.files, 7);
+  const reasons = new Map(report.denominator.excluded.byReason.map((bucket: any) => [bucket.reason, bucket.files]));
+  assert.equal(reasons.get('test'), 1);
+  assert.equal(reasons.get('test-macrobenchmark'), 2);
+  assert.equal(report.comparison.productionOnly, true);
+  assert.equal(report.comparison.classReferenceApplicable, false);
+  assert.equal(report.comparison.withinTolerance, true);
+});
+
+test('broad 不回归：同 fixture 仍 tool-report，Plain 归 A、分母排除 test-variant/baseline', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const res = runAssess(['--root', fixture.root, '--lang', 'jvm', '--out', fixture.out, '--json'], fixture.dir, 'broad');
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = parseJson(res.stdout);
+  assert.equal(report.profile, 'broad');
+  assert.equal(report.denominator.files, 8, 'broad 排除 testComic，但保留 baselineProfile（v1.0 口径）');
+  assert.ok(readdirSync(fixture.out).includes('tool-report.json'));
+  assert.equal(report.categories.automated.files, 3, 'Pure + Plain + baselineProfile B（宽口径无 java.io 限制）');
+  assert.equal(report.categories.semiAutomated.files, 1, 'BookDao');
+  assert.equal(report.categories.manual.files, 2);
+  assert.equal(report.categories.nonConvertible.files, 2, 'Native + MixedNativeUi');
+  assert.equal(report.ruleVersion, parseJson(readFileSync(rulesPath, 'utf8')).version);
+});
+
+test('conservative 确定性：两次 conservative-report.json/.md 逐字节相同', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const args = ['--root', fixture.root, '--lang', 'jvm', '--out', fixture.out];
+  assert.equal(runAssess(args, fixture.dir, 'conservative').code, 0);
+  const json1 = readFileSync(join(fixture.out, 'conservative-report.json'), 'utf8');
+  const md1 = readFileSync(join(fixture.out, 'conservative-report.md'), 'utf8');
+  assert.equal(runAssess(args, fixture.dir, 'conservative').code, 0);
+  const json2 = readFileSync(join(fixture.out, 'conservative-report.json'), 'utf8');
+  const md2 = readFileSync(join(fixture.out, 'conservative-report.md'), 'utf8');
+  assert.equal(json1, json2);
+  assert.equal(md1, md2);
+  assert.doesNotMatch(json1, /timestamp|generatedAt|durationMs/);
+});
+
+test('conservative 报告：与严格口径 reference 的逐类 diff 字段完整', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const res = runAssess(['--root', fixture.root, '--lang', 'jvm', '--out', fixture.out, '--json'], fixture.dir, 'conservative');
+  const report = parseJson(res.stdout);
+  const comparison = report.comparison;
+  assert.equal(comparison.source.length > 0, true);
+  assert.equal(comparison.tolerancePt, 0.5);
+  assert.equal(comparison.categories.length, 4);
+  for (const diff of comparison.categories) {
+    assert.equal(typeof diff.oursFiles, 'number');
+    assert.equal(typeof diff.refFiles, 'number');
+    assert.equal(typeof diff.deltaFiles, 'number');
+    assert.equal(typeof diff.deltaPt, 'number');
+    assert.equal(typeof diff.pass, 'boolean');
+  }
+  assert.equal(typeof comparison.fileDiffTop.automated.length, 'number');
+  assert.equal(comparison.perFileReferenceAvailable, false);
+  const md = readFileSync(join(fixture.out, 'conservative-report.md'), 'utf8');
+  assert.match(md, /与独立子智能体严格口径对比/);
+  assert.match(md, /Δpt/);
+  const mdStdout = runAssess(['--root', fixture.root, '--lang', 'jvm', '--out', fixture.out, '--md'], fixture.dir, 'conservative');
+  assert.equal(mdStdout.code, 0);
+  assert.match(mdStdout.stdout, /与独立子智能体严格口径对比/);
+  assert.match(mdStdout.stdout, /withinTolerance/);
+});
+
+
+test('--production-only 解析矩阵：不传/传/与 --profile 组合/显式 true|false', (t) => {
+  const fixture = makeConservativeFixture(t);
+  const cases: Array<{ args: string[]; profile: string; prod: boolean; den: number; file: string }> = [
+    { args: [], profile: 'conservative', prod: false, den: 9, file: 'conservative-report.json' },
+    { args: ['--production-only'], profile: 'conservative', prod: true, den: 7, file: 'conservative-report.json' },
+    { args: ['--profile', 'broad'], profile: 'broad', prod: false, den: 8, file: 'tool-report.json' },
+    { args: ['--profile', 'broad', '--production-only'], profile: 'broad', prod: true, den: 7, file: 'tool-report.json' },
+    { args: ['--profile', 'conservative', '--production-only'], profile: 'conservative', prod: true, den: 7, file: 'conservative-report.json' },
+    { args: ['--production-only=false'], profile: 'conservative', prod: false, den: 9, file: 'conservative-report.json' },
+    { args: ['--production-only=true'], profile: 'conservative', prod: true, den: 7, file: 'conservative-report.json' },
+  ];
+  for (const item of cases) {
+    const res = runAssess([...item.args, '--root', fixture.root, '--lang', 'jvm', '--out', fixture.out, '--json'], fixture.dir, 'default');
+    assert.equal(res.code, 0, '应成功：' + JSON.stringify(item.args) + '\n' + res.stdout + res.stderr);
+    const report = parseJson(res.stdout);
+    assert.equal(report.profile, item.profile, JSON.stringify(item.args));
+    assert.equal(report.productionOnly, item.prod, JSON.stringify(item.args));
+    assert.equal(report.denominator.files, item.den, JSON.stringify(item.args));
+    assert.ok(readdirSync(fixture.out).includes(item.file));
+  }
+  const bad = runAssess(['--production-only=maybe', '--root', fixture.root, '--lang', 'jvm'], fixture.dir, 'default');
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /只接受 true\/false/);
 });

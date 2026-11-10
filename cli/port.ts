@@ -73,6 +73,7 @@ const USAGE = [
   '            exit 0 → PASS；exit 3 → WARN（只告警、不阻断后续）；其它 → FAIL；输入缺失 → SKIP',
   '  fidelity  verify-fidelity：--case/golden.json 对比 actual',
   '            actual 选择顺序：--actual > replay.ts 重放 > <case>/actual.json',
+  '            可选透传 --fidelity-key/--fidelity-items/--fidelity-field → --key/--items/--field',
   '  lint      lint-arkts --project（需要 SDK + hvigor）',
   '  reach     reachability-probe --project（需要 SDK + hvigor）',
   '  build     build-hap --project（需要 SDK + hvigor）',
@@ -99,6 +100,9 @@ const USAGE = [
   '  --no-ets              adapt 输出保持 .ts（默认给 adapt-arkts 传 --ets）',
   '  --strict-diff         diff 阶段把 WARN（needs-review>0）视为 FAIL',
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
+  '  --fidelity-key <name> 透传 verify-fidelity 的 --key（场景键字段；默认 scenario）',
+  '  --fidelity-items <name> 透传 verify-fidelity 的 --items（逐项比较数组字段；默认 pages）',
+  '  --fidelity-field <name> 透传 verify-fidelity 的 --field（逐项比较字段；默认 text）',
   '  --no-explain          lint/reach FAIL 时不自动跑 explain-errors（默认自动；不改变门禁结论）',
   '  --explain-max <n>     自动 explain 取前 n 条（默认 5；人类摘要每阶段最多 3 行）',
   '  --autofix             启用可选 autofix 阶段（默认关闭；需要 cli/arkts-fix.ts）；fixed 目录只影响 diff，',
@@ -212,6 +216,7 @@ const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
   'explain-max', 'device', 'signed-hap', 'bundle', 'ability', 'hdc', 'device-timeout', 'arkts-fix-out',
+  'fidelity-key', 'fidelity-items', 'fidelity-field',
 ]);
 const BOOL_OPTS = new Set([
   'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain',
@@ -753,12 +758,108 @@ function runDiff(ctx: Ctx): StageOutcome {
   };
 }
 
+interface FidelitySchemaIssue {
+  message: string;
+  itemsKey: string;
+  fieldKey: string | null;
+}
+
+function suggestionField(items: unknown[]): string | null {
+  const first = items.find((item) => item !== null && typeof item === 'object' && !Array.isArray(item)) as Record<string, unknown> | undefined;
+  if (first === undefined) return null;
+  for (const key of ['value', 'text', 'label', 'title']) {
+    if (key in first) return key;
+  }
+  for (const [key, value] of Object.entries(first)) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return key;
+  }
+  return Object.keys(first)[0] ?? null;
+}
+
+/**
+ * 防假 PASS：verify-fidelity 默认 items=pages/field=text；当 golden 用 result/results 等
+ * 数组字段时 totalItems=0，场景键相同就会 NO_ITEMS 通过。这里在 spawn 前做 schema 检查，
+ * 要求显式 --fidelity-items/--fidelity-field（或改 golden），否则直接 FAIL。
+ */
+function fidelitySchemaIssue(ctx: Ctx, goldenRel: string): FidelitySchemaIssue | null {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonValue(readFileSync(resolve(ctx.cwd, goldenRel), 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const keyName = opt(ctx, 'fidelity-key') ?? 'scenario';
+  const itemsOpt = opt(ctx, 'fidelity-items');
+  const fieldOpt = opt(ctx, 'fidelity-field');
+  // 显式指定任一项时交给 verify-fidelity 判定（保持既有透传契约；本守卫只抓“默认值误用”）
+  if (itemsOpt !== null || fieldOpt !== null) return null;
+  const itemsKey = 'pages';
+  const fieldKey = 'text';
+  const scenarios = parsed.filter((item): item is Record<string, unknown> =>
+    item !== null && typeof item === 'object' && !Array.isArray(item));
+  if (scenarios.length === 0) return null;
+  const arrayKeys = new Set<string>();
+  for (const scenario of scenarios) {
+    for (const [key, value] of Object.entries(scenario)) {
+      if (key !== keyName && Array.isArray(value)) arrayKeys.add(key);
+    }
+  }
+  if (arrayKeys.size === 0) return null;
+  const known = [...arrayKeys].sort();
+  if (!arrayKeys.has(itemsKey)) {
+    const firstKey = known[0];
+    const values = scenarios.flatMap((scenario) => {
+      const value = scenario[firstKey];
+      return Array.isArray(value) ? (value as unknown[]) : [];
+    });
+    const field = suggestionField(values);
+    const fieldHint = field === null ? '' : ' --fidelity-field ' + field;
+    return {
+      itemsKey: firstKey,
+      fieldKey: field,
+      message: 'golden 使用数组字段 ' + known.join('/') + '（示例字段 ' + (field ?? '?') + '），' +
+        '默认 items=pages/field=text 会 totalItems=0 → NO_ITEMS 假 PASS；请加 --fidelity-items ' +
+        firstKey + fieldHint + '（或改 golden）。',
+    };
+  }
+  const itemArrays = scenarios.flatMap((scenario) => {
+    const value = scenario[itemsKey];
+    return Array.isArray(value) ? (value as unknown[]) : [];
+  });
+  const firstItem = itemArrays.find((item) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item)) as Record<string, unknown> | undefined;
+  if (firstItem !== undefined && !(fieldKey in firstItem)) {
+    const suggested = suggestionField(itemArrays);
+    return {
+      itemsKey,
+      fieldKey: suggested,
+      message: 'golden 的 items=' + itemsKey + ' 条目没有字段 ' + fieldKey +
+        (suggested === null ? '' : '（示例字段 ' + suggested + '；请加 --fidelity-field ' + suggested + '）') +
+        '；继续会逐项比较空字段/假 PASS。',
+    };
+  }
+  return null;
+}
+
 function runFidelity(ctx: Ctx): StageOutcome {
   const caseArg = opt(ctx, 'case') as string;
   const caseAbs = resolve(ctx.cwd, caseArg);
   const golden = join(caseArg, 'golden.json');
   const notes: string[] = [];
   const commands: string[] = [];
+  const schemaIssue = fidelitySchemaIssue(ctx, golden);
+  if (schemaIssue !== null) {
+    return {
+      status: 'FAIL',
+      exitCode: 1,
+      summary: 'FAIL：' + schemaIssue.message,
+      metrics: { fidelityPct: 0, totalItems: 0, schemaMismatch: 'true' },
+      commands,
+      notes,
+      output: schemaIssue.message + '\n',
+    };
+  }
   let actual: string | null = opt(ctx, 'actual');
   let actualLabel = '--actual';
   let replayFallback = false;
@@ -806,7 +907,14 @@ function runFidelity(ctx: Ctx): StageOutcome {
       output: notes.join('\n') + '\n',
     };
   }
-  const run = runChild(ctx, toolPath(ctx, 'fidelity'), ['--golden', golden, '--actual', actual, '--json']);
+  const args = ['--golden', golden, '--actual', actual, '--json'];
+  const fidelityKey = opt(ctx, 'fidelity-key');
+  if (fidelityKey !== null) args.push('--key', fidelityKey);
+  const fidelityItems = opt(ctx, 'fidelity-items');
+  if (fidelityItems !== null) args.push('--items', fidelityItems);
+  const fidelityField = opt(ctx, 'fidelity-field');
+  if (fidelityField !== null) args.push('--field', fidelityField);
+  const run = runChild(ctx, toolPath(ctx, 'fidelity'), args);
   commands.push(run.command);
   const parsed = asObject(parseJsonValue(run.stdout));
   const pct = parsed ? num(parsed.fidelityPct) : null;

@@ -199,7 +199,8 @@ test('--help 打印用法并 exit 0', () => {
   assert.match(res.stdout, /退出码：0 = 没有 FAIL 且没有 SKIP（PASS\/WARN 通过）/);
   assert.match(res.stdout, /--strict-diff/);
   for (const flag of ['--device', '--signed-hap', '--bundle', '--ability', '--hdc', '--device-timeout',
-    '--autofix', '--no-autofix', '--arkts-fix-out']) {
+    '--autofix', '--no-autofix', '--arkts-fix-out',
+    '--fidelity-key', '--fidelity-items', '--fidelity-field']) {
     assert.ok(res.stdout.includes(flag), '--help 应包含 ' + flag);
   }
   assert.match(res.stdout, /fixed 目录只影响 diff/);
@@ -367,6 +368,91 @@ test('验收：--case cases/legado --stages fidelity → PASS（100%）且报告
   assert.match(log, /# 状态: PASS/);
   assert.match(log, /# 退出码: 0/);
   assert.match(log, /verify-fidelity\.ts/);
+});
+
+// ---------------------------------------------------------------------------
+// B-11：fidelity schema 假 PASS（replacement-rule 默认 items=pages/field=text）
+// ---------------------------------------------------------------------------
+
+function useRealFidelity(sandbox: string): void {
+  cpSync(join(repoRoot, 'cli', 'verify-fidelity.ts'), join(sandbox, 'cli', 'verify-fidelity.ts'));
+}
+
+function writeResultCase(sandbox: string, goldenValue: number, actualValue: number): void {
+  writeFileSync(
+    join(sandbox, 'case', 'golden.json'),
+    JSON.stringify([{ scenario: 's1', result: [{ value: goldenValue }] }]),
+    'utf8',
+  );
+  writeFileSync(
+    join(sandbox, 'case', 'actual.json'),
+    JSON.stringify([{ scenario: 's1', result: [{ value: actualValue }] }]),
+    'utf8',
+  );
+}
+
+function fidelityArgs(sandbox: string, extra: string[] = []): string[] {
+  return [
+    '--case', 'case', '--stages', 'fidelity', ...extra,
+    '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'report.json'),
+  ];
+}
+
+test('fidelity schema：golden 用 result、未显式 items/field → FAIL（不再 NO_ITEMS 假 PASS）', (t) => {
+  const sandbox = makeSandbox(t);
+  useRealFidelity(sandbox);
+  writeResultCase(sandbox, 1, 2);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+
+  const res = runPort(fidelityArgs(sandbox), sandbox, sandboxPort);
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /FAIL\s+fidelity/);
+  assert.match(res.stdout, /--fidelity-items result/);
+  assert.match(res.stdout, /--fidelity-field value/);
+
+  const report = readJson(join(sandbox, 'report.json'));
+  assert.equal(report.pass, false);
+  const stage = stageByName(report, 'fidelity');
+  assert.equal(stage.status, 'FAIL');
+  assert.equal(stage.exitCode, 1);
+  assert.equal((stage.metrics as Record<string, unknown>).schemaMismatch, 'true');
+  assert.equal(existsSync(join(sandbox, 'calls', 'verify-fidelity.json')), false, 'schema guard 应在 spawn 前 FAIL');
+});
+
+test('fidelity schema：显式 --fidelity-items result --fidelity-field value 后 PASS 1/1', (t) => {
+  const sandbox = makeSandbox(t);
+  useRealFidelity(sandbox);
+  writeResultCase(sandbox, 1, 1);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+
+  const res = runPort(fidelityArgs(sandbox, ['--fidelity-items', 'result', '--fidelity-field', 'value']), sandbox, sandboxPort);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /PASS\s+fidelity/);
+
+  const report = readJson(join(sandbox, 'report.json'));
+  const stage = stageByName(report, 'fidelity');
+  assert.equal(stage.status, 'PASS');
+  const metrics = stage.metrics as Record<string, unknown>;
+  assert.equal(metrics.fidelityPct, 100);
+  assert.equal(metrics.sameItems, 1);
+  assert.equal(metrics.totalItems, 1);
+});
+
+test('fidelity schema：显式 items/field 后按真实值比较（1 vs 2 → FAIL 0/1）', (t) => {
+  const sandbox = makeSandbox(t);
+  useRealFidelity(sandbox);
+  writeResultCase(sandbox, 1, 2);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+
+  const res = runPort(fidelityArgs(sandbox, ['--fidelity-items', 'result', '--fidelity-field', 'value']), sandbox, sandboxPort);
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = readJson(join(sandbox, 'report.json'));
+  const stage = stageByName(report, 'fidelity');
+  assert.equal(stage.status, 'FAIL');
+  const metrics = stage.metrics as Record<string, unknown>;
+  assert.equal(metrics.fidelityPct, 0);
+  assert.equal(metrics.sameItems, 0);
+  assert.equal(metrics.totalItems, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -567,6 +653,85 @@ test('--actual：覆盖 case/actual.json 并透传给 verify-fidelity；不存�
   const stage = stageByName(readJson(join(sandbox, 'r2.json')), 'fidelity');
   assert.equal(stage.status, 'SKIP');
   assert.match(String(stage.summary), /--actual 不存在/);
+});
+
+test('fidelity：--fidelity-key/--fidelity-items/--fidelity-field 按需透传（默认不传）', (t) => {
+  const sandbox = makeSandbox(t);
+  const sandboxPort = join(sandbox, 'cli', 'port.ts');
+  const baseArgs = ['--case', 'case', '--stages', 'fidelity'];
+
+  const defaults = runPort(
+    [...baseArgs, '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r1.json')],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(defaults.code, 0, defaults.stdout + defaults.stderr);
+  assert.deepEqual(callOf(sandbox, 'verify-fidelity').argv, [
+    '--golden', join('case', 'golden.json'), '--actual', join('case', 'actual.json'), '--json',
+  ], '默认不传 --key/--items/--field');
+
+  const explicit = runPort(
+    [
+      ...baseArgs,
+      '--fidelity-key', 'scenario', '--fidelity-items', 'result', '--fidelity-field', 'content',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r2.json'),
+    ],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(explicit.code, 0, explicit.stdout + explicit.stderr);
+  assert.deepEqual(callOf(sandbox, 'verify-fidelity').argv, [
+    '--golden', join('case', 'golden.json'), '--actual', join('case', 'actual.json'), '--json',
+    '--key', 'scenario', '--items', 'result', '--field', 'content',
+  ], '三个选项都提供时应逐一透传给 verify-fidelity');
+
+  const onlyItems = runPort(
+    [
+      ...baseArgs, '--fidelity-items', 'result',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r3.json'),
+    ],
+    sandbox,
+    sandboxPort,
+  );
+  assert.equal(onlyItems.code, 0, onlyItems.stdout + onlyItems.stderr);
+  assert.deepEqual(callOf(sandbox, 'verify-fidelity').argv, [
+    '--golden', join('case', 'golden.json'), '--actual', join('case', 'actual.json'), '--json',
+    '--items', 'result',
+  ], '只提供 --fidelity-items 时不能顺手传 --key/--field');
+});
+
+test('fidelity：verify-fidelity FAIL → port FAIL（透传参数不改变门禁结论）', (t) => {
+  const sandbox = makeSandbox(t);
+  const cliDir = join(sandbox, 'cli');
+  writeFakeTool(cliDir, 'verify-fidelity', {
+    exit: 1,
+    stdout: JSON.stringify({
+      totalItems: 0, sameItems: 0, fidelityPct: 0,
+      sameScenarios: 0, totalScenarios: 2, missingScenarios: 2, pass: false,
+    }),
+  });
+  const res = runPort(
+    [
+      '--case', 'case', '--stages', 'fidelity',
+      '--fidelity-key', 'scenario', '--fidelity-items', 'result', '--fidelity-field', 'content',
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json'),
+    ],
+    sandbox,
+    join(cliDir, 'port.ts'),
+  );
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal(report.pass, false);
+  const stage = stageByName(report, 'fidelity');
+  assert.equal(stage.status, 'FAIL');
+  assert.equal(stage.exitCode, 1);
+  assert.match(String(stage.summary), /缺失 2 场景/);
+  assert.equal((stage.metrics as Record<string, unknown>).missingScenarios, 2);
+
+  const argv = callOf(sandbox, 'verify-fidelity').argv;
+  assert.equal(argv[argv.indexOf('--key') + 1], 'scenario');
+  assert.equal(argv[argv.indexOf('--items') + 1], 'result');
+  assert.equal(argv[argv.indexOf('--field') + 1], 'content');
 });
 
 test('adapt 默认严格：residual>0 → FAIL；--allow-residuals → PASS 且摘要写「已放行」', (t) => {

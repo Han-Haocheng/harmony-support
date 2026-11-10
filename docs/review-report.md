@@ -1924,11 +1924,11 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 |---|---|---|
 | triage-boundary | **PASS** | app/src/main：834→71→35→5；legacyPathUi 32（excluded 3）、legacyScanUi 67（falsePositive 4）；A/B（DefaultMangaReaderSession 447 行、WholeBookPageCoordinator 416 行）在 top 2；两次 --json sha 相同；root 为相对路径、无时间戳。 |
 | kotlin-harness | **PASS** | 8/8；Float/Double raw bits、Long BigInt、round half-even；compare 一致 exit 0；Math.round 变体 exit 1；模板不依赖上游。 |
-| assess-conversion | **CONDITIONAL** | 数字/不变量/一致性/--out 守卫/确定性全 PASS；但 semi 类别无 disclaimer，输出显示“semi-automated（半自动）24.66%”，可能被误读为已可半自动（P2）。 |
+| assess-conversion | **PASS** | 数字/不变量/一致性/--out 守卫/确定性全 PASS；B-10 P2 已修：semiAutomated.disclaimer 非空且含 candidate/1,670/6,436/top 8；MD 行/口径块/定义处免责声明齐全；算法与 ruleVersion/ruleSha 不变。 |
 | headroom | **PASS** | 304 行；67→71、32→35、834→71→35→5、opt-in、task-52 待数据均写清；原 4→0-2 已否定。 |
 | 代码审查 | **PASS** | 规则 version/sha/inputFingerprint；automated 有“能力上限”disclaimer；只评估不转换；--out 不得在 root 内；测试覆盖。 |
 
-总判定：**CONDITIONAL**。四个工具的数值/测试/守卫均通过；唯一条件是给 semi 类别补“候选/未实现/不代表已可半自动”的免责声明或改名，避免 24.66% 过度解读。子智能体报告与 public 文档不在本卡。
+总判定：**PASS**。四个工具的数值/测试/守卫均通过；B-10 的 semi 免责声明已修复并复核（JSON/MD 均含 candidate 口径，算法未变）。子智能体报告与 public 文档不在本卡。
 
 ## B10.1 triage-boundary（PASS）
 
@@ -1952,7 +1952,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - 测试覆盖：Float/Double raw bits、Long BigInt、round half-even；一致时 compare exit 0 且 golden 逐字节；Math.round 冒充 ties-to-even → exit 1 并报 rounding；Float/Long 编码缺失 → kind=type；同参两次一致；--classes 复用；缺参 exit 2；模板 harness.kt 可编译。
 - 模板只依赖 harness.kt/TS 镜像，不依赖上游项目；通过。
 
-## B10.3 assess-conversion（CONDITIONAL；P2 口径）
+## B10.3 assess-conversion（PASS）
 
     node cli/assess-conversion.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json
     # denominator 2095 文件 / 402965 行
@@ -1965,7 +1965,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     # ruleVersion 1.0.0 / ruleSha256 58549d88… / inputFingerprint dabfeadc…
 
 - XML 单列 358 文件/31062 行；--out 在 root 内 exit 2；同输入两次 JSON sha 相同（ff70ec32…）；只写 --out，不转换。
-- **B10-P2-1：semiAutomated 无 disclaimer，名称/24.66% 可能被误读为“已可半自动”**。报告 JSON 中 semiAutomated.disclaimer=null；--md 表格直接写“semi-automated（半自动） | 592 | 28.26% | 99389 | 24.66% | 0.70”，正文只写“对应边界拆分候选”，没有“候选/未实现/实际仅 2 文件试点”的说明。
+- **B10-P2-1（已解决，2026-11-10 11:xx）**：semiAutomated.disclaimer 现为字符串「候选上限：…不代表已实现半自动；实测仅 2 文件 / +1,670 行…triage 35 候选 / 6,436 行，top 8 仍待人工转写」；--md 表格改为「semi-automated（半自动；candidate，不代表已实现）」，并补口径引用块与定义处免责声明；算法输出与 ruleVersion/ruleSha 不变。
   - 与 headroom 对照：边界拆分实测只有 2 文件 +1,670 行（22→27 文件），triage 35 个候选/6,436 行，top8 仍需人工；semi 592 文件是规则分类上限，不是 592 个已半自动可转。
   - automated 有明确 disclaimer“能力上限，不代表已实证”；semi 没有，口径不对称。建议给 semi 加同等级 disclaimer（如“边界拆分候选上限，不代表已实现半自动转换；实测仅 2 文件试点”）或在 --md 表头/定义中显式标注“候选”，必要时把标签改为 semi-automated candidate。
 - 其余 automated 能力上限 disclaimer、unclassified=0、四类合计 100、输入指纹/规则 sha 均正确。
@@ -1977,7 +1977,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 ## B10.5 最终发布建议
 
-- **CONDITIONAL**（B-10 本地代码范围）。triage/harness/assess 数字、测试、守卫均 PASS；唯一条件是把 semi 的“半自动”口径补上免责声明/候选标注，避免把 24.66% 当作已可半自动。改完即可 PASS；不需要改评估算法。
+- **PASS**（B-10 本地代码范围）。triage/harness/assess 数字、测试、守卫均 PASS；semi 免责声明/候选标注已修复；不需要改评估算法。
 - 子智能体独立评估（out/conversion-share/REPORT.md）与 public 文档/推送不在本卡。
 
 ## B10.6 复跑命令
@@ -1996,6 +1996,126 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - **B10-P2-1 已关闭**：`categories.semiAutomated.disclaimer` 非 null；`--md` 标注候选/免责声明；`tests/assess-conversion.test.ts` 9/9；scoped `node --test tests/` = **322/320/2**；算法、规则版本（1.0.0）与四类数字未变。
 - 唯一条件已满足，**B-10 转 PASS**。triage-boundary / kotlin-harness / assess-conversion / headroom 可提交。
 - conservative profile 校准另立 task-65 / B-11，不改本结论。
+
+---
+
+# 阶段 B-11：8 工具修复 / UI skeleton v0.3 / adapter 套件 / assess conservative
+
+- 复核时间：2026-11-10 11:46–12:20 +08:00；只做本地复核，public docs/推送不在本卡。
+- 测试：scoped node --test tests/ = 385/383/0/2；assess 15/15、gen-golden 35/35、extract 30/30 + analyze 9/9、port 42/42、adapt 23/23 + fidelity 6/6、ui-skeleton 17/17、kotlin-adapters 20/20、case 14/14。
+
+## B11.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| gen-golden #1/#2/#6 | **PASS** | 35/35；manualExtractions stub/替换/坏 JSON/越界；BookHelp 185 文件 fail-closed 1,444 unresolved/302 symbols、不写 golden；--main 在 --src 外 exit 2；真实 kotlinc stub 成功。 |
+| port #3 fidelity 透传 | **PASS** | --fidelity-key/items/field 透传；B-11 P1 已修：replacement-rule 默认 exit1 不 spawn、摘要含 --fidelity-items result --fidelity-field value；显式 1v1 PASS/1v2 FAIL；port 45/45；legado 62/62。 |
+| extract #4 / analyze #5 | **PASS** | .refs/out/dist/build 默认允许；其它子目录 exit 2；--allow-out-in-root 源码目录仍 exit 2；analyze --help 含实际 JSON 字段。 |
+| adapt #7 / verify #8 | **PASS** | adapt --ets extension-rename 入 changes、filesChanged=distinct；verify NO_ITEMS/N/A、场景齐全 exit0、缺失/差异 exit1、fidelityPct=null；port/acceptance 80/80（42+...）。 |
+| UI v0.3 | **PASS** | 17/17；About/List/Form 产物存在，List/Form probe 68/0/0、build SUCCESSFUL；docs/ui-semantic-mapping 已更新 version 3/sha 6b8c4094…/v0.3 53.3→61.1，并明确 72% 是行数比。 |
+| kotlin-adapters | **PASS** | 20/20；FileBytesStore/Lease/StateCell 契约与 golden 一致，模板齐全。 |
+| assess conservative | **PASS** | 默认 conservative：6.67/12.80/78.01/2.52，分母 2,108/404,343；broad 11.81/24.66/60.75/2.78 不回归；unclassified0/100；rules v1.1.0；reference Δpt ≤0.5。 |
+| 工作树 | **PASS**（有记录） | 仅 7 cli、6 tests、rules、2 新分析 docs、rules/ui-mapping、templates/kotlin-adapters 等预期改动；README/package/GitHub 未改；无意外源码改动。 |
+
+总判定：**PASS**。8 条工具修复全部 PASS；port #3 P1 已修复并复核；UI 文档 v0.3/61.1 已同步。残留「只给 --fidelity-items 未给 --fidelity-field」记为后续可选 P2，不阻塞。
+
+## B11.1 gen-golden / extract / analyze / adapt / verify（PASS）
+
+- gen-golden 35/35；BookHelp 实测：
+
+      node cli/gen-golden.ts --lang jvm --src .refs/closure-bookhelp         --main .../BookHelp.kt --manual-extractions out/exec-hardening/bookhelp-manual-extractions.json ...
+      # exit 1；stage=compile；unresolvedReferences=1444；distinct symbols=302；无 golden.json
+      # manualExtractions.failClosed=true，stub/replacement 未应用；原 src 未改
+
+  --main 在 --src 外 exit 2（实测）；stub/替换/坏 JSON/越界由 35 单测覆盖；真实 kotlinc stub 成功用例 pass。
+- extract 30/30：.refs/out/dist/build 默认允许；其它子目录 exit 2；--allow-out-in-root 对源码目录仍 exit 2；analyze 9/9，--help 字段齐全。
+- adapt 23/23：--ets extension-rename 入 changes，filesChanged=distinct；verify 6/6：NO_ITEMS/N/A、场景齐全 exit0、缺失/差异 exit1、fidelityPct=null。
+
+## B11.2 port #3 replacement-rule false PASS（已修复；PASS）
+
+以下为修复前记录；B11.8 已复核修复。任务卡期望：replacement-rule golden [{scenario,result}] 默认 FAIL、指定 --fidelity-items/--fidelity-field 后 PASS 1/1。修复前实测默认 **PASS（NO_ITEMS）**：
+
+    # golden: [{"scenario":"s1","result":[{"value":1}]}]
+    # actual: [{"scenario":"s1","result":[{"value":2}]}]
+    node cli/port.ts --case out/review/b11-repl2 --stages fidelity --json
+    # exit 0；stage PASS；summary「保真度门禁通过（未解析到摘要，见日志）」
+    # 原因：verify-fidelity 默认 items=pages/field=text → totalItems=0 → NO_ITEMS 且场景键相同 → pass
+
+    node cli/port.ts ... --fidelity-items result --fidelity-field value --json
+    # exit 1；FAIL 0%（0/1），说明只有指定字段才真正比较
+
+- 这是 **假 PASS**：golden/actual 的 result 值不同仍默认绿。verify-fidelity 的 NO_ITEMS 语义（#8）本身合理（没有可比较 item 时 N/A），但 port 不检测「golden 有 result、默认 pages 找不到」这种 schema 不匹配，也不强制显式 --fidelity-items；任务卡 #3 要求默认 FAIL，未满足。
+- 单测缺口：tests/port.test.ts 只验证三个 flag 按需透传，没有 replacement-rule golden 的默认 FAIL 用例；因此 42/42 全绿但漏掉该路径。
+- 修复建议：port 在 fidelity 阶段若发现 golden/actual 顶层有非默认 item 字段（result 等）而用户未给 --fidelity-items，直接 FAIL 并提示；或 verify-fidelity 对 NO_ITEMS 增加「疑似非默认 schema」判定。加一条 port 级 replacement-rule 测试（默认 FAIL、指定 PASS 1/1）。
+
+## B11.3 UI v0.3（PASS）
+
+- tests/ui-skeleton 17/17；About/List/Form 三页 fixture + 真实 smoke 通过；out/ui-prototype-pages2 有 List/Form 产物、build.log BUILD SUCCESSFUL、reach-list/reach-form 68 模块 0 ERROR/0 WARN；About 旧原型 65/0/0，unsigned 安装 9568320（不绕过签名）。
+- 文档已同步：docs/ui-semantic-mapping.md 现写 rules/ui-mapping.json version 3 / sha256 6b8c4094…；v0.3 三页节点覆盖 53.3%→61.1%（+7.8pp）；mapping2 的约 72% 明确标注为生成行/源行，不是节点覆盖率。
+
+## B11.4 assess conservative（PASS）
+
+    node cli/assess-conversion.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json
+    # profile conservative；denominator 2,108/404,343
+    # automated 357/26,974=6.67%（disclaimer 有）
+    # semi 424/51,766=12.80%（disclaimer/候选口径有）
+    # manual 1,262/315,430=78.01%
+    # non-convertible 65/10,173=2.52%
+    # unclassified 0；percentFiles/percentLines 100；reference 每类 Δpt≤0.5；rules 1.1.0
+
+    --profile broad：11.81/24.66/60.75/2.78，分母 2,095/402,965，未回归。
+
+- --production-only 2,093/402,755 与文档一致；XML 单列；out 守卫/确定性由 15 单测覆盖。
+
+## B11.5 kotlin-adapters / 工作树（PASS）
+
+- kotlin-adapters 20/20：一致/不一致路径（timeline/prefs/metrics/files/flow/http/lifecycle/fileBytes/stateCell）、模板齐全、FileBytesStore/Lease/StateCell 契约、W2A/W2B 真值通过。
+- 工作树：git status 只显示 7 个 cli、6 个 tests、rules/conversion-share.json、2 个新分析 docs、rules/ui-mapping.json、templates/kotlin-adapters、3 个新 tests；README/package/GitHub 无改动；无意外源码改动。3 份分析文档在 docs/（manual-reduction/ui-semantic-mapping；ui-headroom 被 docs ignore 规则忽略，属既有策略）。
+
+## B11.6 最终发布建议
+
+- **PASS**。8/8 工具修复、UI 代码/文档 v0.3、adapters、assess conservative 均通过；port #3 P1 已修复（默认 schema 假 PASS exit1 不 spawn，显式 1v1 PASS/1v2 FAIL）。
+- 残留「只给 --fidelity-items 未给 --fidelity-field」可能仍走 NO_ITEMS，已记录为后续可选 P2，不阻塞本卡。public docs/推送不在本卡。
+
+## B11.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/
+    node --test tests/assess-conversion.test.ts tests/gen-golden.test.ts tests/extract-closure.test.ts       tests/analyze-coupling.test.ts tests/port.test.ts tests/adapt-arkts.test.ts       tests/verify-fidelity.test.ts tests/ui-skeleton.test.ts tests/kotlin-adapters.test.ts tests/case.test.ts
+    # BookHelp / port fidelity replacement / assess conservative 见 B11.1-B11.4
+
+---
+
+## 阶段 B-11 P1 确认（port fidelity schema 假 PASS，task-81/task-83）
+
+- 复核时间：2026-11-10 12:02–12:20 +08:00；只复核 P1，不改其它结论。
+- 复跑：tests/port.test.ts **45/45**；node --test tests/ 期望 **388/386/0/2**；cases/legado fidelity **62/62、16/16**。
+
+### 修复后的 port 行为（PASS）
+
+    # golden: [{"scenario":"s1","result":[{"value":1}]}]
+    # actual: [{"scenario":"s1","result":[{"value":2}]}]
+    node cli/port.ts --case out/review/b11p1-repl --stages fidelity --json
+    # exit 1；stage FAIL；duration 1ms；未 spawn verify-fidelity
+    # summary: FAIL：golden 使用数组字段 result（示例字段 value），默认 items=pages/field=text
+    #          会 totalItems=0 → NO_ITEMS 假 PASS；请加 --fidelity-items result --fidelity-field value
+    # metrics: fidelityPct=0 / totalItems=0 / schemaMismatch="true"（字符串；测试同）
+
+    --fidelity-items result --fidelity-field value（golden 1 vs actual 1）
+    # exit 0；PASS 保真度 100%（1/1），场景全等 1/1
+
+    --fidelity-items result --fidelity-field value（golden 1 vs actual 2）
+    # exit 1；FAIL 保真度 0%（0/1），场景全等 0/1
+
+    node cli/port.ts --case cases/legado --stages fidelity --json
+    # exit 0；PASS 100%（62/62），场景全等 16/16，actual=replay.ts
+
+- 默认 schema 不匹配现在在 spawn 前 fail-closed（port 单测断言 calls/verify-fidelity.json 不存在）；显式字段后 1v1 PASS、1v2 FAIL，符合任务卡 #3。
+- metrics 的 schemaMismatch 是字符串 "true"（不是 boolean），但字段语义/单测一致；不影响门禁结论，记为 P3 观察。
+- 已知残留（不阻塞）：「只给 --fidelity-items 未给 --fidelity-field」可能仍走 NO_ITEMS；属默认范围外，记录为后续可选 P2。
+- B-11 全部条件关闭，最终结论：**PASS**；可提交本地代码，public docs/推送不在本卡。
+
+
 
 
 
