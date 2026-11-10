@@ -1910,6 +1910,95 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/port.ts --adapt-src out/js-ts-yoga/adapt --adapted out/js-ts-yoga/adapt       --stages autofix,diff --autofix --arkts-fix-out out/review/b9-port-yoga/fixed --json
     node cli/port.ts --stages autofix --json   # exit 2（默认关）
 
+---
+
+# 阶段 B-10：triage-boundary / kotlin-harness / assess-conversion / headroom
+
+- 复核时间：2026-11-10 03:03–03:30 +08:00；树已冻结。子智能体评估不在本卡。
+- 被复核版本（sha256 前 12 位）：triage-boundary.ts 3450ac6828f0；assess-conversion.ts 6f38e5350370；tests 38bb37da07f4 / bccd7e6ff8bc / eeb89d8c12b7；headroom 630b4c5f6f43。
+- 测试：triage-boundary 11/11；kotlin-harness 8/8；assess-conversion 9/9；node --test tests/ = 322 tests / 320 pass / 2 skip / 0 fail；package.json test = node --test tests/。
+
+## B10.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| triage-boundary | **PASS** | app/src/main：834→71→35→5；legacyPathUi 32（excluded 3）、legacyScanUi 67（falsePositive 4）；A/B（DefaultMangaReaderSession 447 行、WholeBookPageCoordinator 416 行）在 top 2；两次 --json sha 相同；root 为相对路径、无时间戳。 |
+| kotlin-harness | **PASS** | 8/8；Float/Double raw bits、Long BigInt、round half-even；compare 一致 exit 0；Math.round 变体 exit 1；模板不依赖上游。 |
+| assess-conversion | **CONDITIONAL** | 数字/不变量/一致性/--out 守卫/确定性全 PASS；但 semi 类别无 disclaimer，输出显示“semi-automated（半自动）24.66%”，可能被误读为已可半自动（P2）。 |
+| headroom | **PASS** | 304 行；67→71、32→35、834→71→35→5、opt-in、task-52 待数据均写清；原 4→0-2 已否定。 |
+| 代码审查 | **PASS** | 规则 version/sha/inputFingerprint；automated 有“能力上限”disclaimer；只评估不转换；--out 不得在 root 内；测试覆盖。 |
+
+总判定：**CONDITIONAL**。四个工具的数值/测试/守卫均通过；唯一条件是给 semi 类别补“候选/未实现/不代表已可半自动”的免责声明或改名，避免 24.66% 过度解读。子智能体报告与 public 文档不在本卡。
+
+## B10.1 triage-boundary（PASS）
+
+    node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json
+    # exit 0；scannedKotlinFiles 1957
+    # funnel: coupledAtLeastMinLines 834 → zeroPlatformImports 71 → narrowDepsNonUi 35
+    #         → zeroInternalImports 5
+    # counts: splittable-candidate 35 / boundary-only 272 / ui 491 / not-worth 36
+    # legacyPathUi: narrowDepsNonUi 32 / excludedOnlyByPath 3
+    # legacyScanUi: zeroPlatformImports 67 / falsePositiveFiles 4
+
+- A/B 在 top 2：DefaultMangaReaderSession.kt（447 行）、WholeBookPageCoordinator.kt（416 行）；后者 uiPath=true 但 import 无 UI，headroom §2.4 明确是旧 /ui/ 路径误排，工具保留该候选是正确的。
+- 同输入两次 --json sha256 相同（934ae033…）；root 为“.”、文件全相对；无绝对路径/时间戳。
+- 47 个字段/漏斗与 headroom 67→71、32→35、834→71→35→5 一致。
+
+## B10.2 kotlin-harness（PASS）
+
+    node --test tests/kotlin-harness.test.ts
+    # 8/8 pass
+
+- 测试覆盖：Float/Double raw bits、Long BigInt、round half-even；一致时 compare exit 0 且 golden 逐字节；Math.round 冒充 ties-to-even → exit 1 并报 rounding；Float/Long 编码缺失 → kind=type；同参两次一致；--classes 复用；缺参 exit 2；模板 harness.kt 可编译。
+- 模板只依赖 harness.kt/TS 镜像，不依赖上游项目；通过。
+
+## B10.3 assess-conversion（CONDITIONAL；P2 口径）
+
+    node cli/assess-conversion.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json
+    # denominator 2095 文件 / 402965 行
+    # automated 533 / 47572 = 11.81%（能力上限 disclaimer 有）
+    # semiAutomated 592 / 99389 = 24.66%（narrow 462 / broad 130）
+    # manual 929 / 244815 = 60.75%
+    # nonConvertible 41 / 11189 = 2.78%
+    # unclassified 0；percentFiles/percentLines 均 100
+    # automatedInAnalyzeAuto 533；automatedNotInAnalyzeAuto 0
+    # ruleVersion 1.0.0 / ruleSha256 58549d88… / inputFingerprint dabfeadc…
+
+- XML 单列 358 文件/31062 行；--out 在 root 内 exit 2；同输入两次 JSON sha 相同（ff70ec32…）；只写 --out，不转换。
+- **B10-P2-1：semiAutomated 无 disclaimer，名称/24.66% 可能被误读为“已可半自动”**。报告 JSON 中 semiAutomated.disclaimer=null；--md 表格直接写“semi-automated（半自动） | 592 | 28.26% | 99389 | 24.66% | 0.70”，正文只写“对应边界拆分候选”，没有“候选/未实现/实际仅 2 文件试点”的说明。
+  - 与 headroom 对照：边界拆分实测只有 2 文件 +1,670 行（22→27 文件），triage 35 个候选/6,436 行，top8 仍需人工；semi 592 文件是规则分类上限，不是 592 个已半自动可转。
+  - automated 有明确 disclaimer“能力上限，不代表已实证”；semi 没有，口径不对称。建议给 semi 加同等级 disclaimer（如“边界拆分候选上限，不代表已实现半自动转换；实测仅 2 文件试点”）或在 --md 表头/定义中显式标注“候选”，必要时把标签改为 semi-automated candidate。
+- 其余 automated 能力上限 disclaimer、unclassified=0、四类合计 100、输入指纹/规则 sha 均正确。
+
+## B10.4 headroom（PASS）
+
+- docs/automation-headroom.md 304 行：67→71（“ViewModel ”注释误判 4）、32→35（/ui/ 路径误排 3）、834→71→35→5、opt-in 默认关、task-52 待数据均写清；原 4→0-2 已明确否定。
+- 与 triage/assess 实测数字一致；未发现过度承诺（除 B10-P2-1 的 semi 标签口径）。
+
+## B10.5 最终发布建议
+
+- **CONDITIONAL**（B-10 本地代码范围）。triage/harness/assess 数字、测试、守卫均 PASS；唯一条件是把 semi 的“半自动”口径补上免责声明/候选标注，避免把 24.66% 当作已可半自动。改完即可 PASS；不需要改评估算法。
+- 子智能体独立评估（out/conversion-share/REPORT.md）与 public 文档/推送不在本卡。
+
+## B10.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/triage-boundary.test.ts
+    node --test tests/kotlin-harness.test.ts
+    node --test tests/assess-conversion.test.ts
+    node --test tests/
+    node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json
+    node cli/assess-conversion.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --json
+    node cli/assess-conversion.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm --out out/review/b10-assess-md --md
+
+## B10.7 Lead 确认（2026-11-10）
+
+- **B10-P2-1 已关闭**：`categories.semiAutomated.disclaimer` 非 null；`--md` 标注候选/免责声明；`tests/assess-conversion.test.ts` 9/9；scoped `node --test tests/` = **322/320/2**；算法、规则版本（1.0.0）与四类数字未变。
+- 唯一条件已满足，**B-10 转 PASS**。triage-boundary / kotlin-harness / assess-conversion / headroom 可提交。
+- conservative profile 校准另立 task-65 / B-11，不改本结论。
+
+
+
 
 
 

@@ -1,0 +1,358 @@
+{
+  "version": "1.0.0",
+  "description": "四类转换占比评估规则（确定性、可审计；只评估不转换）。改规则请升 version。",
+  "languages": {
+    "jvm": {
+      "extensions": [
+        ".kt",
+        ".java"
+      ],
+      "denominator": {
+        "excludeDirNames": [
+          "build",
+          "out",
+          "dist",
+          "generated",
+          "node_modules",
+          "oh_modules",
+          "harmony"
+        ],
+        "excludeDirReasons": {
+          "build": "build",
+          "out": "build",
+          "dist": "build",
+          "generated": "generated",
+          "node_modules": "dependency",
+          "oh_modules": "dependency",
+          "harmony": "other-language"
+        },
+        "excludePathRules": [
+          {
+            "id": "build-dir",
+            "regex": "(^|/)build/",
+            "reason": "build"
+          },
+          {
+            "id": "generated-dir",
+            "regex": "(^|/)generated/",
+            "reason": "generated"
+          },
+          {
+            "id": "generated-src",
+            "regex": "(^|/)generated-src/",
+            "reason": "generated"
+          },
+          {
+            "id": "test-srcset",
+            "regex": "(^|/)src/(test|androidTest)/",
+            "reason": "test"
+          },
+          {
+            "id": "testflavor-srcset",
+            "regex": "(^|/)src/(testComic|androidTestComic)/",
+            "reason": "test-variant"
+          },
+          {
+            "id": "test-dir",
+            "regex": "(^|/)(test|androidTest)(/|$)",
+            "reason": "test"
+          },
+          {
+            "id": "generated-file",
+            "regex": "(^|/)(R\\.java|BuildConfig\\.(java|kt))$",
+            "reason": "generated"
+          },
+          {
+            "id": "generated-proto",
+            "regex": "\\.(pb|g)\\.(kt|java)$",
+            "reason": "generated"
+          }
+        ],
+        "note": "分母仅 .kt/.java；build/generated/test（含 testComic/androidTestComic）/依赖与隐藏目录不计；XML 单列不进分母。隐藏目录（.refs/.git 等）统一排除。"
+      },
+      "categories": {
+        "nonConvertible": {
+          "definition": "平台/JVM 专有实现胶水、JVM-only 库、平台服务、生成代码、UI 框架内部；严格清单，不把「难」算「不可能」",
+          "confidence": 0.9,
+          "pathRules": [],
+          "contentRules": [
+            {
+              "id": "jni-load-library",
+              "regex": "\\bSystem\\.loadLibrary\\b"
+            },
+            {
+              "id": "jni-external-fun",
+              "regex": "\\bexternal\\s+fun\\b"
+            },
+            {
+              "id": "jvm-reflection",
+              "regex": "\\bjava\\.lang\\.reflect\\b"
+            },
+            {
+              "id": "jvm-method-handle",
+              "regex": "\\bjava\\.lang\\.invoke\\b"
+            },
+            {
+              "id": "sun-misc",
+              "regex": "\\bsun\\.misc\\b"
+            },
+            {
+              "id": "platform-service-manager",
+              "regex": "\\bandroid\\.os\\.ServiceManager\\b"
+            },
+            {
+              "id": "platform-binder",
+              "regex": "\\bandroid\\.os\\.IBinder\\b"
+            },
+            {
+              "id": "platform-package-manager",
+              "regex": "\\bIPackageManager\\b"
+            },
+            {
+              "id": "platform-android-system",
+              "regex": "\\bandroid\\.system\\.\\b"
+            },
+            {
+              "id": "jvm-awt",
+              "regex": "\\bjava\\.awt\\b"
+            },
+            {
+              "id": "jvm-swing",
+              "regex": "\\bjavax\\.swing\\b"
+            },
+            {
+              "id": "jvm-beans",
+              "regex": "\\bjava\\.beans\\b"
+            },
+            {
+              "id": "jvm-rmi",
+              "regex": "\\bjava\\.rmi\\b"
+            },
+            {
+              "id": "jvm-script-engine",
+              "regex": "\\bjavax\\.script\\b"
+            },
+            {
+              "id": "compose-ui-internals",
+              "regex": "\\bandroidx\\.compose\\.ui\\.node\\."
+            },
+            {
+              "id": "compose-runtime-composer",
+              "regex": "\\bandroidx\\.compose\\.runtime\\.Composer\\b"
+            },
+            {
+              "id": "compose-android-view-internals",
+              "regex": "\\bandroidx\\.compose\\.ui\\.platform\\.AndroidComposeView\\b"
+            }
+          ],
+          "jvmOnlyImportRules": [
+            {
+              "id": "jvm-only-rhino",
+              "regex": "^org\\.mozilla\\.javascript\\."
+            },
+            {
+              "id": "jvm-only-awt",
+              "regex": "^java\\.awt(\\..*)?$"
+            },
+            {
+              "id": "jvm-only-swing",
+              "regex": "^javax\\.swing(\\..*)?$"
+            },
+            {
+              "id": "jvm-only-beans",
+              "regex": "^java\\.beans(\\..*)?$"
+            },
+            {
+              "id": "jvm-only-rmi",
+              "regex": "^java\\.rmi(\\..*)?$"
+            },
+            {
+              "id": "jvm-only-script",
+              "regex": "^javax\\.script(\\..*)?$"
+            },
+            {
+              "id": "jvm-only-sun",
+              "regex": "^(sun\\.misc|com\\.sun)\\."
+            }
+          ],
+          "samples": [
+            "System.loadLibrary / external fun：JNI 绑定，ArkTS 无可直接对应的 native 加载方式",
+            "java.lang.reflect / java.lang.invoke：JVM 反射与方法句柄，ArkTS 不支持",
+            "org.mozilla.javascript：JVM-only JavaScript 引擎（Rhino）胶水，需替换运行时而非转写"
+          ]
+        },
+        "manual": {
+          "definition": "UI/Compose/View/Activity/Fragment/ViewModel、动画/手势/自定义绘制、WebView/AndroidView、复杂生命周期；人工重写但可行",
+          "confidence": 0.95,
+          "importRules": [
+            {
+              "id": "ui-compose",
+              "regex": "^androidx\\.compose\\."
+            },
+            {
+              "id": "ui-activity",
+              "regex": "^androidx\\.activity\\."
+            },
+            {
+              "id": "ui-fragment",
+              "regex": "^androidx\\.fragment\\."
+            },
+            {
+              "id": "ui-lifecycle-viewmodel",
+              "regex": "^androidx\\.lifecycle\\.(ViewModel|AndroidViewModel|viewmodel)"
+            },
+            {
+              "id": "ui-appcompat",
+              "regex": "^androidx\\.appcompat\\."
+            },
+            {
+              "id": "ui-recyclerview",
+              "regex": "^androidx\\.recyclerview\\."
+            },
+            {
+              "id": "ui-viewpager",
+              "regex": "^androidx\\.viewpager"
+            },
+            {
+              "id": "ui-constraintlayout",
+              "regex": "^androidx\\.constraintlayout\\."
+            },
+            {
+              "id": "ui-material",
+              "regex": "^com\\.google\\.android\\.material\\."
+            },
+            {
+              "id": "ui-android-view",
+              "regex": "^android\\.view\\."
+            },
+            {
+              "id": "ui-android-widget",
+              "regex": "^android\\.widget\\."
+            },
+            {
+              "id": "ui-android-animation",
+              "regex": "^android\\.animation\\."
+            },
+            {
+              "id": "ui-android-graphics",
+              "regex": "^android\\.graphics\\."
+            },
+            {
+              "id": "ui-android-gesture",
+              "regex": "^android\\.gesture\\."
+            },
+            {
+              "id": "ui-android-webkit",
+              "regex": "^android\\.webkit\\."
+            },
+            {
+              "id": "ui-miuix",
+              "regex": "^top\\.yukonga\\.miuix\\."
+            }
+          ],
+          "contentRules": [
+            {
+              "id": "ui-composable",
+              "regex": "\\b@Composable\\b"
+            },
+            {
+              "id": "ui-java-extends",
+              "regex": "\\bextends\\s+(Activity|Fragment|AppCompatActivity|DialogFragment|View|SurfaceView|ViewGroup|RecyclerView|Adapter|ViewModel|Application)\\b"
+            },
+            {
+              "id": "ui-kotlin-extends",
+              "regex": ":\\s*[A-Za-z0-9_.]*(Activity|Fragment|AppCompatActivity|ViewModel|SurfaceView|ViewGroup|Application)\\s*\\("
+            },
+            {
+              "id": "ui-webview",
+              "regex": "\\bWebView\\b"
+            },
+            {
+              "id": "ui-androidview",
+              "regex": "\\bAndroidView\\b"
+            },
+            {
+              "id": "ui-setcontentview",
+              "regex": "\\bsetContentView\\b"
+            },
+            {
+              "id": "ui-custom-draw",
+              "regex": "\\b(onDraw|onMeasure|onLayout|dispatchTouchEvent)\\s*\\("
+            },
+            {
+              "id": "ui-animator",
+              "regex": "\\b(ObjectAnimator|ValueAnimator|AnimatorSet|MotionLayout)\\b"
+            }
+          ],
+          "samples": [
+            "Compose @Composable / androidx.compose.*：UI 需按 ArkUI 重写",
+            "Activity/Fragment/ViewModel/View：生命周期与视图树重写",
+            "WebView/AndroidView/自定义绘制/动画：平台渲染能力，人工重写"
+          ]
+        },
+        "semiAutomated": {
+          "definition": "非 UI，平台耦合窄（coroutines-only 或 Android 依赖<=N）且 internal<=8；对应边界拆分候选",
+          "confidence": 0.7,
+          "narrowConfidence": 0.8,
+          "broadConfidence": 0.55,
+          "narrow": {
+            "maxAndroidImports": 8,
+            "maxInternalImports": 8,
+            "coroutinesOnly": true
+          },
+          "samples": [
+            "只 import kotlinx.coroutines.* 的非 UI 文件：边界拆分后可转写",
+            "android.* 依赖 <= 8 且项目内部 import <= 8：抽接口/适配层后转写",
+            "耦合宽（或内部依赖 > 8）：仍属半自动，但需先做边界拆分，置信度低"
+          ]
+        },
+        "automated": {
+          "definition": "无平台耦合、非 UI、纯逻辑；对应 analyze-coupling auto；是能力上限，不代表已实证",
+          "confidence": 0.85,
+          "disclaimer": "能力上限：由静态规则判定，不代表该文件已实际移植/编译/通过 golden 验证。",
+          "samples": [
+            "无 android/androidx/com.google.android/dagger/kotlinx.coroutines import 的非 UI 文件",
+            "仅用 java.*/kotlin.*/项目内部依赖的算法、解析、数据结构代码"
+          ]
+        }
+      }
+    }
+  },
+  "shared": {
+    "analyzePlatformImportRegexes": [
+      "^\\s*import\\s+(android\\.|androidx\\.|com\\.google\\.android\\.|dagger\\.|kotlinx\\.coroutines)"
+    ],
+    "analyzeNote": "与 cli/analyze-coupling.ts 的 jvm platformPatterns 完全一致；用于一致性检查（auto 子集）。注意 analyze-coupling 只按目录名 test/androidTest 排除，本工具还排除 testComic/androidTestComic（test-variant），全仓文件数会略多。",
+    "additionalPlatformImportRegexes": [
+      "^android\\.",
+      "^androidx\\.",
+      "^com\\.google\\.android",
+      "^dagger\\.",
+      "^kotlinx\\.coroutines",
+      "^org\\.koin",
+      "^splitties",
+      "^top\\.yukonga\\.miuix"
+    ],
+    "coroutineImportRegexes": [
+      "^kotlinx\\.coroutines"
+    ],
+    "androidImportRegexes": [
+      "^android\\.",
+      "^androidx\\.",
+      "^com\\.google\\.android",
+      "^dagger\\.",
+      "^com\\.huawei",
+      "^ohos\\."
+    ],
+    "internalPackageRegexes": [
+      "^io\\.legado\\.app\\.",
+      "^com\\.script\\."
+    ],
+    "uiImportRuleRef": "languages.jvm.categories.manual.importRules",
+    "output": {
+      "sampleLimit": 5,
+      "moduleLimit": 10,
+      "topDirDepth": 3
+    }
+  }
+}

@@ -3,14 +3,16 @@
 > 只分析，不写实现。审计日期：2026-11-10。范围：`cases/legado`、`cases/js-ts`、`cases/js-ts-yoga` 与本地候选源码；不修改 README/公开 docs/GitHub。
 > 方法：复跑 `analyze-coupling`、`reachability-probe` 报告、既有 `cases/*` 证据；对本机 3 个案例的 315 条 ArkTS 违规做规则归一；对 legado 1,524 个 coupled 文件做 API token 频次与行级统计（内联 Node 分析，未落脚本）。
 > **修订（2026-11-10，task-54）**：按 task-51 的 `cli/arkts-fix.ts` 实测修正 Top 1——yoga **136→12**（-91.2%，22 处变换）、legado **0 命中**；原「legado 人工点 4→0-2」不成立。
+> **修订（2026-11-10，task-59）**：补 task-52 边界拆分实测——2 文件 **+1,670 行**（22→27 文件，2,898→4,568 行，**+57.6%**）；**低 API ≠ 可拆**，改为分诊漏斗 **834→71→35→5**；原 4 个示例均不适合（§2.4）。
+> **修订（2026-11-10，task-62）**：口径差已查清——67 = “ViewModel ” 注释误判 4 文件，32 = /ui/ 路径误排 3 文件；正确值 **71/35**；triage-boundary 已实现（§2.4）。
 
 ## 0. 结论
 
 1. **口径澄清**：`autoConvertiblePct` 是**平台解耦行占比（分诊上限）**，不是自动转换率，也不是可达/可移植率。legado 的 13.1% 对应 52,839 行「未被 `platformPatterns` 命中」的源码；实际 port 只做了 22 模块 / 2,898 行 / 4 个人工点（约为该上限的 5.5%）。
 2. **ArkTS 自动修复（Top 1，按 task-51 实测修正）**：通用工具 `cli/arkts-fix.ts` 只覆盖两类高置信模式（as-const-object→enum、object-type-alias→interface）；实测 **yoga 136→12（-91.2%，22 处变换）**、**legado 0 命中**（adapt-arkts 已覆盖 as-const/enum/type alias 两类模式）。因此**对 legado 的增量是 0，不会把 4 个人工点降到 0-2**。Top 1 的价值在「adapt-arkts 未覆盖的 TS 输入（yoga 类）」；剩 **12 条需案例专用层**：内联对象类型→具名 interface 5、带方法字面量→类 6、unknown 1。
-3. **最高覆盖上限**：**按文件边界拆纯逻辑**（路径 c 的「文件级选择」，不是全量 API shim）。legado 有 **328 个低 API 文件（85,193 行）**、**268 个零 API 命中文件**；试点 3-5 个模块就可能把 legado closure 从 2,898 行扩到 5k-10k 行。Compose（13,053 次命中，741 个 UI 文件）不适合 shim。**task-52 边界试点仍在跑（`out/boundary-pilot` 仅有 candidates.json + scan 脚本，尚无结果报告），覆盖结论待其数据，不预先承诺。**
+3. **边界拆分（Top 2，task-52 试点完成）**：2 个低 API 文件实测 **+1,670 行**可入口 TS（22→27 文件，2,898→4,568 行，**+57.6%**），Kotlin 真值 golden 逐字段一致。但**「低 API」不是拆分判据**：候选漏斗 **834→71→35→5**（67 = “ViewModel ” 注释误判 4 文件，32 = /ui/ 路径误排 3 文件；已由 triage-boundary 查清）；原 4 个示例（AnalyzeRule/AiToolRepository/ReadBook/MangaReaderViewModel）**均不可拆**。可拆判据是「只被协程打成 coupled + 依赖面窄 + 非 UI」；分诊器已实现，下一步只对 **top 8** 人工转写，预计再 **+2.5k-4k 行**。Compose（13,053 次命中，741 个 UI 文件）仍不适合 shim。
 4. **不建议**把「测试→harness」做成通用能力（路径 b）：只有 aur-sync 有 43/43 的纯逻辑断言（可派生），dsh-TUI 只有 CLI 级测试（30 个 `test()`），yoga/legato 没有上游测试；通用收益低。
-5. **Top 2**：① **ArkTS 自动修复（已实现，opt-in 接 port）**——yoga 类 136→12、legado 0；剩余 12 条需案例专用层；② **低 API 文件边界拆分试点**（1-2 人天，task-52 进行中，待数据）。二者都不需要「改 pattern 让百分比好看」。
+5. **Top 2**：① **ArkTS 自动修复（已实现，opt-in 接 port）**——yoga 类 136→12、legado 0；剩余 12 条需案例专用层；② **边界拆分（试点完成，+1,670 行/+57.6%）**——**分诊器已实现（task-58，triage-boundary）**；下一步只对 **top 8** 人工转写，真值 harness 模板 **task-60 进行中**；**不做自动转写器**。二者都不需要「改 pattern 让百分比好看」。
 
 ## 1. 口径澄清：13.1% 是什么，不是什么
 
@@ -121,8 +123,8 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 |---|---|---|---|---|
 | UI（`ui/`） | 741 | 210,934（60%） | **14,185** | Compose 为主；不适合短期 shim |
 | 非 UI（data/model/help/utils/service/domain/lib/feature/…） | 783 | 140,570（40%） | ~3,200 | 纯逻辑/边界拆分的主战场 |
-| **低 API 文件**（命中 ≤5 且 ≥100 行） | **328** | **85,193** | ≤5/文件 | 很多是 ViewModel/Repository/Service；可优先拆分 |
-| **零 API 命中文件**（仅 import 命中） | **268** | — | 0 | 可能是纯逻辑/数据类，先做样本核对 |
+| 低 API 文件（token 命中 ≤5 且 ≥100 行） | 328 | 85,193 | ≤5/文件 | **不是拆分判据**（task-52 实测，§2.4）；token 少只说明 API 出现少，不说明依赖面窄 |
+| 零 API 命中文件（仅 import 命中） | 268 | — | 0 | 仍需按 import 分类；task-52 真正可拆的是「0 平台 import + internal ≤8 + 非 UI」 |
 
 **API 频次 Top（coupled 文件内出现次数）**：
 
@@ -142,39 +144,95 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 | OkHttp / Log / Toast | 139 / 138 / 68 | ✅/⚠️ 可轻量 shim（Log/Toast 简单；OkHttp 用 OHOS http） |
 | Room / SharedPreferences / Handler / MediaStore / ContentResolver | 22 / 37 / 33 / 14 / 5 | ⚠️ Room 少量，可逐个映射；MediaStore/ContentResolver 成本高 |
 
-**行级潜力（启发式，上界）**：在 1,524 个 coupled 文件中，剔除 import/注释/空行后、且不含上述 API token 的行共 **265,625 行 = coupled 的 75.6%**。这是**上界**：函数体/调用点跨行，API 行被剔除后剩余行不一定独立可编译。**现实估计**：按文件选择 + 函数级拆分，可覆盖 coupled 的 **10-20%（35k-70k 行）**；当前 legado closure 仅 2,898 行，提升空间 **10-20 倍**（若模块选得准）。
-**样本**：`AnalyzeRule.kt` 983 行 / API 命中 0、`AiToolRepository.kt` 1,248 行 / 0、`ReadBook.kt` 2,197 行 / 15、`MangaReaderViewModel.kt` 1,516 行 / 4——这些文件逻辑密度高，是边界拆分首选。
+**行级潜力（启发式，上界）**：在 1,524 个 coupled 文件中，剔除 import/注释/空行后、且不含上述 API token 的行共 **265,625 行 = coupled 的 75.6%**。这是**上界**：函数体/调用点跨行，API 行被剔除后剩余行不一定独立可编译。**现实估计按 task-52 修正**：不再用 328 个低 API 文件推算；分诊后 **35** 个窄依赖候选（**6,436 行**）里按 top 8 投入，预计再 **+2.5k-4k 行**（§2.4）。
+**原样本（已证伪）**：`AnalyzeRule.kt`、`AiToolRepository.kt`、`ReadBook.kt`、`MangaReaderViewModel.kt` 4 个示例经 task-52 实测**均不可拆**，原因见 §2.4。
 
 **shim 经济学**：
 
 - **Compose/View/Activity 不做**：13k+ 次命中、741 个 UI 文件，shim 等于重写 UI 框架，与「纯算法迁移」目标不符。
 - **File/Context/preferences/Log/Flow** 可按需做**窄接口 shim**（每个 0.5-2 天），只覆盖被选模块实际调用的方法；不要做全量 API 适配层。
 - **Room/MediaStore/ContentResolver** 命中少但语义重；建议模块级替换/隔离，不做通用 shim。
-- **边界拆分优先于 shim**：先用 268 个零 API 文件 + 328 个低 API 文件做「文件选择 + 函数切分」，跑 closure/golden；只有被选模块真正 import 的 API 才做 shim。
+- **边界拆分优先于 shim**：先用分诊器（平台 import 分类 + internal 依赖数 + UI 标记）从 834 个 coupled 文件收敛到 **top 8** 候选，再跑 closure/golden；只有被选模块真正 import 的 API 才做 shim。
 
-**收益/工作量/风险**：
+**收益/工作量/风险（task-52 实测修正）**：
 
-- 试点 3-5 个低 API 模块：**1-2 人天**（分析 + closure + harness 骨架）；若成功，legado closure 可从 2,898 行扩到 5k-10k 行。
-- 风险：Kotlin 协程/Flow 生命周期、Android Context 权限、文件 IO 语义、Compose 状态；拆出的「纯逻辑」可能仍依赖类字段/单例；需要逐模块人工审查（预期每模块 0.5-1 人天）。
-- **需要真实案例**：是——必须选具体文件（如 AnalyzeRule/AiToolRepository）跑通 closure→golden→fidelity，不能只看 token 统计。
+- 实测：2 个文件完成「纯逻辑 + 平台 adapter」拆分，新增可入口 **1,670 行**（A 1,028 + B 642），legado closure 22→27 文件 / 2,898→4,568 行（**+57.6%**）；A golden 4,339 B/18 字段逐字段一致；B 13/13 快照 + 13/13 事件 + 36 调用（1 处合法顺序差）。
+- 工具化：**分诊器已实现（task-58）**；**真值 harness 模板 task-60 进行中**；top 8 人工转写约 **4 人天**（0.5 天/文件），预计再 +2.5k-4k 行；**不做自动转写器**（35 个约 17-18 人天，通用性低）。
+- 风险：2 文件样本小；真值用内存 Fake/单线程调度，未验证真实线程竞争与 Room/Preferences 持久化；B 有 1 处合法调用顺序差；低 API ≠ 可拆；拆分产物只做 golden 等价，未做 UI/阅读器集成。
 
+### 2.4 task-52 边界拆分试点（已完成，2026-11-10）
+
+**方法**：从 legado coupled 文件里按「平台 import 分类 + internal 依赖数 + UI 标记」分诊；对选中文件只删 Android 专属实现、保留纯逻辑；用本机 kotlinc 编译 Kotlin 纯逻辑得到真值 golden，再与 TS 转写逐字段比对；最后跑 extract-closure/pack-context/adapt-arkts 看 pipeline 前后可入口行数。
+
+**漏斗（jvm，coupled 且 ≥100 行；`--root app/src/main`，min-lines 100）**：
+
+| 阶段 | 文件 | 行数 | 说明 |
+|---|---|---|---|
+| coupled 且 ≥100 行 | **834** | 306,489 | platformPatterns 判定 |
+| 0 个平台 import（只被 kotlinx.coroutines 打成 coupled） | **71** | 22,526 | 正确值；旧 67 是 scan-candidates.mjs 把 **4 个只在注释/KDoc 提及 “ViewModel ”** 的文件误判为 UI（ProgressManager/CastAssignmentStore/ReadBook/ReaderSession） |
+| 依赖面窄（internal ≤8）且非 UI | **35** | **6,436** | 正确值；旧 32 是 aggregate.mjs 把 **/ui/ 路径**当 UI，多排除 3 个纯逻辑文件（WholeBookPageCoordinator 416/int 0、ReadBookmarkDelegate 187/int 6、ReadRecordAliasDelegate 104/int 8） |
+| 其中 0 个 internal import | **5** | 1,069 | 最干净 |
+
+**分类计数（triage-boundary，`--root app/src/main`，min-lines 100）**：splittable-candidate **35**、boundary-only **272**、ui **491**、not-worth **36**（合计 834）。整仓 `--root /mnt/d/Project/legado-with-MD3`：**850→73→37→7**（candidate 37 / boundary-only 285 / ui 492 / not-worth 36）——仓库根含 modules/rhino、baselineProfile 与测试源集，数字变大；生产分诊应指向 `app/src/main`。
+
+**triage-boundary 工具入口（task-58 已实现）**：
+
+```bash
+node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json --top 8
+node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3 --json          # 整仓：850→73→37→7
+```
+
+- 分类：splittable-candidate / boundary-only / ui / not-worth；`--min-lines`（默认 100）、`--top`（默认 8）、`--md`/`--out` 可选。
+- `--root` **必须是生产源集**（如 `app/src/main`）；指向仓库根会把其他模块/测试源集算进漏斗（见上）。
+- 输出路径相对 root、无时间戳/绝对路径，同输入两次逐字节相同；`legacyPathUi`/`legacyScanUi` 字段保留旧口径对照（32=35-3、67=71-4）。
+
+**本批 top 8（triage-boundary 实测）**：DefaultMangaReaderSession 447、WholeBookPageCoordinator 416、BookCastStore 371、RegexCastRuleStore 317、Coroutine 254、BgmSceneStore 243、BookImageFileStore 223、BookSourceRepository 216（top 8 合计 **2,487 行**；A/B 即 top 1/2）。
+
+**两个试点（实测）**：
+
+| 试点 | 上游文件（LOC） | TS 纯逻辑（闭包） | adapter + harness | 保真结果 |
+|---|---|---|---|---|
+| A | WholeBookPageCoordinator.kt（416） | 1,028 行 / 3 文件 | 382 行 | golden 4,339 B / 18 顶层字段逐字段一致；2 场景；两次逐字节相同 |
+| B | DefaultMangaReaderSession.kt（447） | 642 行 / 2 文件 | 277 行 | 13/13 快照、13/13 事件、36 条 gateway 调用同集合；1 处合法顺序差；两次一致 |
+
+**pipeline 前后**：
+
+| 项 | 拆分前 | 拆分后 |
+|---|---|---|
+| closure 文件 / 行 | 22 / 2,898 | **27 / 4,568（+57.6%）** |
+| 新增可入口 | — | **+1,670 行**（A 1,028 + B 642） |
+| A 子链 | 原文件是 boundary，0 行进 include | js-ts closure 3 文件/1,028 行；pack 5 文件/1,410 行/8,956 B/212 签名；adapt 0 改动、1 residual |
+| B 子链 | 原文件 coupled，不能进 jvm closure | js-ts closure 2 文件/642 行；pack 4 文件/919 行/6,147 B/141 签名；adapt 0 改动、4 residual |
+
+**结论**：**低 API ≠ 可拆**。可拆判据是「平台耦合只有协程 + 依赖面窄 + 非 UI」；token 命中只说明 API 出现少，不说明依赖面窄。
+
+**4 个原示例为什么不能拆（REPORT §6）**：
+
+| 文件 | 行数 | 依赖面 | 判定 |
+|---|---|---|---|
+| AnalyzeRule.kt | 982 | Android 2；internal 29；Rhino/jsoup 等 12 外部库；adapter 面 30+ | 不可拆：核心价值在宿主 JS/HTML 执行，纯逻辑只剩调度壳 |
+| AiToolRepository.kt | 1,247 | 0 Android；internal 24（DAO/实体/网关）；16 suspend 网络/DB | 不可拆：数据依赖，无可独立运行的纯算法 |
+| ReadBook.kt | 2,196 | 0 Android；17 coroutines；internal 75 | 不可拆：生命周期编排/胶水，不是纯逻辑 |
+| MangaReaderViewModel.kt | 1,515 | 4 Android + 2 Compose；ViewModel/StateFlow/DAO | 不可拆：UI 状态机与生命周期绑定 |
+
+> 限制：2 文件样本小；真值用内存 Fake/单线程调度，未验证真实线程竞争与持久化语义；B 的 1 处顺序差是合法交错；只做 golden 等价，未做 UI/阅读器集成。
 ## 3. 收益 / 工作量 / 风险总表
 
 | 路径 | 预期收益 | 工作量 | 风险 | 需要真实案例 | 结论 |
 |---|---|---|---|---|---|
 | **a) ArkTS 自动修复（opt-in）** | **yoga 类 TS 输入 136→12（-91.2%，22 变换）；legado 0 命中、增量 0**；剩余 12 需案例层 | **0.5-1 人天**（工具已实现，接 port+回归） | 与 adapt-arkts 重叠；0 命中易误判；残 12 语义 | 是（yoga；legado 已证明 no-op） | **Top 1（有条件）** |
 | b) 测试→harness 通用化 | aur-sync 可派生 25-35 golden；覆盖率有限 | 2-3 人天（且仅 1 项目） | mock/内部断言伪 golden；无通用性 | 是（aur-sync） | 不做通用工具 |
-| **c) 边界拆分（文件级 + 窄 shim）** | coupled 10-20% 可拆（35k-70k 行）；closure 可 2-3 倍 | 试点 **1-2 人天**；每模块 0.5-1 人天 | 生命周期/权限/协程语义；拆分后仍耦合 | 是（选 3-5 模块） | **Top 2** |
+| **c) 边界拆分（分诊 + 窄 adapter）** | 实测 2 文件 +1,670 行（2,898→4,568，+57.6%）；**35 候选/top 8** 预计再 +2.5k-4k 行 | **分诊器已实现**（task-58）；top 8 人工转写约 **4 人天**（0.5 天/文件）；harness 模板 task-60 另计 | 低 API≠可拆；线程/dispatcher 语义；样本小；自动转写 ROI 低 | 是（试点已完成） | **Top 2（试点完成；分诊器 task-58；harness 模板 task-60）** |
 | c') 全量 API shim | 覆盖 UI/框架 | 数月 | Compose 不可行；语义漂移 | 是 | 不做 |
 
 **Top 2 推荐**：
 1. **ArkTS 自动修复（opt-in）**（确定但范围有限：yoga 类 136→12；legado 0；剩余 12 需案例层）。
-2. **低 API 文件边界拆分试点**（覆盖上限最高；先 3-5 个模块，不做全量 shim；task-52 待数据）。
+2. **边界拆分（试点完成，+1,670 行/+57.6%）**——分诊器已实现（task-58）；按 **834→71→35→5** 收敛，下一步只对 **top 8** 人工转写（预计再 +2.5k-4k 行），harness 模板 task-60 进行中，不做自动转写器。
 
 ## 4. 给 Lead 的「下一步做什么」
 
 1. **批准 (a) 为 opt-in（默认关）**：`cli/arkts-fix.ts` 已在 task-51 实现，建议接 port 时只作为 adapt 后的可选修复层；验收：yoga 136→12、legado 0 不回归、0 命中自动跳过、probe 前后对比；剩余 12 条交给案例专用层。预计 **0.5-1 人天**（不是 3-6）。
-2. **批准 (c) 试点**：选 3-5 个低 API 文件（建议 `AnalyzeRule.kt` 983/0、`AiToolRepository.kt` 1,248/0、`ReadBook.kt` 2,197/15 + 一个 utils 文件）跑「stage→closure→harness→golden→fidelity→adapt→probe」，实测可拆行数与人工点；1-2 人天。若 pilot 成功再扩到 10 个模块。**task-52 边界试点仍在跑，覆盖结论待其数据（当前 out/boundary-pilot 只有候选扫描，无结果报告）。**
+2. **批准 (c) 下一步**：task-52 已用 2 文件验证 **+1,670 行/+57.6%** 与 Kotlin 真值 golden；**分诊器已实现（task-58，cli/triage-boundary.ts）**，正确漏斗 **834→71→35→5**（67/32 已查清，见 §2.4）。下一步只对 **top 8** 人工转写（8 × 0.5 人天 ≈ **4 人天**，预计再 +2.5k-4k 行）；**真值 harness 模板 task-60 进行中**；**不做自动转写器**（35 个约 17-18 人天、通用性低）。
 3. **不启动 (b) 通用工具**；若 aur-sync 案例立项，顺手把 43 条测试改成 harness（0.5-1 天）。
 4. **口径整改**：对外只把 13.1%/6.9%/81.7% 标为「triage 上限（含日期/分母）」；KPI 用实际 closure 行数、fidelity、probe 0/0、人工点数。**不为了让百分比好看去改 `platformPatterns`**——那会把 triage 变成自欺（dsh-TUI 81.7% 已说明该指标不可当交付量）。
 
@@ -185,6 +243,7 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 - 不做通用「测试→harness」提取器（只有 aur-sync 一个项目有可用单测）。
 - 不把 class 提取（ConfigImpl/YogaImpl）自动化——那是语义改写，保留人工/案例脚本。
 - 不把剩余 12 条（内联对象类型 5、带方法字面量→类 6、unknown 1）硬塞进通用工具；它们是案例语义，交给案例专用层。
+- 不做自动转写器（Kotlin→TS 的语义逐处判断不可压缩；task-52 实测 0.5 人天/文件，35 个约 17-18 人天）；分诊器已实现（task-58），harness 模板 task-60 进行中。
 
 ## 6. 复跑命令与证据
 
@@ -209,6 +268,20 @@ node cli/arkts-fix.ts --src out/accept/adapt-ets --out out/accept/arkts-fix-lega
 #   => rules {}; 22 文件 changed:false（legado 0 命中）
 node -e "const j=JSON.parse(require('fs').readFileSync('out/arkts-fix/yoga-probe.json','utf8'));console.log(j.probeModules,j.arktsErrors,j.rules)"   # 47 12 {untyped:6,objtypes:5,any:1}
 
+# task-58 分诊（§2.4）
+node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json --top 8
+#   => 834→71→35→5；counts: candidate 35 / boundary-only 272 / ui 491 / not-worth 36
+node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3 --json
+#   => 整仓 850→73→37→7（含其他模块/测试源集）
+
+# task-52 边界试点（§2.4）
+cd out/boundary-pilot && ./a-pageestimate/run.sh && ./b-manga-session/run.sh
+node scan-candidates.mjs   # 候选扫描 → candidates.json
+node analyze-files.mjs     # 文件度量 → analysis.json
+node aggregate.mjs         # 漏斗统计
+node build-numbers.mjs     # 汇总 → numbers.json
+# 证据：REPORT.md、numbers.json、analysis.json、candidates.json、pipeline-before-readbook.json
+
 # 测试资产（§2.2）
 cd /mnt/d/Project/aur-sync && node tests/unit.mjs        # PASS=43 FAIL=0
 find /mnt/d/Project/dsh-TUI/cli/test -name '*.test.mjs' | wc -l   # 4（另 2 个）
@@ -217,7 +290,7 @@ find /mnt/d/Project/legado-with-MD3 -path '*src/test*' -name '*Test.*' | wc -l  
 
 # coupling / API 统计（§2.3；本次内联 Node：复刻 jvm.platformPatterns，逐文件统计 token 与行）
 # 关键数字：coupled 1524/351504；UI 741/210934（14,185 hits）；非 UI 783/140570；
-#           low-API(≤5,≥100行) 328/85193；零 API 268；potential lines 265,625（75.6% 上界）
+#           low-API(≤5,≥100行) 328/85193；零 API 268；potential lines 265,625（75.6% 上界；仅 token 统计，不是拆分判据，见 §2.4）
 ```
 
 **证据文件**：`out/js-ts-yoga/reach-baseline.json`、`out/js-ts-yoga/fix.json`、`out/accept/arkts-fix-yoga.json`、`out/accept/arkts-fix-legado.json`、`out/arkts-fix/yoga-probe.json`、`/mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-errors-with-full-reachability.json`、`cases/legado/README.md`、`cases/js-ts-yoga/README.md`、`cases/js-ts/README.md`。
@@ -227,5 +300,5 @@ find /mnt/d/Project/legado-with-MD3 -path '*src/test*' -name '*Test.*' | wc -l  
 - **统计启发式**：§2.3 的 API 频次与行级潜力是 token 正则 + 行过滤，不是编译级分析；「potential lines」是上界，需 pilot 修正。
 - **跨仓库口径**：legado 13.1%（全仓）、legado web 6.9%、dsh-TUI 81.7% 不能相加/互推。
 - **人工点定义**：yoga 的 `arkts-fix.mjs` 是案例脚本（13 类变换）；通用工具 `cli/arkts-fix.ts` 只到 136→12，剩余 12 条仍需案例专用层。legado 的 4 个人工点是历史门禁口径，**通用工具对其增量为 0**，不能声称会降到 0-2。
-- **task-52 待数据**：边界拆分试点（`out/boundary-pilot`）尚未产出结果；本文 §2.3 的 10-20% 覆盖估计仍是基于 token 统计的推算，pilot 数据出来前不冻结为结论。
+- **低 API 口径**：token 命中不是拆分判据；正确漏斗 **834→71→35→5**（67=“ViewModel ” 注释误判 4 文件、32=/ui/ 路径误排 3 文件，已由 triage-boundary 查清）；`--root` 用生产源集 `app/src/main`（整仓 850→73→37→7）；样本仅 2 文件，35 个候选未逐个验证。
 - **不写实现**：本文只给设计与估算；工具体积/接口以任务卡为准，不在本文件承诺代码。
