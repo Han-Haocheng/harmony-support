@@ -740,6 +740,66 @@ function interfaceSkeletonTarget(src: string, symbol: SourceSymbol): string | nu
   return 'export interface ' + symbol.name + ' {\n' + members.join('\n') + '\n}';
 }
 
+/** C3 object-const：只接「object 仅含 public val/const val 字面量或简单数值表达式」，无 fun/Regex/注解/var/委托/嵌套类型。 */
+export function objectConstantTarget(src: string, symbol: SourceSymbol): string | null {
+  const lines = src.split('\n');
+  const decl = (lines[symbol.line - 1] ?? '').trim();
+  const maskedDecl = stripCommentsAndStrings(decl).trim();
+  if (!/^(?:(?:public|private|internal)\s+)?object\s+[A-Za-z_][A-Za-z0-9_]*\s*\{\s*$/.test(maskedDecl)) return null;
+  for (let index = symbol.line - 2; index >= 0; index--) {
+    const above = (lines[index] ?? '').trim();
+    if (above === '') continue;
+    if (above.startsWith('@')) {
+      if (!/^@(Suppress|file:Suppress)\b/.test(above)) return null;
+      continue;
+    }
+    break;
+  }
+  const spanLines = lines.slice(symbol.line - 1, symbol.endLine).slice(1);
+  const props: { name: string; type: string; value: string }[] = [];
+  const names = new Set<string>();
+  for (const raw of spanLines) {
+    const masked = stripCommentsAndStrings(raw).trim();
+    if (masked === '' || masked === '}' || masked === '};') continue;
+    if (masked.includes('@')) return null;
+    if (/\b(fun|var|class|interface|object|enum|companion)\b/.test(masked)) return null;
+    if (/\b(get|set)\s*\(/.test(masked)) return null;
+    const match = /^(?:(?:public|private|internal|protected|const|override|open|final)\s+)*(val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+))?=\s*(.+)$/.exec(raw.trim());
+    if (match === null) return null;
+    if (match[1] !== 'val') return null;
+    if (/\bprivate\b/.test(raw)) return null;
+    if (names.has(match[2])) return null;
+    names.add(match[2]);
+    const initializer = match[4].trim().replace(/;?$/, '');
+    if (initializer.includes('"""')) return null;
+    let value: string;
+    let inferred: string;
+    if (/^("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')$/.test(initializer)) {
+      if (/\\$[A-Za-z_{]/.test(initializer)) return null;
+      value = initializer;
+      inferred = initializer.startsWith("'") ? 'Char' : 'String';
+    } else if (/^(true|false)$/.test(initializer)) {
+      value = initializer;
+      inferred = 'Boolean';
+    } else if (initializer === 'null') {
+      if (match[3] === undefined) return null;
+      value = 'null';
+      inferred = match[3];
+      if (!mapType(inferred).includes('null')) return null;
+    } else {
+      const folded = foldNumericExpression(initializer);
+      if (folded === null) return null;
+      value = folded;
+      inferred = 'Int';
+    }
+    const type = mapType(match[3] ?? inferred);
+    props.push({ name: match[2], type, value });
+  }
+  if (props.length === 0) return null;
+  const body = props.map((prop) => '  static readonly ' + prop.name + ': ' + prop.type + ' = ' + prop.value + ';').join('\n');
+  return 'export class ' + symbol.name + ' {\n' + body + '\n}';
+}
+
 function enumEntries(src: string, symbol: SourceSymbol): string[] | null {
   // C4 enum-simple：注释/字符串先掩掉；允许结尾 `;`（其后必须为空），拒绝构造参数/方法/注解。
   const masked = stripCommentsAndStrings(src).split('\n').slice(symbol.line - 1, symbol.endLine).join('\n');
@@ -783,6 +843,15 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
       id: 'auto-annotation-' + symbol.name, symbol: symbol.name, kind: 'annotation', line: symbol.line,
       lines: symbol.lineCount, template: 'drop-annotation',
       target: '// ArkTS 无注解对应：删除 @' + symbol.name,
+    };
+  }
+  if (symbol.kind === 'object') {
+    const target = objectConstantTarget(src, symbol);
+    if (target === null) return null;
+    return {
+      id: 'auto-object-' + symbol.name, symbol: symbol.name, kind: 'object', line: symbol.line,
+      lines: symbol.lineCount, template: 'object-const',
+      target,
     };
   }
   if (symbol.kind === 'interface') {

@@ -478,7 +478,83 @@ test('C1/C4：注解 import 自动删除；enum/const/接口纯签名走模板�
   assert.equal(JSON.stringify(first), JSON.stringify(shapes), '同输入两次输出一致');
 });
 
-test('真实 BookHelp 闭包（185 文件）：C1/C4 后 427 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+
+test('C3 object-const：纯常量 object 生成静态只读；fun/Regex/注解/复杂初始化保留 agent', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'Objects.kt'), [
+    'package com.acme',
+    '',
+    'object Consts {',
+    '    const val A = 1',
+    '    const val B = "x"',
+    '    val C: Long = 2L',
+    '    val D = 1 + 2 * 3',
+    '    val E: String? = null',
+    '}',
+    '',
+    'object WithFun {',
+    '    const val A = 1',
+    '    fun f(): Int = A',
+    '}',
+    '',
+    'object WithRegex {',
+    '    val pattern = Regex("x")',
+    '}',
+    '',
+    '@Deprecated("x")',
+    'object WithAnn {',
+    '    const val A = 1',
+    '}',
+    '',
+    'object WithVar {',
+    '    var x = 1',
+    '}',
+    '',
+    'object WithList {',
+    '    val xs = listOf(1)',
+    '}',
+    '',
+    'object WithPrivate {',
+    '    private const val X = 1',
+    '    const val Y = 2',
+    '}',
+    '',
+    'object WithGetter {',
+    '    val x: Int get() = 1',
+    '}',
+    '',
+    'object WithInterface : Comparable<Int> {',
+    '    override fun compareTo(other: Int): Int = 0',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const before = readFileSync(join(pkg, 'Objects.kt'), 'utf8');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/Objects.kt',
+    '--out', join(data.dir, 'out-objects'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/Objects.kt'));
+  const auto = file.auto.find((action: any) => action.template === 'object-const');
+  assert.ok(auto, '纯常量 object 应 auto：' + JSON.stringify(file.auto));
+  assert.equal(auto.symbol, 'Consts');
+  assert.ok(auto.target.startsWith('export class Consts {'));
+  assert.ok(auto.target.includes('static readonly A: number = 1;'));
+  assert.ok(auto.target.includes('static readonly B: string = "x";'));
+  assert.ok(auto.target.includes('static readonly C: number = 2;'));
+  assert.ok(auto.target.includes('static readonly D: number = 7;'));
+  assert.ok(auto.target.includes('static readonly E: string | null = null;'));
+  assert.ok(!auto.target.includes('WithFun') && !auto.target.includes('getInstance'), '不生成单例');
+
+  const agentSymbols = file.agent.map((slot: any) => slot.symbol);
+  for (const symbol of ['WithFun', 'WithRegex', 'WithAnn', 'WithVar', 'WithList', 'WithPrivate', 'WithGetter', 'WithInterface']) {
+    assert.ok(agentSymbols.includes(symbol), symbol + ' 应保留 agent');
+  }
+  assert.equal(readFileSync(join(pkg, 'Objects.kt'), 'utf8'), before, '不得写输入源码');
+  const again = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/Objects.kt',
+    '--out', join(data.dir, 'out-objects'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  assert.equal(JSON.stringify(again), JSON.stringify(task), '两次输出一致');
+});
+
+test('真实 BookHelp 闭包（185 文件）：C1/C4/C3 后 414 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -487,13 +563,13 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4 后 427 agentSlots 全唯�
   assert.equal(first.status, 0, first.stderr);
   const task = JSON.parse(first.stdout);
   assert.equal(task.summary.files, 185);
-  assert.equal(task.summary.auto, 48);
-  assert.equal(task.editPlan.counts.agentSlots, 427);
+  assert.equal(task.summary.auto, 61);
+  assert.equal(task.editPlan.counts.agentSlots, 414);
   assert.equal(task.editPlan.counts.blocked, 0, 'blocked 不得增加');
-  assert.equal(task.editPlan.counts.agentLines, 16905);
-  assert.equal(task.editPlan.batch.slotIds.length, 427);
-  assert.equal(new Set(task.editPlan.batch.slotIds).size, 427, '真实闭包 slotIds 必须 427 唯一');
-  assert.equal(task.manualPoints.length, 429);
+  assert.equal(task.editPlan.counts.agentLines, 16208);
+  assert.equal(task.editPlan.batch.slotIds.length, 414);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 414, '真实闭包 slotIds 必须 414 唯一');
+  assert.equal(task.manualPoints.length, 416);
   const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
   const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
   const second = run(args);

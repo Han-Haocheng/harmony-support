@@ -2708,3 +2708,68 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b18-final-a --json
     # 检查 counts.agentSlots 427 / new Set(slotIds).size 427
     # 检查 autoTemplates import-annotation 19、enum 15、const 9、interface-skeleton 5
+
+---
+
+# 阶段 B-19：C3 object-const（transcribe-pack 下沉）
+
+- 复核时间：2026-11-11 15:43–16:05 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：tests/transcribe-pack.test.ts **11/11**；scoped node --test tests/ = **530/528/0/2**。
+
+## B19.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| C3 object-const | **PASS** | 真实 BookHelp：agentSlots 414 / unique 414 / dups []；C3 13 槽；auto 61 / autoLines 903；agentLines 16,208；manualPoints 416；agentSlotTokens 51,905。 |
+| 保守 guard | **PASS** | 11/11；fun/var/Regex/注解/private/getter/委托/嵌套类型/复杂初始化（setOf/listOf/三引号）保留 agent；不生成 getInstance/单例；C3 只收纯 const/val object。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 414/C3 13/16,208/61/903/416/51,905；10 个 object 不 auto（4 嵌套 annotation/@IntDef + 6 复杂初始化）；427→414，不是 404。 |
+| 确定性/源码 | **PASS** | 两次 JSON sha d8876fba…、prompt sha 6ba667b… 逐字节相同；closure hash b2127255… 前后一致，源码未改。 |
+| 工作树 | **CONDITIONAL（P2）** | 预期 3 个文件已改；但工作树另有未跟踪 .agents/（flow/gates/heartbeat/tasks）与 docs/handoff-2026-11-11.md；README/package/GitHub 未改；无 push。 |
+
+总判定：**CONDITIONAL**。C3 代码/数字/guard/确定性/文档均 PASS；唯一问题是工作树含未跟踪的 .agents/ 与 handoff 文档，违反本卡“仅 src/transcription/tests + 该文档”的提交范围；明确排除/清理后即可 PASS。
+
+## B19.1 真实 BookHelp（PASS）
+
+    node cli/transcribe-pack.ts --closure .refs/closure-bookhelp --out out/review/b19-a --json
+    # files185/symbols403/risks1631
+    # auto61 / agent361 / blocked0 / agentSlots414
+    # autoLines903 / agentLines16208 / manualPoints416
+    # tokenBudget.agentSlotTokens 51905
+    # slotIds 414 / unique 414 / dups []
+
+- autoTemplates：import-annotation 19、object-const 13、enum 15、const 9、interface-skeleton 5。
+- C3 实际 13/23：原 object 桶 23，10 个因嵌套 annotation class/@IntDef（4）或复杂初始化/组合常量（6）留 agent；697 行/1,366 token。
+- 两次 JSON sha d8876fbaac24bf5539ead6eef869467c8d849e4f4e31407bef0a6ef690b12b55；prompt sha 6ba667b5…；逐字节相同。
+- closure 文件树 hash b2127255f197f05e32794fedd04f6c68d52cbde68f3a74ba9feb86d94eb15b68 前后一致，源码未改。
+
+## B19.2 保守 guard（PASS）
+
+- 11/11 单测覆盖：fun/var/Regex/注解、private、getter、委托、嵌套类型、setOf/listOf/三引号复杂初始化全部保留 agent；不生成 getInstance/单例。
+- 真实 auto 13 个 object-const 均为纯常量 object；C3 排除 10 个（@IntDef 嵌套 annotation class 4 + 复杂初始化/组合常量 6），未被硬凑 auto。
+- 427→414（不是 404）；C3 净增 13 槽/697 行/1,366 token。
+
+## B19.3 文档对账（PASS）
+
+- docs/agent-slot-reduction.md：C3 13/697/1,366；auto 48→61；agentSlots 427→414；autoLines 206→903；agentLines 16,905→16,208；manualPoints 429→416；token 53,271→51,905；10 个 object 不 auto 的口径可复算。
+- §0.3/§0.4/§0.7、§5 T5、§7 复跑数字均对齐；没有把 414 与 427/451 混作当前值。
+
+## B19.4 工作树 / 提交清单（CONDITIONAL；P2）
+
+- 预期并已存在：M docs/agent-slot-reduction.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts。
+- **额外未跟踪**：.agents/flow/flow.json、.agents/gates/*.json、.agents/heartbeat/*.json、.agents/tasks/T-20261111153716.json；docs/handoff-2026-11-11.md。
+- docs/handoff-2026-11-11.md 仍写“task-118 C3 进行中/427/529”，与当前 414/530 不一致，不能作为 B-19 提交内容。
+- README/package/GitHub 未改；无 push。提交时只加 3 个 B-19 文件，排除 .agents/ 与 handoff；或把 .agents/ 加入忽略并删除/更新 handoff。清理后本项可 PASS。
+
+## B19.5 最终发布建议
+
+- **CONDITIONAL**。C3 代码/真实闭包/guard/文档/确定性均 PASS；唯一条件是把工作树清理到本卡范围（只保留 src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts、docs/agent-slot-reduction.md），排除 .agents/ 与过期 handoff。清理后即可 PASS。public docs/推送不在本卡。
+
+## B19.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/transcribe-pack.test.ts
+    node --test tests/
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b19-a --json
+    # 检查 counts.agentSlots 414 / new Set(slotIds).size 414
+    # 检查 autoTemplates object-const 13、import-annotation 19、enum 15、const 9、interface-skeleton 5
+    git status --porcelain=v1
