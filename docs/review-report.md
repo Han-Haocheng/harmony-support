@@ -2724,9 +2724,9 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 | 保守 guard | **PASS** | 11/11；fun/var/Regex/注解/private/getter/委托/嵌套类型/复杂初始化（setOf/listOf/三引号）保留 agent；不生成 getInstance/单例；C3 只收纯 const/val object。 |
 | 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 414/C3 13/16,208/61/903/416/51,905；10 个 object 不 auto（4 嵌套 annotation/@IntDef + 6 复杂初始化）；427→414，不是 404。 |
 | 确定性/源码 | **PASS** | 两次 JSON sha d8876fba…、prompt sha 6ba667b… 逐字节相同；closure hash b2127255… 前后一致，源码未改。 |
-| 工作树 | **CONDITIONAL（P2）** | 预期 3 个文件已改；但工作树另有未跟踪 .agents/（flow/gates/heartbeat/tasks）与 docs/handoff-2026-11-11.md；README/package/GitHub 未改；无 push。 |
+| 工作树 | **PASS** | aa6cce1 只含 4 文件（3 B-19 + review-report）；.agents/ 与 handoff 未提交；handoff 已更新 414/C3/530/528/0/2；README/package/GitHub 未改；无 push。 |
 
-总判定：**CONDITIONAL**。C3 代码/数字/guard/确定性/文档均 PASS；唯一问题是工作树含未跟踪的 .agents/ 与 handoff 文档，违反本卡“仅 src/transcription/tests + 该文档”的提交范围；明确排除/清理后即可 PASS。
+总判定：**PASS**（B-19b 确认后）。C3 代码/数字/guard/确定性/文档均 PASS；aa6cce1 只含 4 个预期文件，.agents/ 与 handoff 未提交，handoff 已更新 414/C3/530/528/0/2。
 
 ## B19.1 真实 BookHelp（PASS）
 
@@ -2753,16 +2753,15 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - docs/agent-slot-reduction.md：C3 13/697/1,366；auto 48→61；agentSlots 427→414；autoLines 206→903；agentLines 16,905→16,208；manualPoints 429→416；token 53,271→51,905；10 个 object 不 auto 的口径可复算。
 - §0.3/§0.4/§0.7、§5 T5、§7 复跑数字均对齐；没有把 414 与 427/451 混作当前值。
 
-## B19.4 工作树 / 提交清单（CONDITIONAL；P2）
+## B19.4 工作树 / 提交清单（PASS；B-19b 已清理）
 
-- 预期并已存在：M docs/agent-slot-reduction.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts。
-- **额外未跟踪**：.agents/flow/flow.json、.agents/gates/*.json、.agents/heartbeat/*.json、.agents/tasks/T-20261111153716.json；docs/handoff-2026-11-11.md。
-- docs/handoff-2026-11-11.md 仍写“task-118 C3 进行中/427/529”，与当前 414/530 不一致，不能作为 B-19 提交内容。
-- README/package/GitHub 未改；无 push。提交时只加 3 个 B-19 文件，排除 .agents/ 与 handoff；或把 .agents/ 加入忽略并删除/更新 handoff。清理后本项可 PASS。
+- aa6cce1 只含 4 文件：docs/agent-slot-reduction.md、docs/review-report.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts；.agents/ 与 handoff 未提交。
+- handoff 已更新：最新提交 aa6cce1、C3 已提交、414 agentSlots/414 unique、530/528/0/2；不再写 427/进行中。
+- README/package/GitHub 未改；无 push；工作树仅剩未跟踪 .agents/ 与 handoff（本地工具/交接文档，不入提交）。
 
 ## B19.5 最终发布建议
 
-- **CONDITIONAL**。C3 代码/真实闭包/guard/文档/确定性均 PASS；唯一条件是把工作树清理到本卡范围（只保留 src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts、docs/agent-slot-reduction.md），排除 .agents/ 与过期 handoff。清理后即可 PASS。public docs/推送不在本卡。
+- **PASS**（B-19b 确认后）。C3 代码/真实闭包/guard/文档/确定性均 PASS；aa6cce1 只含 4 个预期文件，.agents/ 与 handoff 未提交；handoff 已更新 414/C3/530/528/0/2。public docs/推送不在本卡。
 
 ## B19.6 复跑命令
 
@@ -2773,3 +2772,51 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     # 检查 counts.agentSlots 414 / new Set(slotIds).size 414
     # 检查 autoTemplates object-const 13、import-annotation 19、enum 15、const 9、interface-skeleton 5
     git status --porcelain=v1
+
+---
+
+# 阶段 B-19b：确认 P2 清理
+
+- 复核时间：2026-11-11 15:54–16:10 +08:00；public docs/推送不在本卡。
+- 只确认 B-19 的 P2 工作树范围，不重跑 C3 代码。
+
+## B19b.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| 提交范围 | **PASS** | aa6cce1 仅 4 文件：docs/agent-slot-reduction.md、docs/review-report.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts；父提交 6cdf4b2（B-18）。 |
+| 排除本地文件 | **PASS** | .agents/（flow/gates/heartbeat/tasks）与 docs/handoff-2026-11-11.md 未进入 aa6cce1；git status 只剩这两项未跟踪。 |
+| handoff 更新 | **PASS** | 最新提交 aa6cce1；C3 已提交；BookHelp 414 agentSlots/414 unique；测试 530/528/0/2；不再写 427/task-118 进行中。 |
+| 工作树 | **PASS** | 仅 .agents/ 与 handoff 未跟踪（本地工具/交接文档）；README/package/GitHub 未改；无 push。 |
+
+总判定：**PASS**。B-19 P2 已清理；aa6cce1 范围正确，本地 .agents/ 与 handoff 未入库，handoff 数字已更新为 414/C3/530/528/0/2。
+
+## B19b.1 复跑确认
+
+    git log -1 --oneline aa6cce1
+    # aa6cce1 feat: transcribe-pack C3 object-const + 文档 414（B-19 代码/文档 PASS）
+    git show --pretty='' --name-only aa6cce1
+    # docs/agent-slot-reduction.md
+    # docs/review-report.md
+    # src/transcription/transcribe-pack.ts
+    # tests/transcribe-pack.test.ts
+    # 4 files；无 .agents/、无 handoff
+    git status --porcelain=v1
+    # ?? .agents/
+    # ?? docs/handoff-2026-11-11.md
+    git rev-list --parents -n1 aa6cce1
+    # aa6cce1 6cdf4b2（B-18）
+
+- handoff：最新提交 aa6cce1；task-118/task-119 已提交；BookHelp 414/414 unique；测试 530/528/0/2；C3 只收纯 const/val object，10 个不 auto；不再写 427/进行中。
+- README/package/GitHub 无改动；无 push；.agents/ 与 handoff 保持本地未跟踪，符合“不入提交”的清理要求。
+
+## B19b.2 最终发布建议
+
+- **PASS**（B-19b 确认）。B-19 的 P2 已关闭；aa6cce1 只含 4 个预期文件，handoff 已更新 414/C3/530/528/0/2，工作树仅剩本地 .agents/ 与 handoff。public docs/推送不在本卡。
+
+## B19b.3 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    git show --stat --oneline aa6cce1
+    git status --porcelain=v1
+    grep -n '414\|C3\|530\|528' docs/handoff-2026-11-11.md
