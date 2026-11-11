@@ -554,7 +554,88 @@ test('C3 object-const：纯常量 object 生成静态只读；fun/Regex/注解/�
   assert.equal(JSON.stringify(again), JSON.stringify(task), '两次输出一致');
 });
 
-test('真实 BookHelp 闭包（185 文件）：C1/C4/C3 后 414 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+test('C2 data-simple：顶层纯标量 data class 生成字段+构造器；类体/注解/Room/复杂类型/泛型保留 agent', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'Data.kt'), [
+    'package com.acme',
+    '',
+    'data class Point(val x: Int, val y: Int)',
+    '',
+    'data class User(',
+    '    val id: String,',
+    '    val name: String? = null,',
+    '    val ok: Boolean = true,',
+    '    val n: Long = 2L,',
+    ')',
+    '',
+    '@Keep',
+    'data class Kept(val code: String)',
+    '',
+    'data class Mutable(val count: Int = 0)',
+    '',
+    'data class WithFun(val a: Int) {',
+    '    fun double(): Int = a * 2',
+    '}',
+    '',
+    'data class WithCompanion(val a: Int) {',
+    '    companion object {',
+    '        const val ZERO = 0',
+    '    }',
+    '}',
+    '',
+    'data class WithList(val tags: List<String>)',
+    '',
+    '@Entity(tableName = "rows")',
+    'data class WithEntity(val id: String)',
+    '',
+    'data class WithPrimaryKey(@PrimaryKey val id: String)',
+    '',
+    'data class WithCall(val ts: Long = System.currentTimeMillis())',
+    '',
+    'data class Box<T>(val value: T)',
+    '',
+    'data class WithInit(val a: Int) {',
+    '    init { require(a >= 0) }',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const before = readFileSync(join(pkg, 'Data.kt'), 'utf8');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/Data.kt',
+    '--out', join(data.dir, 'out-data'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/Data.kt'));
+  const autos = file.auto.filter((action: any) => action.template === 'data-class');
+  const autoSymbols = autos.map((action: any) => action.symbol);
+  for (const name of ['Point', 'User', 'Kept', 'Mutable']) {
+    assert.ok(autoSymbols.includes(name), name + ' 应 auto，实际：' + JSON.stringify(autoSymbols));
+  }
+  const point = autos.find((action: any) => action.symbol === 'Point');
+  assert.ok(point.target.startsWith('export class Point {'), point.target);
+  assert.ok(point.target.includes('  x: number;'));
+  assert.ok(point.target.includes('constructor(x: number, y: number)'));
+  assert.ok(point.target.includes('this.x = x;'));
+  assert.ok(!point.target.includes('copy(') && !point.target.includes('equals') && !point.target.includes('component1'));
+
+  const user = autos.find((action: any) => action.symbol === 'User');
+  assert.ok(user.target.includes('  name: string | null;'), user.target);
+  assert.ok(user.target.includes('name: string | null = null'), user.target);
+  assert.ok(user.target.includes('n: number = 2'), user.target);
+
+  const kept = autos.find((action: any) => action.symbol === 'Kept');
+  assert.ok(kept.target.startsWith('// 已删除编译期注解：@Keep'), kept.target);
+
+  const agentSymbols = file.agent.map((slot: any) => slot.symbol);
+  for (const name of ['WithFun', 'WithCompanion', 'WithList', 'WithEntity', 'WithPrimaryKey', 'WithCall', 'Box', 'WithInit']) {
+    assert.ok(agentSymbols.includes(name), name + ' 应保留 agent');
+    assert.ok(!autoSymbols.includes(name), name + ' 不得 auto');
+  }
+  assert.equal(readFileSync(join(pkg, 'Data.kt'), 'utf8'), before, '不得写输入源码');
+  const again = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/Data.kt',
+    '--out', join(data.dir, 'out-data'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  assert.equal(JSON.stringify(again), JSON.stringify(task), '两次输出一致');
+});
+
+test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2 后 367 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -563,13 +644,18 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3 后 414 agentSlots 全�
   assert.equal(first.status, 0, first.stderr);
   const task = JSON.parse(first.stdout);
   assert.equal(task.summary.files, 185);
-  assert.equal(task.summary.auto, 61);
-  assert.equal(task.editPlan.counts.agentSlots, 414);
+  assert.equal(task.summary.auto, 108);
+  assert.equal(task.editPlan.counts.agentSlots, 367);
   assert.equal(task.editPlan.counts.blocked, 0, 'blocked 不得增加');
-  assert.equal(task.editPlan.counts.agentLines, 16208);
-  assert.equal(task.editPlan.batch.slotIds.length, 414);
-  assert.equal(new Set(task.editPlan.batch.slotIds).size, 414, '真实闭包 slotIds 必须 414 唯一');
-  assert.equal(task.manualPoints.length, 416);
+  assert.equal(task.editPlan.counts.agentLines, 15831);
+  assert.equal(task.editPlan.batch.slotIds.length, 367);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 367, '真实闭包 slotIds 必须 367 唯一');
+  assert.equal(task.manualPoints.length, 369);
+  const templates = task.editPlan.files.flatMap((file: any) => file.auto.map((action: any) => action.template));
+  assert.equal(templates.filter((name: string) => name === 'data-class').length, 47, 'C2 data-class 47 槽');
+  assert.equal(templates.filter((name: string) => name === 'object-const').length, 13, 'C3 13 槽不变');
+  assert.equal(templates.filter((name: string) => name === 'import-annotation').length, 19, 'C1 19 槽不变');
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('data-class-residual: ')), '需列 .copy/componentN residual');
   const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
   const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
   const second = run(args);

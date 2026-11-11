@@ -800,6 +800,170 @@ export function objectConstantTarget(src: string, symbol: SourceSymbol): string 
   return 'export class ' + symbol.name + ' {\n' + body + '\n}';
 }
 
+/** C2 data-simple：只接顶层、无类体、字段全标量、默认值全字面量的 data class；不生成 copy/equals/componentN。 */
+const DATA_CLASS_SCALAR_TYPES = new Set(['String', 'Char', 'Int', 'Long', 'Short', 'Byte', 'Float', 'Double', 'Boolean']);
+
+/** 与 C1 同口径：这些注解是纯编译期提示，删掉不影响 ArkTS 运行语义。 */
+const COMPILE_TIME_ANNOTATIONS = new Set(
+  [...ANNOTATION_IMPORT_ALLOWLIST].map((fqn) => fqn.split('.').pop() ?? fqn),
+);
+
+/** 剥掉行首编译期注解（C1 allowlist + @Suppress）；出现其它注解返回 null（保守拒绝）。 */
+function stripCompileTimeAnnotations(text: string): { rest: string; dropped: string[] } | null {
+  const dropped: string[] = [];
+  let rest = text.trim();
+  while (rest.startsWith('@')) {
+    const match = /^@([A-Za-z_][A-Za-z0-9_.]*)(\s*\()?/.exec(rest);
+    if (match === null) return null;
+    const simple = match[1].split('.').pop() ?? match[1];
+    if (!COMPILE_TIME_ANNOTATIONS.has(simple) && simple !== 'Suppress') return null;
+    dropped.push(simple);
+    let end = match[0].length;
+    if (match[2] !== undefined) {
+      // 注解参数里的字符串已被 mask 成空格，这里只按括号配对跳过
+      let depth = 0;
+      let closed = false;
+      for (let index = end - 1; index < rest.length; index++) {
+        if (rest[index] === '(') depth++;
+        else if (rest[index] === ')') {
+          depth--;
+          if (depth === 0) { end = index + 1; closed = true; break; }
+        }
+      }
+      if (!closed) return null;
+    }
+    rest = rest.slice(end).trim();
+  }
+  return { rest, dropped };
+}
+
+function dataClassScalarType(text: string): string | null {
+  const trimmed = text.trim();
+  const nullable = trimmed.endsWith('?');
+  const base = (nullable ? trimmed.slice(0, -1) : trimmed).trim();
+  if (!DATA_CLASS_SCALAR_TYPES.has(base)) return null;
+  return mapType(base + (nullable ? '?' : ''));
+}
+
+function dataClassLiteral(raw: string, nullable: boolean): string | null {
+  const trimmed = raw.trim();
+  if (/^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(trimmed)) {
+    if (/[$][A-Za-z_{]/.test(trimmed)) return null;
+    return trimmed;
+  }
+  if (trimmed === 'true' || trimmed === 'false') return trimmed;
+  if (trimmed === 'null') return nullable ? 'null' : null;
+  const numeric = trimmed.replace(/_/g, '');
+  if (!/^[-+]?(\d+(\.\d+)?)([eE][-+]?\d+)?[lLfFdD]?$/.test(numeric)) return null;
+  const value = Number(numeric.replace(/[lLfFdD]$/, ''));
+  if (!Number.isFinite(value)) return null;
+  return String(value);
+}
+
+export function dataClassTarget(src: string, symbol: SourceSymbol): string | null {
+  if (symbol.kind !== 'class') return null;
+  const lines = src.split('\n');
+  const decl = (lines[symbol.line - 1] ?? '').trim();
+  const maskedDeclLine = stripCommentsAndStrings(decl).trim();
+  const prefix = stripCompileTimeAnnotations(maskedDeclLine);
+  if (prefix === null) return null;
+  const maskedDecl = prefix.rest;
+  const declMatch = /^((?:(?:public|internal|private|open|abstract|final|actual|expect)\s+)*)data\s+class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+    .exec(maskedDecl);
+  if (declMatch === null) return null;
+  if (declMatch[2] !== symbol.name) return null;
+  // 泛型 data class 不进模板（字段类型无法静态收窄）
+  if (maskedDecl.includes('<')) return null;
+  const droppedAnnotations: string[] = [...prefix.dropped];
+  for (let index = symbol.line - 2; index >= 0; index--) {
+    const above = stripCommentsAndStrings(lines[index] ?? '').trim();
+    if (above === '') continue;
+    if (above.startsWith('@')) {
+      const stripped = stripCompileTimeAnnotations(above);
+      if (stripped === null || stripped.rest.length > 0) return null;
+      droppedAnnotations.push(...stripped.dropped);
+      continue;
+    }
+    break;
+  }
+  const spanRaw = lines.slice(symbol.line - 1, symbol.endLine).join('\n');
+  const spanMasked = stripCommentsAndStrings(spanRaw);
+  // 从 `data class <Name>` 之后找主构造器左括号，避免命中注解参数括号
+  const ctorMatch = /data\s+class\s+[A-Za-z_][A-Za-z0-9_]*\s*(?=\()/.exec(spanMasked);
+  if (ctorMatch === null) return null;
+  const openIndex = ctorMatch.index + ctorMatch[0].length;
+  let depth = 0;
+  let closeIndex = -1;
+  for (let index = openIndex; index < spanMasked.length; index++) {
+    const ch = spanMasked[index];
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) { closeIndex = index; break; }
+    }
+  }
+  if (closeIndex < 0) return null;
+  // 主构造器之后只允许空语句/空白；下一个符号的注解行会被 endLine 带进来，按注解忽略。
+  const trailing = spanMasked.slice(closeIndex + 1)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('@'))
+    .join('');
+  if (trailing.replace(/[;\s]/g, '').length > 0) return null;
+  const paramsMasked = spanMasked.slice(openIndex + 1, closeIndex);
+  if (/[{}<>]/.test(paramsMasked) || paramsMasked.includes('@')) return null;
+  const paramsRaw = spanRaw.slice(openIndex + 1, closeIndex);
+  const parts: { raw: string; masked: string }[] = [];
+  let start = 0;
+  let paren = 0;
+  let bracket = 0;
+  for (let index = 0; index <= paramsMasked.length; index++) {
+    const ch = paramsMasked[index];
+    if (index === paramsMasked.length || (ch === ',' && paren === 0 && bracket === 0)) {
+      const raw = paramsRaw.slice(start, index);
+      const masked = paramsMasked.slice(start, index);
+      if (masked.trim().length > 0) parts.push({ raw, masked });
+      start = index + 1;
+      continue;
+    }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren--;
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket--;
+  }
+  if (parts.length === 0) return null;
+  const fields: { name: string; type: string; value: string | null }[] = [];
+  const names = new Set<string>();
+  for (const part of parts) {
+    const equalsIndex = part.masked.indexOf('=');
+    const leftMasked = (equalsIndex >= 0 ? part.masked.slice(0, equalsIndex) : part.masked).trim();
+    const member = /^((?:(?:private|internal|protected|override|open|final|vararg)\s+)*)(val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=]+)$/
+      .exec(leftMasked);
+    if (member === null) return null;
+    if (/private|internal|protected|override|vararg/.test(member[1])) return null;
+    if (names.has(member[3])) return null;
+    const type = dataClassScalarType(member[4]);
+    if (type === null) return null;
+    let value: string | null = null;
+    if (equalsIndex >= 0) {
+      const nullable = member[4].trim().endsWith('?');
+      value = dataClassLiteral(part.raw.slice(equalsIndex + 1), nullable);
+      if (value === null) return null;
+    }
+    names.add(member[3]);
+    fields.push({ name: member[3], type, value });
+  }
+  const fieldLines = fields.map((field) => '  ' + field.name + ': ' + field.type + ';');
+  const params = fields.map((field) => field.name + ': ' + field.type + (field.value === null ? '' : ' = ' + field.value));
+  const assigns = fields.map((field) => '    this.' + field.name + ' = ' + field.name + ';');
+  const uniqueDropped = [...new Set(droppedAnnotations)].sort();
+  const droppedNote = uniqueDropped.length === 0
+    ? ''
+    : '// 已删除编译期注解：' + uniqueDropped.map((name) => '@' + name).join(', ') + '（ArkTS 无对应）\n';
+  return droppedNote + 'export class ' + symbol.name + ' {\n' + fieldLines.join('\n')
+    + '\n  constructor(' + params.join(', ') + ') {\n' + assigns.join('\n') + '\n  }\n}';
+}
+
 function enumEntries(src: string, symbol: SourceSymbol): string[] | null {
   // C4 enum-simple：注释/字符串先掩掉；允许结尾 `;`（其后必须为空），拒绝构造参数/方法/注解。
   const masked = stripCommentsAndStrings(src).split('\n').slice(symbol.line - 1, symbol.endLine).join('\n');
@@ -854,6 +1018,15 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
       target,
     };
   }
+  if (symbol.kind === 'class') {
+    const target = dataClassTarget(src, symbol);
+    if (target === null) return null;
+    return {
+      id: 'auto-data-class-' + symbol.name, symbol: symbol.name, kind: 'class', line: symbol.line,
+      lines: symbol.lineCount, template: 'data-class',
+      target,
+    };
+  }
   if (symbol.kind === 'interface') {
     const target = interfaceSkeletonTarget(src, symbol);
     if (target === null) return null;
@@ -891,6 +1064,34 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
 }
 
 // ---------------------------------------------------------------- 分类
+
+/**
+ * C2 data-class residual：模板只生成字段+构造器，不生成 copy/equals/hashCode/componentN。
+ * 闭包内出现 .copy( / componentN 时只列 residual（file:line），不回退 auto、不假装语义等价。
+ */
+function collectDataClassResiduals(files: SourceFileModel[], edits: FileEdit[]): string[] {
+  const hasDataClassAuto = edits.some((edit) => edit.auto.some((action) => action.template === 'data-class'));
+  if (!hasDataClassAuto) return [];
+  const hits: { file: string; line: number; note: string }[] = [];
+  for (const file of files) {
+    if (file.role !== 'include') continue;
+    const lines = file.src.split('\n');
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      if (/\.copy\s*\(/.test(line)) {
+        hits.push({ file: file.rel, line: index + 1, note: '含 .copy( 调用，相等性/解构语义需 agent 确认' });
+      } else if (/\bcomponent[0-9]+\b/.test(line)) {
+        hits.push({ file: file.rel, line: index + 1, note: '含 componentN 解构调用，模板不生成 componentN' });
+      }
+    }
+  }
+  if (hits.length === 0) return [];
+  hits.sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file) : a.line - b.line));
+  const limit = 20;
+  const out = hits.slice(0, limit).map((hit) => 'data-class-residual: ' + hit.file + ':' + hit.line + ' ' + hit.note);
+  if (hits.length > limit) out.push('data-class-residual: 另有 ' + (hits.length - limit) + ' 处未列出（共 ' + hits.length + ' 处）');
+  return out;
+}
 
 function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): FileEdit {
   const edit: FileEdit = { path: file.rel, role: file.role, blockedReason: file.blockedReason, auto: [], agent: [], blocked: [] };
@@ -1160,6 +1361,7 @@ export function buildTranscribePack(options: TranscribeOptions): BuildResult {
 
   const edits: FileEdit[] = [];
   for (const file of files) edits.push(classifyFile(file, allRisks, allApis));
+  warnings.push(...collectDataClassResiduals(files, edits));
 
   const agentSlots: AgentSlot[] = [];
   for (const edit of edits) for (const slot of edit.agent) agentSlots.push(slot);

@@ -2820,3 +2820,69 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     git show --stat --oneline aa6cce1
     git status --porcelain=v1
     grep -n '414\|C3\|530\|528' docs/handoff-2026-11-11.md
+
+---
+
+# 阶段 B-20：C2 data-simple（transcribe-pack 下沉）
+
+- 复核时间：2026-11-11 17:00–18:30 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：tests/transcribe-pack.test.ts **12/12**；scoped node --test tests/ = **531 总 / 529 通过 / 0 失败 / 2 跳过**（B-19 基线 530/528/0/2，新增 1 个 C2 测试）。
+- 子代理：本会话 opencode-go 下 `beam-free`/`crouton-alpha-free`/`iceman-contributor-free` 三个免费模型均返回 403（`Model access is disabled` / `RegionError: not available in your country`），`cc-switch-*` 对子代理禁用；**C2 由 Lead 直做，未使用付费模型**。
+
+## B20.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| C2 data-simple | **PASS** | 真实 BookHelp：data-class **47 槽 / 377 行 / 6,405 token**；auto 61→108；agentSlots 414→**367**（367 unique）；autoLines 903→1,280；agentLines 16,208→15,831；manualPoints 416→369；agentSlotTokens 51,905→45,500。 |
+| 保守 guard | **PASS** | 12/12；泛型/类体/companion/init/@Entity/@PrimaryKey/List/自定义类型/非字面量默认值全部保留 agent；不生成 copy/equals/hashCode/componentN。 |
+| residual 口径 | **PASS** | 新增 `data-class-residual:` warning，扫闭包内 `.copy(` / `componentN`（本闭包 20 处 + 1 条汇总 = 21 条），只列 residual 不回退 auto。 |
+| 确定性/源码 | **PASS** | 两次 JSON sha `848f5f70…`、prompt sha `2b97141e…` 逐字节相同；输入源码未写（单测断言 + closure 未变）。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 367/47/377/6,405/108/1,280/15,831/369/45,500；86 个 data class 不 auto 按主因可复算（类体/继承 40、非标量 32、参数注解 7、非字面量默认值 7）；不再写 339/75/967/11,213 为当前值。 |
+| 工作树 | **PASS** | 只改 2 文件（src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts）+ 文档 1 文件；README/package/GitHub 未改；无 push。 |
+
+总判定：**PASS**。C2 保守落地 47/133 槽，未凑 75/339；guard、residual、确定性、文档口径一致。
+
+## B20.1 真实 BookHelp（PASS）
+
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b20-impl --rules /mnt/d/Project/arkts-port/rules --json
+    # files 185 / symbols 403 / risks 1631 / blocked 0
+    # auto 108 / agent 314 / agentSlots 367
+    # autoLines 1280 / agentLines 15831 / manualPoints 369
+    # tokenBudget.agentSlotTokens 45500
+    # slotIds 367 / unique 367
+
+- autoTemplates：import-annotation 19、object-const 13、enum 15、data-class **47**、const 9、interface-skeleton 5（C1/C3/C4 数字与 B-19 完全一致，未被 C2 改动）。
+- 两次 JSON sha `848f5f7036f00e172971217822b5873d0c7d58fc99a83d20044ab707cb12235b`；prompt sha `2b97141e315c895f03e7401a950df9bc0a0744c1a14a7953e484816c1a2c10fb`；逐字节相同。
+- 闭包内 data class 槽共 **133** = auto 47 + agent 86；86 槽合计 2,115 行 / 14,467 token。
+
+## B20.2 保守 guard（PASS）
+
+- 12/12 单测覆盖：正例 Point/User/@Keep Kept/var Mutable；反例 WithFun、WithCompanion、WithList、@Entity、@PrimaryKey、System.currentTimeMillis() 默认值、泛型 Box<T>、init 类体全部留 agent。
+- guard 四条硬约束：顶层无类体无继承、字段纯标量白名单、默认值纯字面量、参数无注解无 private/override。
+- 编译期注解按 C1 同口径：`@Keep`/`@Stable`/`@NonNull` 等 allowlist 内注解不阻断，target 顶部写 `// 已删除编译期注解：@X`；`@Entity` 等仍拒绝。
+- 86 个不 auto 主因：类体/继承 40、非标量类型 32、参数注解（Room/@ColumnInfo）7、非字面量默认值 7。
+
+## B20.3 residual 口径（PASS）
+
+- `collectDataClassResiduals()`：仅在存在 data-class auto 时扫描，命中 `.copy(` 或 `componentN` 写 warning，按 (file,line) 排序，最多 20 条 + 1 条汇总。
+- 本闭包实测 21 条（20 条明细 + 1 条「另有 N 处」）；不因 residual 回退 auto。
+
+## B20.4 文档对账（PASS）
+
+- docs/agent-slot-reduction.md：§0.4/§0.5/§0.6/§0.7/§0.8、§1.1 输入表、§2.3 主桶、§2.4 覆盖表、§3.1 收益总表、§3.2 T2、§4 不可下沉、§5.1 估算表、§5.2 口径、§6.1 风险、§6.2 验证、§7 拆分、§8 来源与复跑全部对齐 C2 实测值。
+- 保留「原桶 75/967/11,213」作为预测值，并标注实际 47/377/6,405 与差异原因（guard 多了无继承/无类体/纯标量/字面量默认值四条硬约束），不删历史预测。
+
+## B20.5 工作树 / 提交清单
+
+- 预期提交文件：`src/transcription/transcribe-pack.ts`、`tests/transcribe-pack.test.ts`、`docs/agent-slot-reduction.md`、`docs/review-report.md`、`docs/handoff-2026-11-11.md`。
+- `.agents/`（flow 台账）不入提交；README/package/GitHub 不改；无 push。
+
+## B20.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/transcribe-pack.test.ts
+    node --test tests/
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b20-impl --rules /mnt/d/Project/arkts-port/rules --json
+    # 检查 counts.agentSlots 367 / new Set(slotIds).size 367
+    # 检查 autoTemplates data-class 47、object-const 13、import-annotation 19
+    git status --porcelain=v1
