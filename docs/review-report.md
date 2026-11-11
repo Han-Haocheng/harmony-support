@@ -2389,6 +2389,152 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/big-const.ts --root /mnt/d/Project/legado-with-MD3 --threshold 65536 --ext ts,ets --json
     # wrapper help / 循环依赖脚本见 B15.2
 
+---
+
+# 阶段 B-16：transcribe-pack / dependency-advisor / resource-map / UI v0.5
+
+- 复核时间：2026-11-11 11:39–12:05 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：scoped node --test tests/ = 513/511/0/2；targeted transcribe-pack 7/7、dependency-advisor 11/11、resource-map 5/5、ui-skeleton 19/19。
+
+## B16.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| transcribe-pack | **PASS** | 9/9；真实 BookHelp 闭包 agentSlots 451 / unique 451；6 对重载各自不同 ID（file+line 可定位）；两次 JSON/prompt 逐字节相同；合成 3 重载 3/3；重复 ID fail-fast exit1。 |
+| dependency-advisor | **PASS** | 11/11；legado 228 deps：auto3/partial5/manual207/none13/blocked1（Firebase）；Room/Gson/OkHttp/Compose 基础依赖均 none；agentAction 可操作；零 AI/离线；无编造 OHPM。 |
+| resource-map | **PASS** | 5/5；legado 20 activities/11 services/1 receiver/4 providers；permissions mapped4/manual15；strings 14,657/colors 907；agentActions100；--out 不写输入、不猜 srcEntry/主题。 |
+| UI v0.5 | **PASS** | 19/19；三页 construct 87/100/87.5、生成313行、agentSlots0（三页无 Canvas/复杂状态），manualPoints20/18/22；fixture agentSlots22；build/probe 0/0（既有真实三页证据）；不承诺行为。 |
+| 工作树 | **PASS** | 仅 src/cli/tests/rules 预期变更；README/package/GitHub 未改；无 push；src/ 新实现待提交；无意外文件。 |
+
+总判定：**PASS**（B-16b 复验后）。dependency-advisor/resource-map/UI v0.5/工作树 PASS；transcribe-pack P1 已修，真实闭包 451/451 unique、重载 ID 可定位、确定性保持。port 接入为 follow-up，不阻塞本卡。
+
+## B16.1 transcribe-pack（PASS；B-16b 已修复 P1）
+
+    node cli/transcribe-pack.ts --closure .refs/closure-bookhelp \
+      --out out/review/b16-transcribe --json
+    # exit0；files185/symbols403/risks1631/manualPoints453
+    # editPlan.counts: auto24 / agent379 / blocked0 / agentSlots451
+    # batch.instruction 只填 agentSlots（按槽填写）
+    # 实测 batch.slotIds.length=451，new Set(slotIds).size=445
+    # 重复：as-267/as-313/as-376/as-377/as-410/as-420 各 2 次
+    # 例如 as-267：contentClipRect 两处（line 78 / 102），file+symbol 相同
+    # 两次 --out 的 JSON sha 相同（2443e5a0…），可复现
+
+- 以下为修复前记录（B-16b 已关闭）：真实闭包（185 文件）曾出现 451 slots / 445 unique，重复 ID 使第二处重载无法唯一寻址。修复后实测 451/451 unique，6 对重载均有两个不同 ID 且按 file+line 定位；合成 3 重载 3/3；两次 JSON/prompt 逐字节相同。
+- 建议：slot ID 以 file+line+symbol（或稳定序号）唯一化，batch.slotIds 与 editPlan.files[].agent[] 一致；新增一个含同名重载的真实/合成闭包回归测试，断言 unique===counts.agentSlots，并保证 prompt/task 按 ID 可唯一回填。
+- 其它：prompt/task 同输入逐字节相同；auto/agent/blocked 分类、最小符号范围、token 预算、缺 golden/rules 的 fail-safe 由 7 单测覆盖；未调用 LLM、未改源码；port 未接入属本卡明确 follow-up，不作为 P1。
+
+## B16.2 dependency-advisor（PASS）
+
+    node cli/dependency-advisor.ts --root /mnt/d/Project/legado-with-MD3 --out out/review/b16-dep --json
+    # dependencies 228；byStatus auto3/partial5/manual207/none13；blocked1
+    # blocked：com.google.firebase（闭源云服务，无本地等价）
+    # androidx.room / com.google.code.gson / com.squareup.okhttp3 / androidx.compose 基础 ID → none
+    # 其它 okhttp/compose 集成包 → manual（合理区分，未把所有包含前缀都判 none）
+    # agentAction 给出最小待办（确认系统 API/自研替代，无等价则改判 none）
+
+- 零 AI/离线、纯确定性；无 OHPM 编造；源码只读；同输入确定性由 11 单测覆盖。
+
+## B16.3 resource-map（PASS）
+
+    node cli/resource-map.ts --project /mnt/d/Project/legado-with-MD3 --out out/review/b16-resource --json
+    # activities20/services11/receivers1/providers4
+    # permissionsMapped4 / permissionsManual15
+    # strings14657 / colors907 / themes21 / styles6 / drawables231 / layouts45
+    # agentActions100；conflicts1/missing1 明确报告
+    # --out 在 Android 工程外；不写输入；不猜 srcEntry/主题
+
+- 5/5 单测覆盖 manifest/res、权限 manual、冲突/missing、输出守卫；零 AI。
+
+## B16.4 UI v0.5（PASS）
+
+- 19/19 单测；三页 construct 87/100/87.5；生成313行；三页 agentSlots0（无 Canvas/复杂状态），manualPoints20/18/22；fixture agentSlots22；既有真实三页 build/probe 0/0；不承诺像素/行为等价。
+
+## B16.5 工作树 / 提交清单（PASS）
+
+- git status：M rules/ui-mapping.json、src/ui/ui-skeleton.ts、tests/ui-skeleton.test.ts；?? cli/transcribe-pack、cli/dependency-advisor、cli/resource-map、src/adapters/*、src/transcription/、三个新 tests。
+- README/package/GitHub 未改；无 push；无意外文件；新工具/实现待提交。port 接入未做，按卡为 follow-up。
+
+## B16.6 最终发布建议
+
+- **PASS**（B-16b 后）。三块工具 PASS；transcribe-pack P1 已修复并回归（9/9、真实 451/451、重载可定位、fail-fast 不变量）。port 接入与 public docs/推送不在本卡。
+
+## B16.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/
+    node --test tests/transcribe-pack.test.ts tests/dependency-advisor.test.ts \
+      tests/resource-map.test.ts tests/ui-skeleton.test.ts
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b16-transcribe --json
+    # 用 node -e 检查 new Set(editPlan.batch.slotIds).size 是否等于 counts.agentSlots
+
+---
+
+# 阶段 B-16b：transcribe-pack P1 复验
+
+- 复核时间：2026-11-11 11:50–12:05 +08:00；public docs/推送不在本卡；port 接入仍 follow-up。
+- 测试：tests/transcribe-pack.test.ts **9/9**；scoped node --test tests/ = **515/513/0/2**；dependency-advisor 11/11、resource-map 5/5、ui-skeleton 19/19 无回归。
+
+## B16b.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| slot ID 唯一性 | **PASS** | 真实 BookHelp 闭包 185 文件：agentSlots 451 / slotIds 451 / unique 451；无重复。 |
+| 6 对重载 | **PASS** | contentClipRect(78/102)、digest(37/40)、fromJsonObject(61/82)、fromJsonArray(70/92)、HashMap(3/12)、replaceMapped(8/54)：每对两个不同 ID，且可按 file+line 定位。 |
+| 确定性 | **PASS** | 两次运行 transcription-task.json 与 prompt.md 均逐字节相同；JSON sha 9e59351e…；slot 计数不变（auto24/agent379/blocked0/agentSlots451）。 |
+| fail-fast / 合成 3 重载 | **PASS** | 合成 Overloads.kt 3 个同名 dup → 3 slots / 3 unique，line 3/4/5，ID 格式 as-[0-9a-f]{8}；重复 ID 触发 RuntimeFailure（agentSlot ID 不唯一）→ exit1，不静默出包。 |
+| 回归 | **PASS** | dependency-advisor 11/11、resource-map 5/5、ui-skeleton 19/19；scoped 515/513/2。 |
+| 工作树 | **PASS** | 本轮 B-16b 仅改 src/transcription/transcribe-pack.ts + tests/transcribe-pack.test.ts；README/package/GitHub 未改；无 push。 |
+
+总判定：**PASS**。B-16 的唯一 P1 已关闭；真实闭包 451/451 unique、6 对重载可定位、两次 JSON/prompt 逐字节相同、合成 3 重载 3/3、重复 ID fail-fast；其它三块无回归。port 接入仍为 follow-up。
+
+## B16b.1 真实 BookHelp slot ID
+
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp       --out out/review/b16b-a --json
+    # files185/summary symbols403；editPlan.counts auto24/agent379/blocked0/agentSlots451
+    # slotIds 451 / unique 451；dups []
+    # 两次 JSON sha 9e59351e7178740768fe37e390a42f219a30fc631a42391daee4a5dbf63df969
+    # prompt.md sha 030df24d…；transcription-task.json 同 sha
+
+重载样例（ID 各自不同、file+line 可定位）：
+- contentClipRect: as-55b05489(line78) / as-c616d5b9(line102)
+- digest: as-bc52cd36(37) / as-b9ae087e(40)
+- fromJsonObject: as-eaece41a(61) / as-f95efa9b(82)
+- fromJsonArray: as-93f6cb49(70) / as-58922088(92)
+- HashMap: as-341cdc3b(3) / as-ebcad6cc(12)
+- replaceMapped: as-0a75c396(8) / as-6bf71c63(54)
+
+## B16b.2 fail-fast / 合成重载
+
+- 单测新增 Overloads.kt（3 个同名 dup）→ 3 slots / 3 unique；line 3/4/5；ID 符合 as-[0-9a-f]{8}；slotIds 与 agentSlots 一一对应。
+- 实现 ID = sha1(file + line + symbol + occurrence) 截断 8hex；usedIds 冲突自动加长；最终 invariant：new Set(slotIds).size !== length → RuntimeFailure（agentSlot ID 不唯一）→ exit1，不写/不静默出包。
+- 真实 BookHelp 已从修复前 451/445 变为 451/451；6 对重载均保留，且两处可按 file+line 区分。
+
+## B16b.3 回归 / 工作树
+
+- dependency-advisor 11/11、resource-map 5/5、ui-skeleton 19/19；scoped 515/513/2。
+- 本轮仅 src/transcription/transcribe-pack.ts + tests/transcribe-pack.test.ts 变更；README/package/GitHub 未改；无 push；port 接入仍 follow-up。
+
+## B16b.4 最终发布建议
+
+- **PASS**（B-16b 本地代码范围）。B-16 P1 已关闭；真实闭包 451/451 unique、6 对重载可定位、确定性保持、fail-fast 不变量存在；其它三块无回归。public docs/推送与 port 接入不在本卡。
+
+## B16b.5 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/transcribe-pack.test.ts
+    node --test tests/
+    node --test tests/dependency-advisor.test.ts tests/resource-map.test.ts tests/ui-skeleton.test.ts
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b16b-a --json
+    # 检查 new Set(editPlan.batch.slotIds).size === editPlan.counts.agentSlots
+
+    node cli/dependency-advisor.ts --root /mnt/d/Project/legado-with-MD3 --out out/review/b16-dep --json
+    node cli/resource-map.ts --project /mnt/d/Project/legado-with-MD3 --out out/review/b16-resource --json
+
+
+
+
+
 
 
 

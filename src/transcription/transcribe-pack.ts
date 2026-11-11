@@ -1,0 +1,1366 @@
+#!/usr/bin/env node
+/**
+ * src/transcription/transcribe-pack.ts —— 语义转写任务包（agent 核心的确定性支撑）。
+ *
+ * 只做确定性抽取与模板化，不调用 LLM、不联网、不改上游源码：
+ *   - 输入：源码切片 / closure 目录，或 --root + --entry（内部跑 extract-closure）；
+ *   - 输出：<out>/transcription-task.json + <out>/prompt.md；
+ *   - 任务包给 agent 的 edit plan：按符号/文件分 auto | agent | blocked；
+ *       auto    = 模板/脚本可直接生成（枚举/typealias/interface 骨架/const/注解删除/API import 映射）；
+ *       agent   = 必须 AI 的最小符号范围（agentSlots；只给签名/风险/规则，不要求读整文件）；
+ *       blocked = 原因明确（JNI/动态反射/平台耦合文件/测试源集），agent 不应尝试；
+ *   - 一个切片一个 batch；agent 只填 agentSlots，不按文件逐个探索。
+ *
+ * 用法：
+ *   node cli/transcribe-pack.ts --closure <dir> [--lang jvm] [--out <dir>]
+ *        [--fidelity-key <key>] [--golden <json>] [--rules <dir>] [--sdk <dir>]
+ *        [--harmony-project <dir>] [--json | --md]
+ *   node cli/transcribe-pack.ts --root <dir> --entry <file> [...同上]
+ *   node cli/transcribe-pack.ts --help
+ *
+ * 退出码：0 = 成功；1 = 运行时失败（读源码/写文件/golden JSON 解析）；2 = 用法/参数错误。
+ * 确定性：所有数组按 path/line/name/id 排序；内容不含时间戳/随机数；同输入两次逐字节相同。
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  countLines, extractClosure, loadLangConfig, parseSource, scanProject,
+} from '../closure/extract-closure.ts';
+import { extractSignatures } from '../closure/pack-context.ts';
+
+const TOOL = 'transcribe-pack';
+const SCHEMA_VERSION = 1;
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const DEFAULT_RULES_DIR = join(repoRoot, 'rules');
+const DEFAULT_OUT = join('out', 'transcription');
+
+const USAGE = [
+  '用法：',
+  '  node cli/transcribe-pack.ts --closure <dir> [--lang jvm] [--out <dir>]',
+  '       [--fidelity-key <key>] [--golden <json>] [--rules <dir>] [--sdk <dir>]',
+  '       [--harmony-project <dir>] [--json | --md]',
+  '  node cli/transcribe-pack.ts --root <dir> --entry <file> [...同上]',
+  '  node cli/transcribe-pack.ts --help',
+  '',
+  '  --closure <dir>     源码切片/closure 目录（extract-closure --out 的产物，或任意纯源码目录）',
+  '  --root <dir>        工程根；与 --entry 一起用，内部跑 extract-closure 得到 include/coupled/test',
+  '  --entry <file>      入口文件（相对 --root 或绝对路径）',
+  '  --out <dir>         任务包输出目录（默认 out/transcription；写 transcription-task.json + prompt.md）',
+  '  --fidelity-key <k>  保真度用例 key（写进验收命令与任务包，不调用任何服务）',
+  '  --golden <json>     golden 场景 JSON（顶层数组，元素含 scenario 字段；或对象）',
+  '  --rules <dir>       ArkTS 规则目录（默认仓库 rules/；读 arkts-rules.json + android-equivalence.json）',
+  '  --sdk <dir>         OpenHarmony SDK 路径（只记录/提示，不拷贝、不联网）',
+  '  --harmony-project <dir> 鸿蒙工程目录（写进 lint/reach 验收命令；缺省用 <harmony-project> 占位）',
+  '  --json              stdout 输出任务包 JSON（与 transcription-task.json 一致）',
+  '  --md                stdout 输出 prompt.md',
+  '  --help, -h          显示本帮助',
+  '',
+  '任务包内容：文件/符号/签名、Kotlin/Java 语义风险、Android API 到 Harmony 映射、ArkTS 规则、',
+  'golden 场景、验收命令（fidelity/lint/reach）、manualPoints（agent 待办）、token 预算、',
+  'editPlan（auto/agent/blocked 分类 + agentSlots + 批次）。',
+  '',
+  '退出码：0 成功；1 运行时失败；2 用法/参数错误',
+].join('\n');
+
+class UsageError extends Error {}
+class RuntimeFailure extends Error {}
+
+// ---------------------------------------------------------------- 风险定义
+
+interface RiskDef {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  note: string;
+  blocked?: string;
+  test: (masked: string) => boolean;
+}
+
+const RISK_DEFS: RiskDef[] = [
+  { id: 'kotlin-nullability', severity: 'high', note: '可空类型 / !! / 安全调用 / 默认值：ArkTS 严格空安全语义不同，必须显式判空', test: (masked) => /!!|\?\.|\?:|\?[,)>\]\s]/.test(masked) || /\blateinit\b/.test(masked) },
+  { id: 'kotlin-exceptions', severity: 'medium', note: 'try/catch/finally/throw：ArkTS 异常传播与 catch 类型不同，需要显式转换', test: (masked) => /\b(try|catch|finally|throw)\b/.test(masked) },
+  { id: 'kotlin-coroutines', severity: 'high', note: 'suspend/launch/withContext/async/Flow：ArkTS 用 Promise 或 @ohos.taskpool，取消/并发语义要重写', test: (masked) => /\b(suspend|launch|withContext|async|await|Flow|collect|Dispatchers|CoroutineScope|viewModelScope|lifecycleScope)\b/.test(masked) },
+  { id: 'kotlin-properties', severity: 'medium', note: '自定义 getter/setter/委托属性：ArkTS 没有属性访问器，需要改写 getX()/setX() 或普通字段', test: (masked) => /get\s*\(\)\s*=/.test(masked) || /set\s*\([^)]*\)\s*=/.test(masked) || /\bby\s+[A-Za-z_]/.test(masked) || /\blateinit\b/.test(masked) },
+  { id: 'kotlin-operators', severity: 'medium', note: 'operator fun / 运算符重载：ArkTS 不支持运算符重载，调用点要改成显式方法', test: (masked) => /\boperator\s+fun\b/.test(masked) },
+  { id: 'kotlin-data-class', severity: 'medium', note: 'data class 的 copy/equals/hashCode/componentN：ArkTS 只保留字段与构造器，语义要显式补', test: (masked) => /\bdata\s+class\b/.test(masked) },
+  { id: 'kotlin-companion', severity: 'medium', note: 'companion object / @JvmStatic：ArkTS 用 static 方法或模块级函数', test: (masked) => /\bcompanion\s+object\b/.test(masked) },
+  { id: 'kotlin-annotations', severity: 'low', note: 'JVM 注解（@JvmStatic/@JvmField/@Throws/@Synchronized/@Volatile/@Transient）：ArkTS 无对应，删除或改写', test: (masked) => /@(JvmStatic|JvmField|JvmOverloads|Throws|Synchronized|Volatile|Transient)\b/.test(masked) },
+  { id: 'kotlin-sealed-when', severity: 'medium', note: 'sealed class / when 穷尽分支：ArkTS 用联合类型或 enum 分支，穷尽性要显式处理', test: (masked) => /\bsealed\s+(class|interface)\b|\bwhen\s*\(/.test(masked) },
+  { id: 'kotlin-extension', severity: 'medium', note: '扩展函数：ArkTS 没有扩展函数，改成普通函数或并入类型', test: (masked) => /\bfun\s+[A-Za-z_][\w.<>?]*\.\w+\s*\(/.test(masked) },
+  { id: 'kotlin-default-params', severity: 'medium', note: '默认参数/命名参数：ArkTS 需要重载或显式默认值', test: (masked) => /\bfun\b[^\n]*\([^)]*=[^)]*\)/.test(masked) },
+  { id: 'kotlin-varargs', severity: 'low', note: 'vararg：ArkTS 用剩余参数 ...args', test: (masked) => /\bvararg\b/.test(masked) },
+  { id: 'kotlin-generics', severity: 'low', note: '泛型变型/reified：ArkTS 泛型能力较弱，需要显式类型参数', test: (masked) => /\breified\b|<[^>]*\b(out|in)\b/.test(masked) },
+  { id: 'java-interop', severity: 'medium', note: 'JVM/JDK 专有 API（System/Thread/synchronized/java.*/String.format）：ArkTS 需换 @ohos 或自实现', test: (masked) => /\b(System\.|Thread\b|synchronized\b|java\.|javax\.|String\.format|StringBuilder\b|Objects\.)/.test(masked) },
+  { id: 'serialization', severity: 'medium', note: 'Serializable/Parcelable/Parcelize：ArkTS 用 JSON 或显式序列化', test: (masked) => /\b(Serializable|Parcelable|Parcelize|SerializedName)\b/.test(masked) },
+  { id: 'reflection', severity: 'high', note: '反射（::class/javaClass/KClass）：ArkTS 反射受限，尽量改成显式分派', test: (masked) => /::class|javaClass|KClass|\.reflect\b|getDeclared(Method|Field)|isAccessible/.test(masked) },
+  { id: 'reflection-dynamic', severity: 'high', blocked: '动态反射（Class.forName / getDeclaredMethod / isAccessible）：ArkTS 无等价能力，需改设计（显式注册表）', test: (masked) => /Class\.forName|getDeclared(Method|Field)|isAccessible/.test(masked) },
+  { id: 'jni-native', severity: 'high', blocked: 'JNI/native（external fun / System.loadLibrary）：ArkTS 无 JNI，必须走 NAPI 重写或放弃', test: (masked) => /\bexternal\s+fun\b|\bSystem\.loadLibrary\b|\bnative\s+fun\b/.test(masked) },
+];
+
+const TAG_RULE_IDS: Record<string, string[]> = {
+  'kotlin-annotations': ['arkts-no-untyped-obj-literals'],
+  'kotlin-data-class': ['arkts-unique-names', 'arkts-no-untyped-obj-literals'],
+  'kotlin-sealed-when': ['arkts-no-untyped-obj-literals'],
+  'kotlin-generics': ['arkts-no-any-unknown'],
+  'java-interop': ['arkts-no-any-unknown'],
+  'reflection': ['reflect-apply', 'arkts-no-any-unknown'],
+  'reflection-dynamic': ['reflect-apply', 'arkts-no-any-unknown'],
+  'jni-native': ['arkts-no-any-unknown'],
+  'serialization': ['arkts-no-untyped-obj-literals'],
+};
+const ALWAYS_RULE_IDS = ['arkts-no-any-unknown', 'arkts-unique-names', 'arkts-no-untyped-obj-literals'];
+
+// ---------------------------------------------------------------- 类型
+
+interface SourceSymbol {
+  name: string;
+  kind: string;
+  visibility: 'public' | 'private';
+  line: number;
+  endLine: number;
+  lineCount: number;
+  signature: string;
+  memberSignatures: string[];
+}
+
+interface RiskHit {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  file: string;
+  symbol: string | null;
+  line: number;
+  evidence: string;
+  note: string;
+  blocked: boolean;
+  blockedReason: string | null;
+  rules: string[];
+}
+
+interface ApiHit {
+  file: string;
+  line: number;
+  api: string;
+  harmony: string | null;
+  confidence: string;
+  note: string;
+  symbol: string | null;
+  status: 'mapped' | 'unmapped';
+}
+
+interface AutoAction {
+  id: string;
+  symbol: string | null;
+  kind: string;
+  line: number;
+  lines: number;
+  template: string;
+  target: string;
+}
+
+interface AgentSlot {
+  id: string;
+  file: string;
+  symbol: string;
+  kind: string;
+  line: number;
+  endLine: number;
+  lineCount: number;
+  signature: string;
+  risks: string[];
+  rules: string[];
+  apis: string[];
+  context: string;
+  acceptance: string[];
+  tokenEstimate: number;
+}
+
+interface BlockedItem {
+  file: string;
+  symbol: string | null;
+  kind: string;
+  reason: string;
+  line: number;
+  lines: number;
+}
+
+interface FileEdit {
+  path: string;
+  role: 'include' | 'blocked';
+  blockedReason: string | null;
+  auto: AutoAction[];
+  agent: AgentSlot[];
+  blocked: BlockedItem[];
+}
+
+interface RuleRow {
+  id: string;
+  title: string;
+  kind: string;
+  severity: string;
+  meaning: string;
+  fix: string;
+  source: string;
+}
+
+interface ManualPoint {
+  id: string;
+  kind: 'agent-slot' | 'blocked' | 'input';
+  title: string;
+  detail: string;
+  files: string[];
+  symbols: string[];
+  slotId: string | null;
+  rules: string[];
+  severity: 'high' | 'medium' | 'low';
+}
+
+interface Acceptance {
+  id: 'fidelity' | 'lint' | 'reach';
+  command: string | null;
+  expectedExit: number;
+  status: 'ready' | 'pending-input';
+  note: string;
+}
+
+interface TranscribePack {
+  schemaVersion: number;
+  tool: string;
+  batchId: string;
+  source: {
+    mode: 'closure' | 'root-entry';
+    lang: string;
+    closureDir: string | null;
+    root: string | null;
+    entry: string | null;
+    rulesDir: string;
+    rulesGeneratedBy: string;
+    sdk: string | null;
+    harmonyProject: string | null;
+    golden: string | null;
+    fidelityKey: string | null;
+  };
+  summary: {
+    files: number;
+    includeFiles: number;
+    blockedFiles: number;
+    symbols: number;
+    risks: number;
+    androidApis: number;
+    rules: number;
+    manualPoints: number;
+    auto: number;
+    agent: number;
+    blocked: number;
+    agentSlots: number;
+    autoLines: number;
+    agentLines: number;
+    blockedLines: number;
+  };
+  files: {
+    path: string;
+    loc: number;
+    package: string;
+    role: 'include' | 'blocked';
+    blockedReason: string | null;
+    symbols: SourceSymbol[];
+    risks: string[];
+    androidApis: string[];
+    edit: { auto: number; agent: number; blocked: number };
+  }[];
+  risks: RiskHit[];
+  androidApis: ApiHit[];
+  arktsRules: RuleRow[];
+  golden: { path: string; scenarios: string[] } | null;
+  acceptance: Acceptance[];
+  manualPoints: ManualPoint[];
+  editPlan: {
+    batch: { id: string; instruction: string; slotIds: string[] };
+    files: FileEdit[];
+    counts: {
+      auto: number; agent: number; blocked: number; agentSlots: number;
+      autoLines: number; agentLines: number; blockedLines: number;
+    };
+  };
+  warnings: string[];
+  tokenBudget: {
+    promptChars: number;
+    promptTokens: number;
+    taskJsonBytes: number;
+    taskJsonTokens: number;
+    agentSlotTokens: number;
+    totalTokens: number;
+  };
+}
+
+interface TranscribeOptions {
+  closure: string | null;
+  root: string | null;
+  entry: string | null;
+  lang: string;
+  out: string;
+  fidelityKey: string | null;
+  golden: string | null;
+  rulesDir: string;
+  sdk: string | null;
+  harmonyProject: string | null;
+}
+
+// ---------------------------------------------------------------- 基础工具
+
+function readText(path: string, what: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    throw new RuntimeFailure('读取' + what + '失败：' + path + '：' + (error as Error).message);
+  }
+}
+
+function ensureDir(path: string): void {
+  try {
+    mkdirSync(path, { recursive: true });
+  } catch (error) {
+    throw new RuntimeFailure('创建目录失败：' + path + '：' + (error as Error).message);
+  }
+}
+
+function sortedUnique(values: string[]): string[] {
+  return [...new Set(values)].sort();
+}
+
+function relativeTo(base: string, target: string): string {
+  return relative(base, target).split(sep).join('/');
+}
+
+function sha1(text: string): string {
+  return createHash('sha1').update(text).digest('hex');
+}
+
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+// ---------------------------------------------------------------- 规则 / 映射加载
+
+interface RuleCatalog {
+  rules: RuleRow[];
+  rulesMissing: boolean;
+  warnings: string[];
+}
+
+function loadRules(rulesDir: string): RuleCatalog {
+  const rulesPath = join(rulesDir, 'arkts-rules.json');
+  const warnings: string[] = [];
+  if (!existsSync(rulesPath)) {
+    warnings.push('rules-missing：未找到 ' + rulesPath + '（降级：arktsRules 为空；用 arkts-query --refresh 生成）');
+    return { rules: [], rulesMissing: true, warnings };
+  }
+  try {
+    const parsed = JSON.parse(stripBom(readText(rulesPath, '规则文件'))) as { rules?: unknown };
+    const rows: RuleRow[] = [];
+    if (Array.isArray(parsed.rules)) {
+      for (const item of parsed.rules) {
+        if (item === null || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        if (typeof row.id !== 'string') continue;
+        rows.push({
+          id: row.id,
+          title: String(row.title ?? ''),
+          kind: String(row.kind ?? 'rule'),
+          severity: String(row.severity ?? ''),
+          meaning: String(row.meaning ?? ''),
+          fix: String(row.fix ?? ''),
+          source: String(row.source ?? ''),
+        });
+      }
+    }
+    rows.sort((a, b) => a.id.localeCompare(b.id));
+    return { rules: rows, rulesMissing: false, warnings };
+  } catch (error) {
+    warnings.push('rules-parse-failed：' + rulesPath + '（降级：arktsRules 为空）：' + (error as Error).message);
+    return { rules: [], rulesMissing: true, warnings };
+  }
+}
+
+interface MappingRow {
+  android: string;
+  alternatives: string[];
+  harmony: string;
+  note: string;
+  confidence: string;
+  source: string;
+}
+
+interface MappingCatalog {
+  mappings: MappingRow[];
+  warnings: string[];
+}
+
+function loadMappings(rulesDir: string): MappingCatalog {
+  const path = join(rulesDir, 'android-equivalence.json');
+  if (!existsSync(path)) {
+    return { mappings: [], warnings: ['android-mapping-missing：未找到 ' + path + '（Android API 全部标 unmapped）'] };
+  }
+  try {
+    const parsed = JSON.parse(stripBom(readText(path, 'Android 映射文件'))) as { mappings?: unknown };
+    const mappings: MappingRow[] = [];
+    if (Array.isArray(parsed.mappings)) {
+      for (const item of parsed.mappings) {
+        if (item === null || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        if (typeof row.android !== 'string') continue;
+        mappings.push({
+          android: row.android,
+          alternatives: row.android.split('/').map((part) => part.trim()).filter((part) => part.length > 0),
+          harmony: String(row.harmony ?? ''),
+          note: String(row.note ?? ''),
+          confidence: String(row.confidence ?? 'unknown'),
+          source: String(row.source ?? ''),
+        });
+      }
+    }
+    mappings.sort((a, b) => a.android.localeCompare(b.android));
+    return { mappings, warnings: [] };
+  } catch (error) {
+    return { mappings: [], warnings: ['android-mapping-parse-failed：' + path + '：' + (error as Error).message] };
+  }
+}
+
+function matchMapping(importPath: string, mappings: MappingRow[]): MappingRow | null {
+  const simpleName = importPath.split('.').pop() ?? importPath;
+  for (const mapping of mappings) {
+    for (const alternative of mapping.alternatives) {
+      const bare = alternative.replace(/^@/, '');
+      if (alternative === importPath) return mapping;
+      if (bare.includes('.')) {
+        if (importPath === bare || importPath.endsWith('.' + bare)) return mapping;
+      } else if (simpleName === bare) {
+        return mapping;
+      }
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- 文件模型
+
+interface SourceFileModel {
+  rel: string;
+  loc: number;
+  packageName: string;
+  imports: { path: string; line: number }[];
+  symbols: SourceSymbol[];
+  src: string;
+  masked: string;
+  role: 'include' | 'blocked';
+  blockedReason: string | null;
+}
+
+function stripMask(src: string): string {
+  const lines = src.split('\n');
+  return lines.map((line) => {
+    let out = '';
+    let inString = false;
+    let inChar = false;
+    let escaped = false;
+    for (let index = 0; index < line.length; index++) {
+      const ch = line[index];
+      if (escaped) { out += ' '; escaped = false; continue; }
+      if (ch === '\\' && (inString || inChar)) { out += ' '; escaped = true; continue; }
+      if (ch === '"' && !inChar) { inString = !inString; out += ' '; continue; }
+      if (ch === "'" && !inString) { inChar = !inChar; out += ' '; continue; }
+      if (inString || inChar) { out += ' '; continue; }
+      if (ch === '/' && line[index + 1] === '/') { out += ' '.repeat(line.length - index); break; }
+      out += ch;
+    }
+    return out;
+  }).join('\n');
+}
+
+function collectSymbols(src: string, rel: string, cfg: ReturnType<typeof loadLangConfig>): SourceSymbol[] {
+  const info = parseSource(rel, src, cfg, 'jvm');
+  const signatures = extractSignatures(src, { members: false });
+  const members = extractSignatures(src, { members: true });
+  const sigByLine = new Map<number, string>();
+  for (const signature of signatures) sigByLine.set(signature.line, signature.text);
+  const topLines = new Set(signatures.map((signature) => signature.line));
+  const decls = info.decls.slice().sort((a, b) => a.line - b.line);
+  const symbols: SourceSymbol[] = [];
+  for (let index = 0; index < decls.length; index++) {
+    const decl = decls[index];
+    const endLine = index + 1 < decls.length ? decls[index + 1].line - 1 : info.loc;
+    if (!topLines.has(decl.line)) {
+      // extractSignatures 只收 public；private 顶层声明也要进任务包（agent 需要转写逻辑）
+      const raw = src.split('\n')[decl.line - 1] ?? '';
+      symbols.push({
+        name: decl.name, kind: decl.kind, visibility: decl.visibility,
+        line: decl.line, endLine: Math.max(decl.line, endLine),
+        lineCount: Math.max(1, endLine - decl.line + 1),
+        signature: raw.trim().slice(0, 200), memberSignatures: [],
+      });
+      continue;
+    }
+    const memberSignatures = members
+      .filter((signature) => signature.member && signature.line > decl.line && signature.line <= endLine)
+      .map((signature) => signature.text);
+    symbols.push({
+      name: decl.name,
+      kind: decl.kind,
+      visibility: decl.visibility,
+      line: decl.line,
+      endLine: Math.max(decl.line, endLine),
+      lineCount: Math.max(1, endLine - decl.line + 1),
+      signature: sigByLine.get(decl.line) ?? decl.name,
+      memberSignatures,
+    });
+  }
+  return symbols;
+}
+
+// ---------------------------------------------------------------- 风险 / API
+
+function detectRisks(file: SourceFileModel): RiskHit[] {
+  const hits: RiskHit[] = [];
+  const maskedLines = file.masked.split('\n');
+  const originalLines = file.src.split('\n');
+  for (let lineIndex = 0; lineIndex < maskedLines.length; lineIndex++) {
+    const masked = maskedLines[lineIndex];
+    if (masked.trim() === '') continue;
+    for (const def of RISK_DEFS) {
+      if (!def.test(masked)) continue;
+      const line = lineIndex + 1;
+      const symbol = file.symbols.find((item) => line >= item.line && line <= item.endLine) ?? null;
+      hits.push({
+        id: def.id,
+        severity: def.severity,
+        file: file.rel,
+        symbol: symbol === null ? null : symbol.name,
+        line,
+        evidence: (originalLines[lineIndex] ?? '').trim().slice(0, 160),
+        note: def.note,
+        blocked: def.blocked !== undefined,
+        blockedReason: def.blocked ?? null,
+        rules: TAG_RULE_IDS[def.id] ?? [],
+      });
+    }
+  }
+  const seen = new Set<string>();
+  return hits.filter((hit) => {
+    const key = hit.id + '\u0000' + hit.file + '\u0000' + (hit.symbol ?? '') + '\u0000' + hit.line;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((a, b) => {
+    if (a.file !== b.file) return a.file.localeCompare(b.file);
+    if (a.line !== b.line) return a.line - b.line;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
+  const hits: ApiHit[] = [];
+  for (const imported of file.imports) {
+    const mapping = matchMapping(imported.path, mappings);
+    const isAndroid = /^(android|androidx|com\.google\.android|com\.android|com\.huawei\.)/.test(imported.path);
+    const isJdk = /^(java|javax)\./.test(imported.path);
+    if (!isAndroid && !isJdk && mapping === null) continue;
+    let symbol: string | null = null;
+    const simpleName = imported.path.split('.').pop() ?? '';
+    if (simpleName !== '*' && simpleName.length > 0) {
+      const usagePattern = new RegExp('\\b' + simpleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b');
+      const maskedLines = file.masked.split('\n');
+      for (const candidate of file.symbols) {
+        for (let line = candidate.line; line <= candidate.endLine; line++) {
+          if (line === imported.line) continue;
+          if (usagePattern.test(maskedLines[line - 1] ?? '')) { symbol = candidate.name; break; }
+        }
+        if (symbol !== null) break;
+      }
+    }
+    if (mapping !== null) {
+      hits.push({
+        file: file.rel, line: imported.line, api: imported.path, harmony: mapping.harmony,
+        confidence: mapping.confidence, note: mapping.note, symbol,
+        status: 'mapped',
+      });
+    } else {
+      hits.push({
+        file: file.rel, line: imported.line, api: imported.path, harmony: null,
+        confidence: 'unmapped', note: '未命中 rules/android-equivalence.json 的实测映射；用 arkts-query --android <api> 查', symbol,
+        status: 'unmapped',
+      });
+    }
+  }
+  return hits
+    .sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file) : a.line - b.line || a.api.localeCompare(b.api)))
+    .filter((hit, index, list) => index === 0 || list[index - 1].file !== hit.file || list[index - 1].api !== hit.api);
+}
+
+// ---------------------------------------------------------------- 类型映射 / auto 模板
+
+function mapType(text: string): string {
+  let out = text.trim();
+  for (let pass = 0; pass < 4; pass++) {
+    out = out
+      .replace(/\b(MutableList|ArrayList|List)<([^<>]*)>/g, 'Array<$2>')
+      .replace(/\b(MutableMap|HashMap|LinkedHashMap|Map)<([^<>]*)>/g, 'Map<$2>')
+      .replace(/\b(MutableSet|HashSet|Set)<([^<>]*)>/g, 'Set<$1>')
+      .replace(/\bPair<([^<>]*),\s*([^<>]*)>/g, '[$1, $2]')
+      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]');
+  }
+  out = out
+    .replace(/\b(String|CharSequence|Char)\?/g, 'string | null')
+    .replace(/\b(String|CharSequence|Char)\b/g, 'string')
+    .replace(/\b(Int|Long|Short|Byte|Float|Double)\?/g, 'number | null')
+    .replace(/\b(Int|Long|Short|Byte|Float|Double)\b/g, 'number')
+    .replace(/\bBoolean\?/g, 'boolean | null')
+    .replace(/\bBoolean\b/g, 'boolean')
+    .replace(/\bUnit\b/g, 'void')
+    .replace(/\bAny\b/g, 'Object')
+    .replace(/\bNothing\b/g, 'never')
+    .replace(/\?(\s*[,)>\]])/g, ' | null$1');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function mapSignature(signature: string, kind: string): string {
+  let text = signature.trim();
+  if (kind === 'fun' && text.startsWith('fun ')) {
+    text = text.slice(4);
+    const colon = text.lastIndexOf(':');
+    if (colon > 0) text = text.slice(0, colon + 1) + ' ' + mapType(text.slice(colon + 1));
+    const paren = text.indexOf('(');
+    if (paren >= 0) text = text.slice(0, paren + 1) + mapType(text.slice(paren + 1));
+    return text.replace(/\s+/g, ' ').trim() + ';';
+  }
+  if (kind === 'val' || kind === 'var') {
+    text = text.replace(/^(private\s+|public\s+|internal\s+)?(val|var)\s+/, '');
+    const colon = text.indexOf(':');
+    if (colon >= 0) text = text.slice(0, colon + 1) + ' ' + mapType(text.slice(colon + 1));
+    return text.split('=')[0].trim() + ';';
+  }
+  return mapType(text) + ';';
+}
+
+function enumEntries(src: string, symbol: SourceSymbol): string[] | null {
+  const lines = src.split('\n').slice(symbol.line - 1, symbol.endLine).join('\n');
+  const match = /enum\s+class\s+[A-Za-z_][A-Za-z0-9_]*[^{]*\{([\s\S]*?)\}/.exec(lines);
+  if (match === null) return null;
+  const body = match[1];
+  if (body.includes('(') || body.includes(';')) return null;
+  const entries = body.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
+  if (entries.length === 0 || entries.some((entry) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry))) return null;
+  return entries;
+}
+
+function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
+  if (symbol.kind === 'enum') {
+    const entries = enumEntries(src, symbol);
+    if (entries === null) return null;
+    return {
+      id: 'auto-enum-' + symbol.name, symbol: symbol.name, kind: 'enum', line: symbol.line,
+      lines: symbol.lineCount, template: 'enum',
+      target: 'export enum ' + symbol.name + ' { ' + entries.join(', ') + ' }',
+    };
+  }
+  if (symbol.kind === 'typealias') {
+    const line = src.split('\n')[symbol.line - 1] ?? '';
+    const match = /typealias\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(line.trim());
+    if (match === null) return null;
+    return {
+      id: 'auto-typealias-' + symbol.name, symbol: symbol.name, kind: 'typealias', line: symbol.line,
+      lines: symbol.lineCount, template: 'typealias',
+      target: 'export type ' + match[1] + ' = ' + mapType(match[2]),
+    };
+  }
+  if (symbol.kind === 'annotation') {
+    return {
+      id: 'auto-annotation-' + symbol.name, symbol: symbol.name, kind: 'annotation', line: symbol.line,
+      lines: symbol.lineCount, template: 'drop-annotation',
+      target: '// ArkTS 无注解对应：删除 @' + symbol.name,
+    };
+  }
+  if (symbol.kind === 'interface') {
+    if (symbol.memberSignatures.length === 0) return null;
+    const members = symbol.memberSignatures
+      .map((signature) => '  ' + mapSignature(signature, signature.startsWith('fun ') ? 'fun' : signature.startsWith('val ') ? 'val' : 'var'))
+      .join('\n');
+    return {
+      id: 'auto-interface-' + symbol.name, symbol: symbol.name, kind: 'interface', line: symbol.line,
+      lines: symbol.lineCount, template: 'interface-skeleton',
+      target: 'export interface ' + symbol.name + ' {\n' + members + '\n}',
+    };
+  }
+  if (symbol.kind === 'val' || symbol.kind === 'var') {
+    const line = src.split('\n')[symbol.line - 1] ?? '';
+    const match = /(?:const\s+)?(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+))?=\s*(.+)$/.exec(line.trim());
+    if (match === null) return null;
+    const initializer = match[3].trim().replace(/;?$/, '');
+    if (!/^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?[fFlL]?|true|false)$/.test(initializer)) return null;
+    const type = mapType(match[2] ?? (/^(true|false)$/.test(initializer) ? 'Boolean' : /^["']/.test(initializer) ? 'String' : 'Int'));
+    return {
+      id: 'auto-const-' + symbol.name, symbol: symbol.name, kind: symbol.kind, line: symbol.line,
+      lines: symbol.lineCount, template: 'const',
+      target: 'export const ' + match[1] + ': ' + type + ' = ' + initializer,
+    };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- 分类
+
+/** 接口里是否有默认实现（fun x() = ... / fun x() { ... }）：有则不能当纯骨架 auto。 */
+function hasDefaultMembers(src: string, symbol: SourceSymbol): boolean {
+  const lines = src.split('\n').slice(symbol.line, symbol.endLine);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(fun|val|var)\b/.test(trimmed) && (/=\{/.test(trimmed) || /=\s*[^;]/.test(trimmed) || /\{\s*$/.test(trimmed))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): FileEdit {
+  const edit: FileEdit = { path: file.rel, role: file.role, blockedReason: file.blockedReason, auto: [], agent: [], blocked: [] };
+  if (file.role === 'blocked') {
+    edit.blocked.push({
+      file: file.rel, symbol: null, kind: 'file', reason: file.blockedReason ?? '文件不可直接转写',
+      line: 1, lines: Math.max(1, file.loc),
+    });
+    return edit;
+  }
+  for (const symbol of file.symbols) {
+    const symbolRisks = risks.filter((risk) => risk.file === file.rel && risk.symbol === symbol.name);
+    const blockedRisks = symbolRisks.filter((risk) => risk.blocked);
+    if (blockedRisks.length > 0) {
+      edit.blocked.push({
+        file: file.rel, symbol: symbol.name, kind: symbol.kind,
+        reason: sortedUnique(blockedRisks.map((risk) => risk.blockedReason ?? risk.note)).join('；'),
+        line: symbol.line, lines: symbol.lineCount,
+      });
+      continue;
+    }
+    const auto = buildAutoAction(file.src, symbol);
+    const interfaceDefaults = symbol.kind === 'interface' && hasDefaultMembers(file.src, symbol);
+    if (auto !== null && blockedRisks.length === 0 && !interfaceDefaults) {
+      edit.auto.push(auto);
+      continue;
+    }
+    const rules = sortedUnique(symbolRisks.flatMap((risk) => risk.rules));
+    const apiList = sortedUnique(apis.filter((api) => api.file === file.rel && api.symbol === symbol.name).map((api) => api.api));
+    edit.agent.push({
+      id: 'slot-pending', file: file.rel, symbol: symbol.name, kind: symbol.kind,
+      line: symbol.line, endLine: symbol.endLine, lineCount: symbol.lineCount,
+      signature: symbol.signature,
+      risks: sortedUnique(symbolRisks.map((risk) => risk.id)),
+      rules, apis: apiList,
+      context: symbol.signature + (symbol.memberSignatures.length > 0 ? ' | members: ' + symbol.memberSignatures.join(' ; ') : ''),
+      acceptance: ['lint', 'fidelity'],
+      tokenEstimate: Math.ceil((symbol.signature.length + 400) / 4),
+    });
+  }
+  const unmapped = apis.filter((api) => api.file === file.rel && api.status === 'unmapped');
+  if (unmapped.length > 0) {
+    const lines = unmapped.map((api) => api.line).sort((a, b) => a - b);
+    edit.agent.push({
+      id: 'slot-pending', file: file.rel, symbol: 'imports', kind: 'imports',
+      line: lines[0], endLine: lines[lines.length - 1], lineCount: lines[lines.length - 1] - lines[0] + 1,
+      signature: unmapped.map((api) => api.api).join(', '),
+      risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
+      apis: unmapped.map((api) => api.api),
+      context: '未命中实测映射的平台 import（' + unmapped.length + ' 条）',
+      acceptance: ['lint'],
+      tokenEstimate: Math.ceil((unmapped.map((api) => api.api).join(', ').length + 300) / 4),
+    });
+  }
+  edit.auto.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.id.localeCompare(b.id)));
+  edit.agent.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.symbol.localeCompare(b.symbol)));
+  edit.blocked.sort((a, b) => (a.line !== b.line ? a.line - b.line : (a.symbol ?? '').localeCompare(b.symbol ?? '')));
+  return edit;
+}
+
+// ---------------------------------------------------------------- 任务包
+
+interface BuildResult {
+  pack: TranscribePack;
+  prompt: string;
+  warnings: string[];
+}
+
+function loadGolden(goldenPath: string | null, warnings: string[]): { path: string; scenarios: string[] } | null {
+  if (goldenPath === null) {
+    warnings.push('golden-missing：未提供 --golden；fidelity 验收命令待补（先用 gen-golden 生成）');
+    return null;
+  }
+  const resolved = resolve(goldenPath);
+  const text = stripBom(readText(resolved, 'golden'));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new RuntimeFailure('golden JSON 解析失败：' + goldenPath + '：' + (error as Error).message);
+  }
+  const scenarios: string[] = [];
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (item !== null && typeof item === 'object') {
+        const row = item as Record<string, unknown>;
+        if (typeof row.scenario === 'string') scenarios.push(row.scenario);
+      }
+    }
+  } else if (parsed !== null && typeof parsed === 'object') {
+    scenarios.push(...Object.keys(parsed as Record<string, unknown>));
+  }
+  return { path: goldenPath, scenarios: sortedUnique(scenarios) };
+}
+
+function buildAcceptance(options: TranscribeOptions, golden: { path: string; scenarios: string[] } | null, warnings: string[]): Acceptance[] {
+  const project = options.harmonyProject ?? '<harmony-project>';
+  if (options.harmonyProject === null) warnings.push('harmony-project-missing：未提供 --harmony-project；lint/reach 命令用 <harmony-project> 占位');
+  if (options.sdk === null) warnings.push('sdk-missing：未提供 --sdk（只影响版本提示，不影响任务包生成）');
+  const fidelity: Acceptance = golden === null
+    ? { id: 'fidelity', command: null, expectedExit: 0, status: 'pending-input', note: '缺 golden：先运行 gen-golden 生成 golden，再用 verify-fidelity 比对 actual' }
+    : {
+      id: 'fidelity',
+      command: 'node cli/verify-fidelity.ts --golden ' + golden.path + ' --actual ' + join(options.out, 'actual.json') + ' --json',
+      expectedExit: 0, status: 'ready',
+      note: 'golden 场景全等（' + golden.scenarios.length + ' 个场景）；actual 由转写实现重放生成',
+    };
+  return [
+    fidelity,
+    { id: 'lint', command: 'node cli/lint-arkts.ts --project ' + project + ' --json', expectedExit: 0, status: options.harmonyProject === null ? 'pending-input' : 'ready', note: 'ArkTS 编译零错误（clean build）' },
+    { id: 'reach', command: 'node cli/reachability-probe.ts --project ' + project + ' --json', expectedExit: 0, status: options.harmonyProject === null ? 'pending-input' : 'ready', note: '全部 .ets 可达且编译通过' },
+  ];
+}
+
+function buildManualPoints(slots: AgentSlot[], blocked: BlockedItem[], golden: { path: string; scenarios: string[] } | null, options: TranscribeOptions): ManualPoint[] {
+  const points: ManualPoint[] = [];
+  for (const slot of slots) {
+    points.push({
+      id: 'mp-pending', kind: 'agent-slot',
+      title: '转写 ' + slot.symbol + '（' + slot.file + ':' + slot.line + '-' + slot.endLine + '）',
+      detail: '只填这个槽：' + (slot.risks.length > 0 ? '风险 ' + slot.risks.join('/') : '无显式风险但含逻辑') + '；不要读整文件',
+      files: [slot.file], symbols: [slot.symbol], slotId: slot.id, rules: slot.rules,
+      severity: slot.risks.length > 0 ? 'high' : 'medium',
+    });
+  }
+  for (const item of blocked) {
+    points.push({
+      id: 'mp-pending', kind: 'blocked',
+      title: '阻塞：' + (item.symbol ?? item.file) + '（' + item.file + '）',
+      detail: item.reason,
+      files: [item.file], symbols: item.symbol === null ? [] : [item.symbol], slotId: null, rules: [],
+      severity: 'high',
+    });
+  }
+  if (golden === null) {
+    points.push({
+      id: 'mp-pending', kind: 'input', title: '补 golden 场景（fidelity 验收前置）',
+      detail: '用 gen-golden 生成 golden JSON，然后用任务包 --golden 指向它；当前 fidelity 验收为 pending-input',
+      files: [], symbols: [], slotId: null, rules: [], severity: 'high',
+    });
+  }
+  if (options.harmonyProject === null) {
+    points.push({
+      id: 'mp-pending', kind: 'input', title: '补 --harmony-project（lint/reach 验收前置）',
+      detail: '把 lint-arkts 与 reachability-probe 命令里的 <harmony-project> 换成实际鸿蒙工程目录',
+      files: [], symbols: [], slotId: null, rules: [], severity: 'medium',
+    });
+  }
+  points.sort((a, b) => (a.kind !== b.kind ? a.kind.localeCompare(b.kind) : a.title.localeCompare(b.title)));
+  for (let index = 0; index < points.length; index++) points[index].id = 'mp-' + String(index + 1).padStart(3, '0');
+  return points;
+}
+
+export function buildTranscribePack(options: TranscribeOptions): BuildResult {
+  if (options.lang !== 'jvm') throw new UsageError('transcribe-pack 目前只支持 --lang jvm（Kotlin/Java），实际：' + options.lang);
+  const warnings: string[] = [];
+  const rulesDir = resolve(options.rulesDir);
+  const ruleCatalog = loadRules(rulesDir);
+  warnings.push(...ruleCatalog.warnings);
+  const mappingCatalog = loadMappings(rulesDir);
+  warnings.push(...mappingCatalog.warnings);
+  const cfg = loadLangConfig('jvm');
+
+  let files: SourceFileModel[] = [];
+  let mode: 'closure' | 'root-entry';
+  let closureDir: string | null = null;
+  let rootArg: string | null = null;
+  let entryArg: string | null = null;
+  let root: string;
+
+  if (options.closure !== null) {
+    mode = 'closure';
+    closureDir = resolve(options.closure);
+    if (!existsSync(closureDir) || !statSync(closureDir).isDirectory()) throw new UsageError('--closure 不是目录：' + options.closure);
+    root = closureDir;
+    const index = scanProject(root, 'jvm');
+    for (const rel of [...index.files.keys()].sort()) {
+      const src = stripBom(readText(join(root, rel), '源码'));
+      const info = parseSource(rel, src, cfg, 'jvm');
+      files.push({
+        rel, loc: info.loc, packageName: info.pkg,
+        imports: info.imports.map((item) => ({ path: item.fqn, line: item.line })),
+        symbols: collectSymbols(src, rel, cfg),
+        src, masked: stripMask(src),
+        role: 'include', blockedReason: null,
+      });
+    }
+  } else {
+    mode = 'root-entry';
+    if (options.root === null || options.entry === null) throw new UsageError('需要 --closure <dir>，或 --root <dir> 与 --entry <file>');
+    rootArg = resolve(options.root);
+    if (!existsSync(rootArg) || !statSync(rootArg).isDirectory()) throw new UsageError('--root 不是目录：' + options.root);
+    const entryResolved = resolve(rootArg, options.entry);
+    if (!existsSync(entryResolved) || !statSync(entryResolved).isFile()) throw new UsageError('--entry 不存在：' + options.entry);
+    entryArg = relativeTo(rootArg, entryResolved);
+    if (entryArg.startsWith('..')) throw new UsageError('--entry 不在 --root 内：' + options.entry);
+    const index = scanProject(rootArg, 'jvm');
+    const report = extractClosure(index, entryArg, { root: rootArg, entry: entryArg, lang: 'jvm' });
+    const includePaths = report.files.filter((row) => row.role === 'include').map((row) => row.path).sort();
+    const blockedPaths = report.files
+      .filter((row) => row.role === 'coupled' || row.role === 'test')
+      .map((row) => ({
+        path: row.path,
+        reason: row.role === 'coupled'
+          ? '平台耦合文件（boundary）：先做边界拆分/适配器，不能直接语义转写'
+          : '测试源集：不参与转写',
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    root = rootArg;
+    for (const rel of includePaths) {
+      const src = stripBom(readText(join(root, rel), '源码'));
+      const info = parseSource(rel, src, cfg, 'jvm');
+      files.push({
+        rel, loc: info.loc, packageName: info.pkg,
+        imports: info.imports.map((item) => ({ path: item.fqn, line: item.line })),
+        symbols: collectSymbols(src, rel, cfg),
+        src, masked: stripMask(src),
+        role: 'include', blockedReason: null,
+      });
+    }
+    for (const blocked of blockedPaths) {
+      const src = stripBom(readText(join(root, blocked.path), '源码'));
+      files.push({
+        rel: blocked.path, loc: countLines(src), packageName: '',
+        imports: [], symbols: [], src, masked: stripMask(src),
+        role: 'blocked', blockedReason: blocked.reason,
+      });
+    }
+    files.sort((a, b) => a.rel.localeCompare(b.rel));
+  }
+
+  const allRisks: RiskHit[] = [];
+  const allApis: ApiHit[] = [];
+  for (const file of files) {
+    if (file.role !== 'include') continue;
+    allRisks.push(...detectRisks(file));
+    allApis.push(...detectApis(file, mappingCatalog.mappings));
+  }
+  allRisks.sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file) : a.line - b.line || a.id.localeCompare(b.id)));
+  allApis.sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file) : a.line - b.line || a.api.localeCompare(b.api)));
+
+  const golden = loadGolden(options.golden, warnings);
+  const acceptance = buildAcceptance(options, golden, warnings);
+
+  const ruleIds = new Set<string>();
+  for (const rule of ruleCatalog.rules) {
+    if (ALWAYS_RULE_IDS.includes(rule.id)) ruleIds.add(rule.id);
+  }
+  for (const risk of allRisks) for (const ruleId of risk.rules) ruleIds.add(ruleId);
+  const arktsRules = ruleCatalog.rules.filter((rule) => ruleIds.has(rule.id)).sort((a, b) => a.id.localeCompare(b.id));
+
+  const edits: FileEdit[] = [];
+  for (const file of files) edits.push(classifyFile(file, allRisks, allApis));
+
+  const agentSlots: AgentSlot[] = [];
+  for (const edit of edits) for (const slot of edit.agent) agentSlots.push(slot);
+  agentSlots.sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file) : a.line - b.line || a.symbol.localeCompare(b.symbol)));
+  // 稳定唯一 ID：file + line + symbol (+ occurrence)；sha1 截断，冲突时自动加长（仍确定性）
+  agentSlots.sort((a, b) => (a.file !== b.file ? a.file.localeCompare(b.file)
+    : a.line !== b.line ? a.line - b.line
+      : a.endLine !== b.endLine ? a.endLine - b.endLine
+        : a.symbol !== b.symbol ? a.symbol.localeCompare(b.symbol)
+          : a.kind.localeCompare(b.kind)));
+  const usedIds = new Set<string>();
+  const occurrences = new Map<string, number>();
+  for (const slot of agentSlots) {
+    const base = slot.file + '\u0000' + slot.line + '\u0000' + slot.symbol;
+    const occurrence = occurrences.get(base) ?? 0;
+    occurrences.set(base, occurrence + 1);
+    const digest = sha1(base + '\u0000' + occurrence);
+    let length = 8;
+    let id = 'as-' + digest.slice(0, length);
+    while (usedIds.has(id)) {
+      length += 4;
+      if (length > 40) throw new RuntimeFailure('agentSlot ID 无法唯一化：' + base);
+      id = 'as-' + digest.slice(0, length);
+    }
+    usedIds.add(id);
+    slot.id = id;
+    slot.acceptance = ['lint', 'fidelity'];
+  }
+  const slotIds = agentSlots.map((slot) => slot.id);
+  if (new Set(slotIds).size !== agentSlots.length) {
+    throw new RuntimeFailure('agentSlot ID 不唯一：' + slotIds.length + ' slots / ' + new Set(slotIds).size + ' unique');
+  }
+  for (const edit of edits) {
+    edit.auto.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.id.localeCompare(b.id)));
+    edit.agent.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.symbol.localeCompare(b.symbol)));
+    edit.blocked.sort((a, b) => (a.line !== b.line ? a.line - b.line : (a.symbol ?? '').localeCompare(b.symbol ?? '')));
+  }
+
+  const batchId = 'batch-' + sha1(agentSlots.map((slot) => slot.id + ':' + slot.file + ':' + slot.line + ':' + slot.symbol).join('|')).slice(0, 10);
+  const autoActions = edits.flatMap((edit) => edit.auto);
+  const blockedItems = edits.flatMap((edit) => edit.blocked);
+  const counts = {
+    auto: autoActions.length,
+    agent: agentSlots.filter((slot) => slot.kind !== 'imports').length,
+    blocked: blockedItems.length,
+    agentSlots: agentSlots.length,
+    autoLines: autoActions.reduce((sum, action) => sum + action.lines, 0),
+    agentLines: agentSlots.reduce((sum, slot) => sum + slot.lineCount, 0),
+    blockedLines: blockedItems.reduce((sum, item) => sum + item.lines, 0),
+  };
+
+  const manualPoints = buildManualPoints(agentSlots, blockedItems, golden, options);
+  const summary = {
+    files: files.length,
+    includeFiles: files.filter((file) => file.role === 'include').length,
+    blockedFiles: files.filter((file) => file.role === 'blocked').length,
+    symbols: files.reduce((sum, file) => sum + file.symbols.length, 0),
+    risks: allRisks.length,
+    androidApis: allApis.length,
+    rules: arktsRules.length,
+    manualPoints: manualPoints.length,
+    ...counts,
+  };
+
+  const pack: TranscribePack = {
+    schemaVersion: SCHEMA_VERSION,
+    tool: TOOL,
+    batchId,
+    source: {
+      mode, lang: 'jvm',
+      closureDir: closureDir === null ? null : options.closure,
+      root: rootArg === null ? null : options.root,
+      entry: entryArg,
+      rulesDir: options.rulesDir,
+      rulesGeneratedBy: 'arkts-query',
+      sdk: options.sdk,
+      harmonyProject: options.harmonyProject,
+      golden: options.golden,
+      fidelityKey: options.fidelityKey,
+    },
+    summary,
+    files: files.map((file) => {
+      const edit = edits.find((item) => item.path === file.rel);
+      return {
+        path: file.rel, loc: file.loc, package: file.packageName, role: file.role,
+        blockedReason: file.blockedReason,
+        symbols: file.symbols,
+        risks: sortedUnique(allRisks.filter((risk) => risk.file === file.rel).map((risk) => risk.id)),
+        androidApis: sortedUnique(allApis.filter((api) => api.file === file.rel).map((api) => api.api)),
+        edit: {
+          auto: edit?.auto.length ?? 0,
+          agent: edit?.agent.length ?? 0,
+          blocked: edit?.blocked.length ?? 0,
+        },
+      };
+    }),
+    risks: allRisks,
+    androidApis: allApis,
+    arktsRules,
+    golden,
+    acceptance,
+    manualPoints,
+    editPlan: {
+      batch: {
+        id: batchId,
+        instruction: '一个切片一个批次：只填 agentSlots（按槽填写），不要读整文件、不要逐文件调用；auto 交给模板/脚本，blocked 不要尝试。',
+        slotIds,
+      },
+      files: edits,
+      counts,
+    },
+    warnings: sortedUnique(warnings),
+    tokenBudget: {
+      promptChars: 0, promptTokens: 0, taskJsonBytes: 0, taskJsonTokens: 0,
+      agentSlotTokens: agentSlots.reduce((sum, slot) => sum + slot.tokenEstimate, 0),
+      totalTokens: 0,
+    },
+  };
+
+  // tokenBudget 与 prompt 正文互相引用，迭代到不动点（数字位数稳定后 1-2 轮收敛）
+  const agentSlotTokens = agentSlots.reduce((sum, slot) => sum + slot.tokenEstimate, 0);
+  pack.tokenBudget = {
+    promptChars: 0, promptTokens: 0, taskJsonBytes: 0, taskJsonTokens: 0,
+    agentSlotTokens, totalTokens: 0,
+  };
+  let prompt = renderPromptMd(pack);
+  for (let round = 0; round < 8; round++) {
+    const jsonText = JSON.stringify(pack, null, 2) + '\n';
+    const next = {
+      promptChars: prompt.length,
+      promptTokens: Math.ceil(prompt.length / 4),
+      taskJsonBytes: Buffer.byteLength(jsonText, 'utf8'),
+      taskJsonTokens: Math.ceil(jsonText.length / 4),
+      agentSlotTokens,
+      totalTokens: Math.ceil(prompt.length / 4) + agentSlotTokens,
+    };
+    const changed = JSON.stringify(next) !== JSON.stringify(pack.tokenBudget);
+    pack.tokenBudget = next;
+    prompt = renderPromptMd(pack);
+    if (!changed) break;
+  }
+  return { pack, prompt, warnings: pack.warnings };
+}
+
+export function renderPromptMd(pack: TranscribePack): string {
+  const lines: string[] = [];
+  lines.push('# 语义转写任务包：' + pack.batchId);
+  lines.push('');
+  lines.push('> 由 transcribe-pack 确定性生成；不调用 LLM、不联网、不改上游源码。manualPoints 是 agent 待办（不是人工）。');
+  lines.push('');
+  lines.push('## 批次（一个切片一个批次）');
+  lines.push('');
+  lines.push('- batchId：' + pack.batchId);
+  lines.push('- 输入：' + (pack.source.mode === 'closure'
+    ? 'closure ' + (pack.source.closureDir ?? '')
+    : 'root ' + (pack.source.root ?? '') + ' / entry ' + (pack.source.entry ?? '')));
+  lines.push('- 文件 ' + pack.summary.files + '（include ' + pack.summary.includeFiles + ' / blocked ' + pack.summary.blockedFiles + '）'
+    + '；符号 ' + pack.summary.symbols + '；风险 ' + pack.summary.risks + '；规则 ' + pack.summary.rules);
+  lines.push('- editPlan：auto ' + pack.editPlan.counts.auto + ' / agent ' + pack.editPlan.counts.agent
+    + ' / blocked ' + pack.editPlan.counts.blocked + '；agentSlots ' + pack.editPlan.counts.agentSlots
+    + '（auto 行 ' + pack.editPlan.counts.autoLines + ' / agent 行 ' + pack.editPlan.counts.agentLines
+    + ' / blocked 行 ' + pack.editPlan.counts.blockedLines + '）');
+  lines.push('');
+  lines.push('**硬规则**：只填 agentSlots；auto 由模板/脚本直接做；blocked 不要尝试；不要浏览整文件、不要按文件逐个调用；一次批次完成。');
+  lines.push('');
+  lines.push('## 文件与 auto（脚本/模板可直接生成）');
+  lines.push('');
+  for (const file of pack.editPlan.files) {
+    lines.push('### ' + file.path + (file.role === 'blocked' ? '（blocked）' : ''));
+    if (file.blockedReason !== null) lines.push('- blocked：' + file.blockedReason);
+    if (file.auto.length === 0 && file.role === 'include') lines.push('- auto：无');
+    for (const action of file.auto) {
+      lines.push('- [' + action.template + '] ' + action.symbol + '（L' + action.line + '，' + action.lines + ' 行）');
+      for (const targetLine of action.target.split('\n')) lines.push('    ' + targetLine);
+    }
+    lines.push('');
+  }
+  lines.push('## agentSlots（只填这些，最小范围）');
+  lines.push('');
+  if (pack.editPlan.batch.slotIds.length === 0) lines.push('（无）');
+  for (const file of pack.editPlan.files) {
+    for (const slot of file.agent) {
+      lines.push('### ' + slot.id + '  ' + slot.file + ' :: ' + slot.symbol + '（L' + slot.line + '-' + slot.endLine + '，' + slot.lineCount + ' 行）');
+      lines.push('- 签名：' + slot.signature);
+      lines.push('- 风险：' + (slot.risks.length > 0 ? slot.risks.join(', ') : '（无显式风险）'));
+      lines.push('- 规则：' + (slot.rules.length > 0 ? slot.rules.join(', ') : '（无）'));
+      lines.push('- 相关 API：' + (slot.apis.length > 0 ? slot.apis.join(', ') : '（无）'));
+      lines.push('- 上下文：' + slot.context);
+      lines.push('- 验收：' + slot.acceptance.join(' + '));
+      lines.push('');
+    }
+  }
+  lines.push('## blocked（不要尝试，记录原因）');
+  lines.push('');
+  if (pack.editPlan.files.every((file) => file.blocked.length === 0)) lines.push('（无）');
+  for (const file of pack.editPlan.files) {
+    for (const item of file.blocked) {
+      lines.push('- ' + (item.symbol ?? item.file) + '（' + item.file + ':' + item.line + '）：' + item.reason);
+    }
+  }
+  lines.push('');
+  lines.push('## Android API 到 Harmony 映射');
+  lines.push('');
+  if (pack.androidApis.length === 0) lines.push('（无）');
+  for (const api of pack.androidApis) {
+    lines.push('- ' + api.file + ':' + api.line + '  ' + api.api + ' → ' + (api.harmony ?? '未映射') + '（' + api.status + '）' + (api.note !== '' ? '：' + api.note : ''));
+  }
+  lines.push('');
+  lines.push('## ArkTS 规则（必须遵守）');
+  lines.push('');
+  lines.push('规则来源：rules/arkts-rules.json（由 cli/arkts-query.ts 生成，本工具只读、不联网）。');
+  if (pack.arktsRules.length === 0) lines.push('（rules 缺失：先 node cli/arkts-query.ts --refresh 生成）');
+  for (const rule of pack.arktsRules) {
+    lines.push('- ' + rule.id + ' [' + rule.severity + '] ' + rule.title + (rule.fix !== '' ? '；修法：' + rule.fix : ''));
+  }
+  lines.push('');
+  lines.push('## golden 场景');
+  lines.push('');
+  if (pack.golden === null) lines.push('（缺 golden：先用 gen-golden 生成）');
+  else {
+    lines.push('- ' + pack.golden.path + '：' + pack.golden.scenarios.length + ' 个场景');
+    for (const scenario of pack.golden.scenarios) lines.push('  - ' + scenario);
+  }
+  lines.push('');
+  lines.push('## 验收命令（逐条执行）');
+  lines.push('');
+  for (const item of pack.acceptance) {
+    lines.push('### ' + item.id + '（expected exit ' + item.expectedExit + '，' + item.status + '）');
+    lines.push(item.command === null ? '- 待补：' + item.note : '    ' + item.command);
+    lines.push('');
+  }
+  lines.push('## manualPoints（agent 待办）');
+  lines.push('');
+  if (pack.manualPoints.length === 0) lines.push('（无）');
+  for (const point of pack.manualPoints) lines.push('- ' + point.id + ' [' + point.kind + '/' + point.severity + '] ' + point.title + '：' + point.detail);
+  lines.push('');
+  lines.push('## token 预算');
+  lines.push('');
+  lines.push('- prompt：' + pack.tokenBudget.promptChars + ' 字符 ≈ ' + pack.tokenBudget.promptTokens + ' tokens');
+  lines.push('- task JSON：' + pack.tokenBudget.taskJsonBytes + ' 字节 ≈ ' + pack.tokenBudget.taskJsonTokens + ' tokens');
+  lines.push('- agentSlots：≈ ' + pack.tokenBudget.agentSlotTokens + ' tokens');
+  lines.push('- 合计（prompt + slots）：≈ ' + pack.tokenBudget.totalTokens + ' tokens');
+  lines.push('');
+  lines.push('## 限制');
+  lines.push('');
+  lines.push('- 本工具只生成任务定义，不转写、不调用 LLM、不联网、不改源码；auto 的 target 是模板输出，落盘由脚本/agent 执行。');
+  lines.push('- 风险/API 检测是静态规则（不含类型推断）；不确定处已进 manualPoints，不要猜。');
+  return lines.join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------- CLI
+
+interface CliArgs {
+  closure: string | null;
+  root: string | null;
+  entry: string | null;
+  lang: string;
+  out: string;
+  fidelityKey: string | null;
+  golden: string | null;
+  rules: string;
+  sdk: string | null;
+  harmonyProject: string | null;
+  json: boolean;
+  md: boolean;
+  help: boolean;
+}
+
+function parseArgs(argv: string[]): CliArgs {
+  const args: CliArgs = {
+    closure: null, root: null, entry: null, lang: 'jvm', out: DEFAULT_OUT,
+    fidelityKey: null, golden: null, rules: DEFAULT_RULES_DIR, sdk: null, harmonyProject: null,
+    json: false, md: false, help: false,
+  };
+  const valueFlags = new Set(['closure', 'root', 'entry', 'lang', 'out', 'fidelity-key', 'golden', 'rules', 'sdk', 'harmony-project']);
+  const boolFlags = new Set(['json', 'md', 'help', 'h']);
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index];
+    if (!token.startsWith('--')) throw new UsageError('无法识别的参数：' + token);
+    const eq = token.indexOf('=');
+    const name = eq > 2 ? token.slice(2, eq) : token.slice(2);
+    let value = eq > 2 ? token.slice(eq + 1) : null;
+    if (valueFlags.has(name)) {
+      if (value === null) {
+        const next = argv[index + 1];
+        if (next === undefined || next.startsWith('--')) throw new UsageError('参数 --' + name + ' 缺少取值');
+        value = next;
+        index++;
+      }
+      if (value === '') throw new UsageError('参数 --' + name + ' 不能为空');
+      if (name === 'closure') args.closure = value;
+      else if (name === 'root') args.root = value;
+      else if (name === 'entry') args.entry = value;
+      else if (name === 'lang') args.lang = value;
+      else if (name === 'out') args.out = value;
+      else if (name === 'fidelity-key') args.fidelityKey = value;
+      else if (name === 'golden') args.golden = value;
+      else if (name === 'rules') args.rules = value;
+      else if (name === 'sdk') args.sdk = value;
+      else if (name === 'harmony-project') args.harmonyProject = value;
+      continue;
+    }
+    if (boolFlags.has(name)) {
+      if (name === 'json') args.json = true;
+      else if (name === 'md') args.md = true;
+      else args.help = true;
+      continue;
+    }
+    throw new UsageError('未知参数：--' + name);
+  }
+  if (args.json && args.md) throw new UsageError('--json 与 --md 只能二选一');
+  if (!args.help) {
+    if (args.closure !== null && (args.root !== null || args.entry !== null)) throw new UsageError('--closure 与 --root/--entry 只能二选一');
+    if (args.closure === null && (args.root === null || args.entry === null)) throw new UsageError('需要 --closure <dir>，或同时给 --root <dir> 与 --entry <file>');
+  }
+  return args;
+}
+
+export function main(): void {
+  let args: CliArgs;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error('transcribe-pack: ' + error.message);
+      console.error('用 --help 看用法');
+      process.exit(2);
+    }
+    throw error;
+  }
+  if (args.help) { console.log(USAGE); return; }
+  if (args.lang !== 'jvm') {
+    console.error('transcribe-pack: 只支持 --lang jvm，实际：' + args.lang);
+    process.exit(2);
+  }
+  const outDir = resolve(args.out);
+  if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
+    console.error('transcribe-pack: --out 是文件而不是目录：' + outDir);
+    process.exit(2);
+  }
+  try {
+    const options: TranscribeOptions = {
+      closure: args.closure, root: args.root, entry: args.entry, lang: args.lang, out: args.out,
+      fidelityKey: args.fidelityKey, golden: args.golden, rulesDir: args.rules, sdk: args.sdk,
+      harmonyProject: args.harmonyProject,
+    };
+    const result = buildTranscribePack(options);
+    ensureDir(outDir);
+    const jsonPath = join(outDir, 'transcription-task.json');
+    const promptPath = join(outDir, 'prompt.md');
+    writeFileSync(jsonPath, JSON.stringify(result.pack, null, 2) + '\n', 'utf8');
+    writeFileSync(promptPath, result.prompt, 'utf8');
+    if (args.json) {
+      process.stdout.write(JSON.stringify(result.pack, null, 2) + '\n');
+      return;
+    }
+    if (args.md) {
+      process.stdout.write(result.prompt);
+      return;
+    }
+    const counts = result.pack.editPlan.counts;
+    const lines = [
+      'transcribe-pack: ' + result.pack.batchId,
+      '输入 ' + result.pack.source.mode + '  |  文件 ' + result.pack.summary.files + '（include ' + result.pack.summary.includeFiles + ' / blocked ' + result.pack.summary.blockedFiles + '）',
+      '符号 ' + result.pack.summary.symbols + ' / 风险 ' + result.pack.summary.risks + ' / Android API ' + result.pack.summary.androidApis + ' / 规则 ' + result.pack.summary.rules,
+      'editPlan：auto ' + counts.auto + ' / agent ' + counts.agent + ' / blocked ' + counts.blocked + '；agentSlots ' + counts.agentSlots,
+      '行数：auto ' + counts.autoLines + ' / agent ' + counts.agentLines + ' / blocked ' + counts.blockedLines,
+      'manualPoints ' + result.pack.manualPoints.length + '；token 预算 ≈ ' + result.pack.tokenBudget.totalTokens,
+      '已写 ' + relativeTo(process.cwd(), jsonPath) + ' 与 ' + relativeTo(process.cwd(), promptPath),
+    ];
+    if (result.pack.warnings.length > 0) {
+      lines.push('warnings：');
+      for (const warning of result.pack.warnings) lines.push('  - ' + warning);
+    }
+    console.log(lines.join('\n'));
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error('transcribe-pack: ' + error.message);
+      process.exit(2);
+    }
+    console.error('transcribe-pack: ' + (error as Error).message);
+    process.exit(1);
+  }
+}
+
+const invokedDirectly = (() => {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try { return fileURLToPath(import.meta.url) === resolve(argv1); } catch { return false; }
+})();
+
+if (invokedDirectly) main();

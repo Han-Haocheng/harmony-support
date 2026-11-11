@@ -74,6 +74,11 @@ interface RulesShape {
   alignMap?: Record<string, string>;
   colorMap?: Record<string, string>;
   templates?: TemplateRule[];
+  themeTokens?: Array<{ pattern: string; mapping: string }>;
+  gestures?: Array<{ id: string; match: string[]; emit: string; confidence: number }>;
+  canvas?: { match: string[]; emit: string; manual?: boolean; confidence?: number };
+  lifecycle?: { collectAsState?: string; disposableEffect?: string };
+  objectStateHint?: string;
   manualRules: string[];
 }
 
@@ -108,6 +113,8 @@ interface ComponentNode {
   verticalScroll?: boolean;
   /** safe rule: LazyColumn + items → ForEach（容器） */
   forEach?: boolean;
+  /** v0.5：确定性事件绑定到生成的 handler 骨架 */
+  eventHandler?: string;
 }
 
 interface StateVar {
@@ -196,7 +203,7 @@ function isWithin(child: string, parent: string): boolean {
 function loadRules(): RulesShape {
   if (!isFile(RULES_PATH)) fail('缺少规则文件：' + RULES_PATH);
   const raw = JSON.parse(readFileSync(RULES_PATH, 'utf8')) as RulesShape;
-  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3 && raw.version !== 4) fail('规则版本不支持：' + String(raw.version));
+  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3 && raw.version !== 4 && raw.version !== 5) fail('规则版本不支持：' + String(raw.version));
   if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256)) fail('规则 sha256 非法');
   if (raw.components === undefined || raw.containers === undefined) fail('规则结构不完整');
   return raw;
@@ -360,11 +367,60 @@ function parseStates(originalBody: string, rules: RulesShape, manual: string[]):
   return states;
 }
 
-function parseComponents(code: string, original: string, bodyStart: number, bodyEnd: number, rules: RulesShape): { nodes: ComponentNode[]; unmapped: ComponentNode[]; mappedSources: Map<string, number>; unmappedSources: Map<string, number> } {
+function detectObjectStates(originalBody: string): string[] {
+  const hints: string[] = [];
+  const re = /mutableStateOf\s*(?:<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>)?\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  let match: RegExpExecArray | null = re.exec(originalBody);
+  while (match !== null) {
+    const type = match[1] ?? match[2];
+    if (!/^(Boolean|String|Int|Long|Float|Double|Char|Byte|Short)$/.test(type)) hints.push(type);
+    match = re.exec(originalBody);
+  }
+  return [...new Set(hints)];
+}
+
+function detectCollectAsState(originalBody: string): string[] {
+  const names: string[] = [];
+  const re = /(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s+by\s+[A-Za-z0-9_.]+\.collectAsState(?:WithLifecycle)?\s*\(/g;
+  let match: RegExpExecArray | null = re.exec(originalBody);
+  while (match !== null) {
+    names.push(match[1]);
+    match = re.exec(originalBody);
+  }
+  return [...new Set(names)];
+}
+
+function detectThemeTokens(originalBody: string): string[] {
+  const tokens: string[] = [];
+  const re = /LegadoTheme\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)/g;
+  let match: RegExpExecArray | null = re.exec(originalBody);
+  while (match !== null) {
+    tokens.push('LegadoTheme.' + match[1] + '.' + match[2]);
+    match = re.exec(originalBody);
+  }
+  return [...new Set(tokens)];
+}
+
+function detectGestures(originalBody: string): Array<{ id: string; emit: string }> {
+  const found: Array<{ id: string; emit: string }> = [];
+  const tap = /detectTapGestures|pointerInput|\.clickable\s*\(/g;
+  const pan = /detectDragGestures|detectVerticalDragGestures|detectHorizontalDragGestures|swipeable|draggable/g;
+  if (tap.test(originalBody)) found.push({ id: 'tap', emit: '.gesture(TapGesture().onAction(() => { /* TODO */ }))' });
+  if (pan.test(originalBody)) found.push({ id: 'pan', emit: '.gesture(PanGesture().onActionStart(() => { /* TODO */ }))' });
+  return found;
+}
+
+function detectCanvas(originalBody: string): number {
+  return (originalBody.match(/\bCanvas\s*\(|\bdrawPath\s*\(|\bdrawLine\s*\(|\bdrawRect\s*\(|\bPath\s*\(/g) ?? []).length;
+}
+
+function parseComponents(code: string, original: string, bodyStart: number, bodyEnd: number, rules: RulesShape): { nodes: ComponentNode[]; unmapped: ComponentNode[]; mappedSources: Map<string, number>; unmappedSources: Map<string, number>; handlers: Array<{ name: string; kind: 'click' | 'change'; source: string }> } {
   const nodes: ComponentNode[] = [];
   const unmapped: ComponentNode[] = [];
   const mappedSources = new Map<string, number>();
   const unmappedSources = new Map<string, number>();
+  const handlers: Array<{ name: string; kind: 'click' | 'change'; source: string }> = [];
+  let handlerSeq = 0;
   const slice = code.slice(bodyStart, bodyEnd);
   const re = /\b([A-Z][A-Za-z0-9_]*)\s*\(/g;
   const matches: Array<{ source: string; pos: number }> = [];
@@ -416,10 +472,23 @@ function parseComponents(code: string, original: string, bodyStart: number, body
         if (heightMatch !== null) attrs.push('.height(' + heightMatch[1] + ')');
         const weightMatch = /weight\s*\(\s*([\d.]+)\s*f\s*\)/.exec(segment);
         if (weightMatch !== null) attrs.push('.layoutWeight(' + weightMatch[1] + ')');
-        if (/onClick\s*[=(]/.test(segment) || /clickable\s*\(/.test(segment)) attrs.push('.onClick(() => { /* TODO(ui-skeleton): 回调体未生成 */ })');
+        let eventHandler: string | undefined;
+        if (/onClick\s*[=(]/.test(segment) || /clickable\s*\(/.test(segment)) {
+          handlerSeq++;
+          eventHandler = 'on' + source.replace(/[^A-Za-z0-9_]/g, '') + handlerSeq;
+          attrs.push('.onClick(() => { this.' + eventHandler + '(); })');
+          handlers.push({ name: eventHandler, kind: 'click', source });
+        }
         if (/onChange\s*=/.test(segment) || /onCheckedChange\s*=/.test(segment)) {
-          if (/AdaptiveSwitch|Toggle/.test(source)) attrs.push('.onChange((isOn: boolean) => { /* TODO */ })');
-          else if (/AppTextField|TextInput|TextArea/.test(source)) attrs.push('.onChange((value: string) => { /* TODO */ })');
+          handlerSeq++;
+          const changeHandler = 'on' + source.replace(/[^A-Za-z0-9_]/g, '') + 'Change' + handlerSeq;
+          if (/AdaptiveSwitch|Toggle/.test(source)) {
+            attrs.push('.onChange((isOn: boolean) => { this.' + changeHandler + '(isOn); })');
+            handlers.push({ name: changeHandler, kind: 'change', source });
+          } else if (/AppTextField|TextInput|TextArea/.test(source)) {
+            attrs.push('.onChange((value: string) => { this.' + changeHandler + '(value); })');
+            handlers.push({ name: changeHandler, kind: 'change', source });
+          }
         }
         if (arkui === 'Text') {
           const fontSize = /fontSize\s*=\s*(\d+(?:\.\d+)?)\.sp/.exec(segment);
@@ -436,9 +505,14 @@ function parseComponents(code: string, original: string, bodyStart: number, body
           if (fontColor !== null && rules.colorMap !== undefined && rules.colorMap[fontColor[1]] !== undefined) {
             attrs.push(".fontColor('" + rules.colorMap[fontColor[1]] + "')");
           }
+          const themeColor = /(?:fontColor|color)\s*=\s*LegadoTheme\.colorScheme\.([A-Za-z0-9_]+)/.exec(segment);
+          if (themeColor !== null) {
+            attrs.push('.fontColor(ThemeColorScheme' + themeColor[1].charAt(0).toUpperCase() + themeColor[1].slice(1) + ')');
+          }
         }
         const container = rules.containers.includes(source) || rules.containers.includes(arkui);
         const node: ComponentNode = { source, arkui, container, depth, pos, label, attrs, children: [] };
+        if (eventHandler !== undefined) node.eventHandler = eventHandler;
         if (container && /verticalScroll\s*\(/.test(segment)) node.verticalScroll = true;
         nodes.push(node);
         mappedSources.set(source, (mappedSources.get(source) ?? 0) + 1);
@@ -468,7 +542,7 @@ function parseComponents(code: string, original: string, bodyStart: number, body
     itemsMatch = itemsRe.exec(slice);
   }
   nodes.sort((a, b) => a.pos - b.pos);
-  return { nodes, unmapped, mappedSources, unmappedSources };
+  return { nodes, unmapped, mappedSources, unmappedSources, handlers };
 }
 
 function buildTree(nodes: ComponentNode[]): ComponentNode[] {
@@ -609,7 +683,39 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   const originalBody = sourceText.slice(primary.bodyStart, primary.bodyEnd);
   const manual: string[] = [];
   const states = parseStates(originalBody, rules, manual);
+  const objectStateHints = detectObjectStates(originalBody);
+  const collectAsState = detectCollectAsState(originalBody);
+  for (const name of collectAsState) {
+    if (!states.some((state) => state.name === name)) {
+      states.push({ name, original: name, type: 'string', initial: "''", renamed: false });
+    }
+  }
+  const themeTokens = detectThemeTokens(originalBody);
+  const gestureRules = detectGestures(originalBody);
+  const canvasCount = detectCanvas(originalBody);
+  const disposableEffects = (maskSource(originalBody).match(/DisposableEffect\s*\(/g) ?? []).length;
+  const themeConstants = themeTokens.map((token) => {
+    const parts = token.split('.');
+    const suffix = parts.slice(1).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+    return { token, name: 'Theme' + suffix, value: "''" };
+  });
+  if (objectStateHints.length > 0) manual.push('对象状态 ' + objectStateHints.join('/') + ' 建议 @Observed/@ObjectLink（v0.5 只标注，不生成类）');
+  if (collectAsState.length > 0) manual.push('collectAsState ' + collectAsState.join('/') + ' → @State 占位（类型未推断；真实 Flow/VM 订阅未生成）');
+  if (themeTokens.length > 0) manual.push('主题 token 未映射（' + themeTokens.join('/') + '）：不猜值，资产审计后接资源/Theme');
+  if (gestureRules.length > 0) manual.push('手势检测低置信：' + gestureRules.map((item) => item.id).join('/') + ' → 绑定到根节点仅骨架，真实手势/坐标未生成');
+  if (canvasCount > 0) manual.push('自定义绘制 Canvas/draw/Path ' + canvasCount + ' 处 → Canvas 骨架；绘制指令与像素还原未生成');
+  if (disposableEffects > 0) manual.push('DisposableEffect ' + disposableEffects + ' 处 → aboutToDisappear TODO');
+  if (canvasCount > 0 && !states.some((state) => state.name === 'canvasContext')) {
+    states.push({
+      name: 'canvasContext',
+      original: 'canvasContext',
+      type: 'CanvasRenderingContext2D',
+      initial: 'new CanvasRenderingContext2D(new RenderingContextSettings(true))',
+      renamed: false,
+    });
+  }
   const parsed = parseComponents(code, sourceText, primary.bodyStart, primary.bodyEnd, rules);
+  const handlers = parsed.handlers;
   const roots = buildTree(parsed.nodes);
   const hasLazyList = (nodes: ComponentNode[]): boolean => nodes.some((node) =>
     (node.arkui === 'List' && node.children.some((child) => child.forEach === true)) || hasLazyList(node.children));
@@ -703,10 +809,11 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   }
   if (lines.length > 0) lines.push('');
   lines.push('/**');
-  lines.push(' * 由 cli/ui-skeleton.ts 生成的 ArkTS 骨架（MVP v0.4；需 build-hap + reachability-probe 门禁）。');
+  lines.push(' * 由 cli/ui-skeleton.ts 生成的 ArkTS 骨架（MVP v0.5；需 build-hap + reachability-probe 门禁）。');
   lines.push(' * 来源：' + relative(process.cwd(), sourcePath));
   lines.push(' * 主 Composable：' + primary.name);
   lines.push(' * 1:N 模板：LazyForEach/Scaffold/Sheet/复合组件展开（结构近似，回调/状态语义不伪造）；');
+  lines.push(' * v0.5：生命周期/主题 token/手势/Canvas 只生成 TODO 骨架，不承诺行为/像素等价；');
   lines.push(' * 未映射且无模板的组件用 @Builder stub 占位（非真实 UI）；');
   lines.push(' * 不承诺像素/行为等价；门禁：build-hap + reachability-probe。');
   lines.push(' */');
@@ -726,6 +833,20 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     lines.push('}');
     lines.push('');
   }
+  if (objectStateHints.length > 0) {
+    lines.push('// TODO(ui-skeleton/state): 对象状态建议 @Observed/@ObjectLink：' + objectStateHints.join(', '));
+  }
+  if (collectAsState.length > 0) {
+    lines.push('// TODO(ui-skeleton/state): collectAsState → @State 占位（类型未推断）：' + collectAsState.join(', '));
+  }
+  if (themeTokens.length > 0) {
+    lines.push('// TODO(ui-skeleton/theme): 未映射 token（不猜值）：' + themeTokens.join(', '));
+  }
+  if (themeConstants.length > 0) {
+    lines.push('// TODO(ui-skeleton/theme): 占位常量，值待资产审计后替换（不猜值）');
+    for (const constant of themeConstants) lines.push('const ' + constant.name + ': string = ' + constant.value + ';');
+    lines.push('');
+  }
   lines.push('@Entry');
   lines.push('@Component');
   lines.push('struct ' + structName + ' {');
@@ -736,9 +857,35 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   for (const block of stubBlocks) {
     for (const stubLine of block) lines.push(stubLine);
   }
+  if (handlers.length > 0) {
+    lines.push('  // v0.5：确定性事件绑定（回调体仍为 manual）');
+    for (const handler of handlers) {
+      const isChange = handler.kind === 'change';
+      const param = isChange ? (/Toggle|AdaptiveSwitch/.test(handler.source) ? 'isOn: boolean' : 'value: string') : '';
+      lines.push('  private ' + handler.name + '(' + param + '): void {');
+      lines.push('    // TODO(ui-skeleton): 回调体未生成（事件绑定已确定性生成）');
+      lines.push('  }');
+    }
+  }
+  if (gestureRules.length > 0) {
+    lines.push('  // v0.5：手势绑定骨架（低置信，manual）');
+    for (const gesture of gestureRules) {
+      const name = 'on' + gesture.id.charAt(0).toUpperCase() + gesture.id.slice(1) + 'Gesture';
+      lines.push('  private ' + name + '(): void {');
+      lines.push('    // TODO(ui-skeleton): 手势识别/坐标/行为未生成');
+      lines.push('  }');
+    }
+  }
   lines.push('  aboutToAppear(): void {');
   lines.push('    // TODO(ui-skeleton): LaunchedEffect 原逻辑未生成（safe rule 只做占位）：' + launchedEffects + ' 处');
+  if (collectAsState.length > 0) lines.push('    // TODO(ui-skeleton): collectAsState 订阅/初始值未生成（@State 仅占位）');
   lines.push('  }');
+  if (disposableEffects > 0) {
+    lines.push('');
+    lines.push('  aboutToDisappear(): void {');
+    lines.push('    // TODO(ui-skeleton): DisposableEffect 清理逻辑未生成：' + disposableEffects + ' 处');
+    lines.push('  }');
+  }
   lines.push('');
   lines.push('  build() {');
   lines.push('    Column() {');
@@ -751,14 +898,42 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
       if (!manual.includes(point)) manual.push(point);
     }
   }
+  if (canvasCount > 0) {
+    lines.push('      Canvas(this.canvasContext)');
+    lines.push("        .width('100%')");
+    lines.push('        .height(200)');
+    lines.push('        .onReady(() => {');
+    lines.push('          // TODO(ui-skeleton/canvas): Compose Canvas/draw/Path 绘制未生成（不承诺像素）');
+    lines.push('        })');
+  }
   lines.push('    }');
   lines.push("    .width('100%')");
   lines.push("    .height('100%')");
+  for (const gesture of gestureRules) {
+    const name = 'on' + gesture.id.charAt(0).toUpperCase() + gesture.id.slice(1) + 'Gesture';
+    const expr = gesture.id === 'pan'
+      ? '.gesture(PanGesture().onActionStart(() => { this.' + name + '(); }))'
+      : '.gesture(TapGesture().onAction(() => { this.' + name + '(); }))';
+    lines.push('    ' + expr);
+  }
   lines.push('  }');
   lines.push('}');
   lines.push('');
   const ets = lines.join('\n');
 
+  const agentSlots: Array<{ id: string; kind: string; lines: number; reason: string }> = [];
+  if (canvasCount > 0) {
+    agentSlots.push({ id: 'canvas.draw', kind: 'drawing', lines: 8, reason: 'Canvas/draw/Path 绘制指令与像素还原' });
+  }
+  for (const hint of objectStateHints) {
+    agentSlots.push({ id: 'state.object.' + hint, kind: 'state', lines: 8, reason: '@Observed/@ObjectLink 类与状态作用域' });
+  }
+  for (const name of collectAsState) {
+    agentSlots.push({ id: 'state.collectAsState.' + name, kind: 'state', lines: 6, reason: 'VM/Flow 订阅与初始值' });
+  }
+  if (handlers.length > 0) {
+    manual.push('事件绑定 ' + handlers.length + ' 个 handler 已确定性生成；回调体仍为 manual（不伪造行为）');
+  }
   const mappedNodes = mappedNodeCount + verticalScrollCount;
   const unmappedNodes = parsed.unmapped.length;
   const total = mappedNodes + unmappedNodes;
@@ -784,6 +959,8 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   const rawLines = sourceText.split('\n').length;
   const sourceLines = sourceText.endsWith('\n') ? rawLines - 1 : rawLines;
   const generatedLines = ets.split('\n').length;
+  const agentSlotLines = agentSlots.reduce((sum, slot) => sum + slot.lines, 0);
+  const autoLines = generatedLines;
 
   const mappedBySource = [...parsed.mappedSources.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const unmappedBySource = [...parsed.unmappedSources.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -831,6 +1008,21 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
   }
   md.push('');
   md.push('- 未纳入：' + (rules.excludedRules ?? []).join('；'));
+  md.push('');
+  md.push('## v0.5 状态 / 主题 / 交互 / 绘制（manual）');
+  md.push('');
+  md.push('| 类别 | 检测 | 处理 |');
+  md.push('|---|---|---|');
+  md.push('| 对象状态 | ' + (objectStateHints.length === 0 ? '—' : objectStateHints.join(', ')) + ' | 建议 @Observed/@ObjectLink（未生成） |');
+  md.push('| collectAsState | ' + (collectAsState.length === 0 ? '—' : collectAsState.join(', ')) + ' | @State 占位 + aboutToAppear TODO |');
+  md.push('| DisposableEffect | ' + disposableEffects + ' 处 | aboutToDisappear TODO |');
+  md.push('| 主题 token | ' + (themeTokens.length === 0 ? '—' : themeTokens.join(', ')) + ' | 资源/Theme 占位（不猜值） |');
+  md.push('| 手势 | ' + (gestureRules.length === 0 ? '—' : gestureRules.map((item) => item.id).join(', ')) + ' | TapGesture/PanGesture 根节点骨架（低置信） |');
+  md.push('| Canvas/draw/Path | ' + canvasCount + ' 处 | Canvas(this.canvasContext) 骨架 + TODO |');
+  md.push('| 事件绑定 | ' + handlers.length + ' 个 handler | onClick/onChange 确定性绑定；回调体 manual |');
+  md.push('');
+  md.push('- 自动生成行：' + autoLines + '；agentSlots 行（仅绘制/复杂状态语义）：' + agentSlotLines);
+  md.push('- agentSlots：' + (agentSlots.length === 0 ? '（无）' : agentSlots.map((slot) => slot.id + '×' + slot.lines).join('；')));
   md.push('');
   md.push('## 未映射且无模板（已生成 @Builder stub）');
   md.push('');
@@ -880,7 +1072,21 @@ function generate(sourcePath: string, sourceText: string, rules: RulesShape): Ge
     mapped: [...parsed.mappedSources.keys()].sort(),
     unmapped: [...parsed.unmappedSources.keys()].sort(),
     manualPoints: manual,
-    state: { count: states.length, renamed: states.filter((state) => state.renamed).map((state) => ({ from: state.original, to: state.name })) },
+    state: {
+      count: states.length,
+      renamed: states.filter((state) => state.renamed).map((state) => ({ from: state.original, to: state.name })),
+      objectStates: objectStateHints,
+      collectAsState,
+      disposableEffects,
+    },
+    themeTokens,
+    themeConstants: themeConstants.map((constant) => constant.name),
+    gestures: gestureRules,
+    canvas: { count: canvasCount, skeleton: canvasCount > 0 },
+    handlers: handlers.map((handler) => ({ name: handler.name, kind: handler.kind, source: handler.source })),
+    autoLines,
+    agentSlotLines,
+    agentSlots,
     stubs,
     stubLines,
     manualLinesEstimate,

@@ -1,7 +1,7 @@
 {
-  "version": 4,
-  "sha256": "9a09124ef9b1863d7235f404ea044a3837699bc272009e90497ddfcc905bc760",
-  "shaScope": "sha256(JSON.stringify({version,components,containers,modifiers,safeRules,excludedRules,weightMap,alignMap,colorMap,templates,reserved,rename,unmappedKnown,stubCosts,stubLinesPerComponent,manualRules}))",
+  "version": 5,
+  "sha256": "f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf",
+  "shaScope": "sha256(JSON.stringify({version,components,containers,modifiers,safeRules,excludedRules,weightMap,alignMap,colorMap,templates,themeTokens,gestures,canvas,lifecycle,objectStateHint,reserved,rename,unmappedKnown,stubCosts,stubLinesPerComponent,manualRules}))",
   "components": {
     "Column": "Column",
     "Row": "Row",
@@ -264,6 +264,56 @@
       "emit": "Row() {\n  Button('返回').fontSize(14).backgroundColor(Color.Transparent).onClick(() => { /* TODO */ })\n  Text('{{label}}').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1).textAlign(TextAlign.Center)\n  Text('⋮').fontSize(20).width(40).textAlign(TextAlign.Center)\n}\n.width('100%')\n.height(56)\n.padding({ left: 12, right: 12 })"
     }
   ],
+  "themeTokens": [
+    {
+      "pattern": "LegadoTheme.<group>.<token>",
+      "mapping": "资源/Theme 占位（资产审计后接入；不猜值）"
+    },
+    {
+      "pattern": "MaterialTheme.<group>.<token>",
+      "mapping": "资源/Theme 占位（资产审计后接入；不猜值）"
+    }
+  ],
+  "gestures": [
+    {
+      "id": "tap",
+      "match": [
+        "detectTapGestures",
+        "pointerInput"
+      ],
+      "emit": ".gesture(TapGesture().onAction(() => { /* TODO */ }))",
+      "confidence": 0.4
+    },
+    {
+      "id": "pan",
+      "match": [
+        "detectDragGestures",
+        "detectVerticalDragGestures",
+        "detectHorizontalDragGestures",
+        "swipeable",
+        "draggable"
+      ],
+      "emit": ".gesture(PanGesture().onActionStart(() => { /* TODO */ }))",
+      "confidence": 0.3
+    }
+  ],
+  "canvas": {
+    "match": [
+      "Canvas",
+      "drawPath",
+      "drawLine",
+      "drawRect",
+      "Path"
+    ],
+    "emit": "Canvas(this.canvasContext).width('100%').height(200).onReady(() => { /* TODO */ })",
+    "manual": true,
+    "confidence": 0.3
+  },
+  "lifecycle": {
+    "collectAsState": "@State 占位 + aboutToAppear TODO（Flow/VM 订阅未生成）",
+    "disposableEffect": "aboutToDisappear TODO（清理逻辑未生成）"
+  },
+  "objectStateHint": "@Observed/@ObjectLink 提示（v0.5 不生成类）",
   "reserved": [
     "enabled",
     "build",
@@ -321,7 +371,6 @@
   "stubLinesPerComponent": 4,
   "manualRules": [
     "复合组件模板只生成近似结构，需人工补齐",
-    "主题 token / 资源 / 字符串 / 图标不迁移，统一静态化",
     "Sheet/Dialog/动画/手势/滚动行为/平台 API 不生成",
     "嵌套关系由花括号深度启发式推断，可能不准确（mapping 标不确定项）",
     "未识别的大写调用不列入 unmapped，避免噪音",
@@ -329,6 +378,8 @@
     "未映射且无模板的组件生成 @Builder stub（Text 占位），stub 可编译但不是真实 UI",
     "Box 映射为 ArkUI Stack（ArkUI 无 Box 组件）",
     "safe rules 只覆盖无资源依赖子集；stringResource/painterResource 仍需资产审计",
-    "1:N 模板展开不伪造回调/状态语义；回调体一律 TODO"
+    "1:N 模板展开不伪造回调/状态语义；回调体一律 TODO",
+    "主题 token/颜色/字体/尺寸不猜值：只标 TODO，资产审计后接资源/Theme",
+    "手势/绘制/状态订阅只生成骨架与 TODO，不承诺行为/像素等价"
   ]
 }

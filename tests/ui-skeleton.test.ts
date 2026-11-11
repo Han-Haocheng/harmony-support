@@ -165,6 +165,25 @@ const SAFE_KT = [
   '',
 ].join('\n');
 
+const V5_KT = [
+  'package demo.v5',
+  '',
+  '@Composable',
+  'fun DemoStateTheme() {',
+  '    var count by remember { mutableStateOf(0) }',
+  '    var model by remember { mutableStateOf<DemoModel>(DemoModel()) }',
+  '    val uiState by viewModel.state.collectAsStateWithLifecycle()',
+  '    LaunchedEffect(Unit) { }',
+  '    DisposableEffect(Unit) { onDispose { } }',
+  '    Column(modifier = Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } }) {',
+  '        Text(text = "Hi", fontSize = 14.sp, color = LegadoTheme.colorScheme.primary)',
+  '        Button(onClick = { count++ }) { Text("+") }',
+  '        Canvas(modifier = Modifier.fillMaxSize()) { drawPath(path) }',
+  '    }',
+  '}',
+  '',
+].join('\n');
+
 function fixture(t: TestHooks, name: string, kt: string): { src: string; out: string } {
   const root = makeTmp(t);
   const src = join(root, 'case', name + '.kt');
@@ -212,7 +231,7 @@ test('About 类 fixture：生成 .ets + mapping，@State/保留字/未映射/指
   assert.equal(report.ok, true);
   assert.equal(report.dryRun, false);
   assert.equal(report.composable, 'DemoAboutScreen');
-  assert.deepEqual(report.rules.version, 4);
+  assert.deepEqual(report.rules.version, 5);
   assert.match(report.rules.sha256, /^[0-9a-f]{64}$/);
   assert.match(report.sha256, /^[0-9a-f]{64}$/);
   assert.ok(report.coverage.nodes > 0);
@@ -256,7 +275,7 @@ test('About 类 fixture：生成 .ets + mapping，@State/保留字/未映射/指
   assert.match(md, /# UI 骨架映射/);
   assert.match(md, /## 未映射/);
   assert.match(md, /## 人工点/);
-  assert.match(md, /rules\/ui-mapping\.json version=4 sha256=/);
+  assert.match(md, /rules\/ui-mapping\.json version=5 sha256=/);
 });
 
 test('List 类 fixture：LazyColumn → List，SelectionItemCard 计入未映射', (t) => {
@@ -342,9 +361,9 @@ test('无 @Composable / 无白名单组件 → exit 1', (t) => {
   assert.match(second.stderr, /白名单/);
 });
 
-test('rules/ui-mapping.json：version=4，sha256 与 payload 自洽', () => {
+test('rules/ui-mapping.json：version=5，sha256 与 payload 自洽', () => {
   const raw = JSON.parse(readFileSync(rulesPath, 'utf8')) as Record<string, unknown>;
-  assert.equal(raw.version, 4);
+  assert.equal(raw.version, 5);
   const payload = {
     version: raw.version,
     components: raw.components,
@@ -356,6 +375,11 @@ test('rules/ui-mapping.json：version=4，sha256 与 payload 自洽', () => {
     alignMap: raw.alignMap,
     colorMap: raw.colorMap,
     templates: raw.templates,
+    themeTokens: raw.themeTokens,
+    gestures: raw.gestures,
+    canvas: raw.canvas,
+    lifecycle: raw.lifecycle,
+    objectStateHint: raw.objectStateHint,
     reserved: raw.reserved,
     rename: raw.rename,
     unmappedKnown: raw.unmappedKnown,
@@ -514,6 +538,41 @@ test('1:N 模板：app-text-field/app-modal-sheet 展开、占位符替换、man
   const md = readFileSync(join(out, 'mapping.md'), 'utf8');
   assert.match(md, /## 1:N 模板展开/);
   assert.match(md, /构造覆盖（1:N 展开口径）/);
+});
+
+test('v0.5 状态/主题/交互/绘制：确定性绑定 + agentSlots 只收绘制/复杂状态', (t) => {
+  const { src, out } = fixture(t, 'v5', V5_KT);
+  const res = runTool(['--src', src, '--out', out, '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const report = reportOf(res.stdout);
+  assert.deepEqual(report.state.objectStates, ['DemoModel']);
+  assert.deepEqual(report.state.collectAsState, ['uiState']);
+  assert.equal(report.state.disposableEffects, 1);
+  assert.ok((report.themeTokens as string[]).includes('LegadoTheme.colorScheme.primary'));
+  assert.ok((report.themeConstants as string[]).includes('ThemeColorSchemePrimary'));
+  assert.ok((report.handlers as Array<{ kind: string }>).some((handler) => handler.kind === 'click'));
+  const ets = readFileSync(join(out, report.struct + '.ets'), 'utf8');
+  assert.match(ets, /const ThemeColorSchemePrimary: string = ''/);
+  assert.match(ets, /\.fontColor\(ThemeColorSchemePrimary\)/);
+  assert.match(ets, /\.onClick\(\(\) => \{ this\.onButton1\(\); \}\)/);
+  assert.match(ets, /TapGesture\(\)\.onAction\(\(\) => \{ this\.onTapGesture\(\); \}\)/);
+  assert.match(ets, /Canvas\(this\.canvasContext\)/);
+  assert.match(ets, /aboutToDisappear\(\): void/);
+  assert.doesNotMatch(ets, /\{\{[a-z]+\}\}/);
+  const slots = report.agentSlots as Array<{ id: string }>;
+  assert.ok(slots.some((slot) => slot.id === 'canvas.draw'));
+  assert.ok(slots.some((slot) => slot.id === 'state.object.DemoModel'));
+  assert.ok(slots.some((slot) => slot.id === 'state.collectAsState.uiState'));
+  assert.equal(slots.every((slot) => slot.id.startsWith('canvas.') || slot.id.startsWith('state.')), true,
+    'agentSlots 只应包含绘制/复杂状态语义');
+  assert.equal(report.agentSlotLines, 8 + 8 + 6);
+  assert.ok(Number(report.autoLines) > Number(report.agentSlotLines));
+  assert.ok(report.manualPoints.some((point: string) => point.includes('主题 token')));
+  assert.ok(report.manualPoints.some((point: string) => point.includes('手势检测低置信')));
+  assert.ok(report.manualPoints.some((point: string) => point.includes('Canvas/draw/Path')));
+  const md = readFileSync(join(out, 'mapping.md'), 'utf8');
+  assert.match(md, /自动生成行：/);
+  assert.match(md, /agentSlots 行/);
 });
 
 test('真实三页 smoke：About/List/Form 输出非空、指标合理、未映射合理', (t) => {

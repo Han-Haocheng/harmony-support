@@ -1,0 +1,407 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CLI = resolve(HERE, '../cli/transcribe-pack.ts');
+const REPO_RULES = resolve(HERE, '../rules');
+
+interface RunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+function run(args: string[], cwd = HERE): RunResult {
+  const res = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+const ENTRY_LINES = [
+  'package com.acme',
+  '',
+  'import android.util.Log',
+  'import android.content.SharedPreferences',
+  'import com.acme.Coupled',
+  '',
+  'enum class Mode { A, B, C, D }',
+  'typealias Id = String',
+  'const val LIMIT = 10',
+  '',
+  'interface Repo {',
+  '    fun load(id: String?): String',
+  '    fun save(row: Row)',
+  '}',
+  '',
+  'data class Row(val id: String, val n: Int)',
+  '',
+  'class Store(private val prefs: SharedPreferences) {',
+  '    fun get(id: String?): String {',
+  '        val v = id!!.trim()',
+  '        Log.d("x", v)',
+  '        return v',
+  '    }',
+  '}',
+  '',
+  'object Native {',
+  '    external fun nativeCall(): Int',
+  '}',
+  '',
+  'class Refl {',
+  '    fun name(): String = Row::class.java.name',
+  '}',
+  '',
+  'suspend fun fetch(): Int {',
+  '    withContext(Dispatchers.IO) { }',
+  '    return 1',
+  '}',
+  '',
+  'fun risky(x: String?): Int {',
+  '    try { return x!!.length } catch (e: Exception) { return 0 }',
+  '}',
+];
+
+const COUPLED_LINES = [
+  'package com.acme',
+  '',
+  'import android.app.Activity',
+  '',
+  'class Coupled : Activity() {',
+  '    fun title(): String = "coupled"',
+  '}',
+];
+
+interface Fixture {
+  dir: string;
+  root: string;
+  entry: string;
+  golden: string;
+  emptyRules: string;
+  harmony: string;
+}
+
+function fixture(t: { after(fn: () => void): void }): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), 'arkts-transcribe-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'proj');
+  const pkg = join(root, 'src/main/java/com/acme');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'Entry.kt'), ENTRY_LINES.join('\n') + '\n', 'utf8');
+  writeFileSync(join(pkg, 'Coupled.kt'), COUPLED_LINES.join('\n') + '\n', 'utf8');
+  const golden = join(dir, 'golden.json');
+  writeFileSync(golden, JSON.stringify([{ scenario: 's1', pages: [{ text: 'a' }] }, { scenario: 's2', pages: [{ text: 'b' }] }]) + '\n', 'utf8');
+  const emptyRules = join(dir, 'empty-rules');
+  mkdirSync(emptyRules, { recursive: true });
+  const harmony = join(dir, 'harmony');
+  mkdirSync(harmony, { recursive: true });
+  return { dir, root, entry: 'src/main/java/com/acme/Entry.kt', golden, emptyRules, harmony };
+}
+
+function buildArgs(data: Fixture, outDir: string, extra: string[] = []): string[] {
+  return ['--root', data.root, '--entry', data.entry, '--out', outDir,
+    '--golden', data.golden, '--fidelity-key', 'slice-1', '--harmony-project', data.harmony, ...extra];
+}
+
+function jsonOf(result: RunResult): any {
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+// ---------------------------------------------------------------------------
+// 任务包内容
+// ---------------------------------------------------------------------------
+
+test('transcribe-pack：任务包含文件/符号/签名/风险/API/规则/golden/验收/manualPoints', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out');
+  const before = sha256(readFileSync(join(data.root, data.entry), 'utf8'));
+  const task = jsonOf(run(buildArgs(data, outDir, ['--json'])));
+  const after = sha256(readFileSync(join(data.root, data.entry), 'utf8'));
+  assert.equal(after, before, '不得改上游源码');
+
+  assert.equal(task.tool, 'transcribe-pack');
+  assert.equal(task.schemaVersion, 1);
+  assert.match(task.batchId, /^batch-[0-9a-f]{10}$/);
+  assert.equal(task.source.mode, 'root-entry');
+  assert.equal(task.source.fidelityKey, 'slice-1');
+  assert.deepEqual(task.golden.scenarios, ['s1', 's2']);
+
+  assert.equal(task.summary.files, 2, 'include Entry + blocked Coupled');
+  assert.equal(task.summary.includeFiles, 1);
+  assert.equal(task.summary.blockedFiles, 1);
+  assert.ok(task.summary.symbols >= 9, '符号数：' + task.summary.symbols);
+  assert.ok(task.summary.risks >= 5);
+  assert.equal(task.summary.androidApis, 2);
+  assert.ok(task.summary.rules >= 3);
+
+  const entry = task.files.find((file: any) => file.path.endsWith('Entry.kt'));
+  assert.ok(entry);
+  assert.ok(entry.symbols.some((symbol: any) => symbol.name === 'Store' && symbol.signature.includes('class Store')));
+  assert.ok(entry.risks.includes('kotlin-nullability'));
+  assert.ok(entry.risks.includes('kotlin-coroutines'));
+  assert.ok(entry.risks.includes('kotlin-data-class'));
+  assert.ok(entry.risks.includes('reflection'));
+
+  assert.ok(task.risks.some((risk: any) => risk.id === 'jni-native' && risk.symbol === 'Native' && risk.blocked === true));
+  assert.ok(task.risks.some((risk: any) => risk.id === 'kotlin-coroutines' && risk.symbol === 'fetch'));
+  assert.ok(task.androidApis.some((api: any) => api.api === 'android.content.SharedPreferences' && api.status === 'mapped' && api.harmony !== null));
+  assert.ok(task.androidApis.some((api: any) => api.api === 'android.util.Log' && api.status === 'unmapped'));
+
+  assert.ok(Array.isArray(task.arktsRules) && task.arktsRules.length >= 3);
+  assert.ok(task.arktsRules.some((rule: any) => rule.id === 'arkts-no-any-unknown'));
+
+  assert.equal(task.acceptance.length, 3);
+  const fidelity = task.acceptance.find((item: any) => item.id === 'fidelity');
+  assert.equal(fidelity.status, 'ready');
+  assert.ok(fidelity.command.includes('verify-fidelity.ts') && fidelity.command.includes(data.golden));
+  assert.ok(task.acceptance.find((item: any) => item.id === 'lint').command.includes(data.harmony));
+  assert.ok(task.acceptance.find((item: any) => item.id === 'reach').command.includes(data.harmony));
+
+  assert.ok(task.manualPoints.length >= task.editPlan.counts.agentSlots);
+  assert.ok(task.manualPoints.some((point: any) => point.kind === 'agent-slot'));
+  assert.ok(task.manualPoints.some((point: any) => point.kind === 'blocked'));
+  assert.equal(task.manualPoints.filter((point: any) => point.kind === 'input').length, 0, 'golden/harmony 齐全时无 input 待办');
+  for (const point of task.manualPoints) assert.match(point.id, /^mp-\d{3}$/);
+
+  assert.ok(task.tokenBudget.totalTokens > 0);
+  assert.equal(task.tokenBudget.promptChars, readFileSync(join(outDir, 'prompt.md'), 'utf8').length);
+  assert.ok(task.warnings.every((warning: string) => typeof warning === 'string'));
+});
+
+test('editPlan：按符号/文件分 auto|agent|blocked，agentSlots 只覆盖最小范围', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out');
+  const task = jsonOf(run(buildArgs(data, outDir, ['--json'])));
+  const counts = task.editPlan.counts;
+  assert.deepEqual(
+    { auto: counts.auto, agent: counts.agent, blocked: counts.blocked, agentSlots: counts.agentSlots },
+    {
+      auto: task.editPlan.files.reduce((sum: number, file: any) => sum + file.auto.length, 0),
+      agent: task.editPlan.files.reduce((sum: number, file: any) => sum + file.agent.filter((slot: any) => slot.kind !== 'imports').length, 0),
+      blocked: task.editPlan.files.reduce((sum: number, file: any) => sum + file.blocked.length, 0),
+      agentSlots: task.editPlan.files.reduce((sum: number, file: any) => sum + file.agent.length, 0),
+    },
+  );
+  assert.equal(task.editPlan.batch.id, task.batchId);
+  assert.ok(task.editPlan.batch.instruction.includes('只填'));
+  assert.equal(task.editPlan.batch.slotIds.length, counts.agentSlots);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, counts.agentSlots, 'slot id 唯一');
+
+  const autoTemplates = task.editPlan.files.flatMap((file: any) => file.auto.map((action: any) => action.template));
+  assert.ok(autoTemplates.includes('enum'));
+  assert.ok(autoTemplates.includes('typealias'));
+  assert.ok(autoTemplates.includes('const'));
+  assert.ok(autoTemplates.includes('interface-skeleton'));
+
+  const enumAction = task.editPlan.files.flatMap((file: any) => file.auto).find((action: any) => action.template === 'enum');
+  assert.equal(enumAction.target, 'export enum Mode { A, B, C, D }');
+  const interfaceAction = task.editPlan.files.flatMap((file: any) => file.auto).find((action: any) => action.template === 'interface-skeleton');
+  assert.ok(interfaceAction.target.includes('load(id: string | null): string;'), interfaceAction.target);
+
+  const entry = task.editPlan.files.find((file: any) => file.path.endsWith('Entry.kt'));
+  const entryLoc = task.files.find((file: any) => file.path.endsWith('Entry.kt')).loc;
+  for (const slot of entry.agent) {
+    assert.match(slot.id, /^as-[0-9a-f]{8}$/);
+    assert.ok(slot.line >= 1 && slot.endLine >= slot.line, slot.id);
+    assert.ok(slot.lineCount <= entryLoc, 'slot 不应覆盖整文件');
+    assert.ok(slot.context.length < 500, 'context 必须有界');
+    assert.ok(slot.acceptance.length > 0);
+    if (slot.kind !== 'imports') {
+      const symbol = task.files.find((file: any) => file.path.endsWith('Entry.kt')).symbols.find((item: any) => item.name === slot.symbol);
+      assert.ok(symbol, 'slot 必须对应明确的顶层符号：' + slot.symbol);
+      assert.equal(slot.line, symbol.line);
+      assert.equal(slot.endLine, symbol.endLine);
+    }
+  }
+  const agentSymbols = entry.agent.map((slot: any) => slot.symbol);
+  assert.ok(agentSymbols.includes('Store'));
+  assert.ok(agentSymbols.includes('fetch'));
+  assert.ok(agentSymbols.includes('Refl'));
+  assert.ok(agentSymbols.includes('imports'));
+
+  const blockedSymbols = task.editPlan.files.flatMap((file: any) => file.blocked.map((item: any) => item.symbol ?? item.file));
+  assert.ok(blockedSymbols.includes('Native'));
+  assert.ok(!agentSymbols.includes('Native'), 'blocked 不应再进 agentSlots');
+  assert.ok(entry.blocked.some((item: any) => item.reason.includes('JNI')));
+
+  const coupledFile = task.editPlan.files.find((file: any) => file.path.endsWith('Coupled.kt'));
+  assert.ok(coupledFile);
+  assert.equal(coupledFile.role, 'blocked');
+  assert.ok(coupledFile.blockedReason.includes('boundary'));
+  assert.equal(task.editPlan.files.find((file: any) => file.path.endsWith('Coupled.kt')).agent.length, 0);
+
+  assert.ok(counts.autoLines > 0 && counts.agentLines > 0 && counts.blockedLines > 0);
+  assert.ok(task.manualPoints.filter((point: any) => point.kind === 'agent-slot').length === counts.agentSlots);
+});
+
+test('prompt.md：单批次、只填 agentSlots、含验收命令与 manualPoints、token 预算', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out');
+  const result = run(buildArgs(data, outDir, ['--md']));
+  assert.equal(result.status, 0, result.stderr);
+  const prompt = result.stdout;
+  assert.ok(prompt.includes('# 语义转写任务包'));
+  assert.ok(prompt.includes('只填 agentSlots'));
+  assert.ok(prompt.includes('不要浏览整文件') || prompt.includes('不要读整文件'));
+  assert.ok(prompt.includes('auto'));
+  assert.ok(prompt.includes('blocked'));
+  assert.ok(prompt.includes('verify-fidelity.ts'));
+  assert.ok(prompt.includes('lint-arkts.ts'));
+  assert.ok(prompt.includes('reachability-probe.ts'));
+  assert.ok(prompt.includes('manualPoints'));
+  assert.ok(prompt.includes('token 预算'));
+  assert.ok(prompt.includes('agentSlots'));
+  assert.deepEqual(readdirSync(outDir).sort(), ['prompt.md', 'transcription-task.json']);
+  assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), prompt);
+});
+
+test('确定性：同输入两次运行 JSON 与 prompt 逐字节相同', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out');
+  const first = run(buildArgs(data, outDir, ['--json']));
+  assert.equal(first.status, 0, first.stderr);
+  const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
+  const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
+  const second = run(buildArgs(data, outDir, ['--json']));
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readFileSync(join(outDir, 'transcription-task.json'), 'utf8'), firstJson);
+  assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), firstPrompt);
+  assert.equal(second.stdout, first.stdout);
+});
+
+test('--closure 模式：扫切片目录，产物结构与 root/entry 一致', (t) => {
+  const data = fixture(t);
+  const closureDir = join(data.dir, 'closure');
+  mkdirSync(join(closureDir, 'src/main/java/com/acme'), { recursive: true });
+  writeFileSync(join(closureDir, 'src/main/java/com/acme/Entry.kt'), ENTRY_LINES.join('\n') + '\n', 'utf8');
+  const outDir = join(data.dir, 'out-closure');
+  const task = jsonOf(run(['--closure', closureDir, '--out', outDir, '--golden', data.golden,
+    '--fidelity-key', 'slice-closure', '--harmony-project', data.harmony, '--json']));
+  assert.equal(task.source.mode, 'closure');
+  assert.equal(task.summary.includeFiles, 1);
+  assert.equal(task.summary.blockedFiles, 0);
+  assert.ok(task.summary.auto >= 4);
+  assert.ok(task.summary.agent >= 3);
+  assert.ok(task.editPlan.counts.agentSlots >= 3);
+  assert.equal(task.source.fidelityKey, 'slice-closure');
+});
+
+// ---------------------------------------------------------------------------
+// 降级 / 参数 / 退出码
+// ---------------------------------------------------------------------------
+
+test('降级：缺 rules / 缺 golden / 缺 harmony-project 时仍出包并标 pending-input', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out-degrade');
+  const args = ['--root', data.root, '--entry', data.entry, '--out', outDir, '--rules', data.emptyRules, '--json'];
+  const task = jsonOf(run(args));
+  assert.deepEqual(task.arktsRules, []);
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('rules-missing')));
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('golden-missing')));
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('harmony-project-missing')));
+  const fidelity = task.acceptance.find((item: any) => item.id === 'fidelity');
+  assert.equal(fidelity.status, 'pending-input');
+  assert.equal(fidelity.command, null);
+  const lint = task.acceptance.find((item: any) => item.id === 'lint');
+  assert.ok(lint.command.includes('<harmony-project>'));
+  assert.equal(lint.status, 'pending-input');
+  const inputPoints = task.manualPoints.filter((point: any) => point.kind === 'input');
+  assert.equal(inputPoints.length, 2, 'golden + harmony 两个 input 待办');
+  assert.ok(task.manualPoints.length >= task.editPlan.counts.agentSlots + 2);
+});
+
+test('参数/运行时错误：exit 2 用法、exit 1 坏 golden', (t) => {
+  const data = fixture(t);
+  const outDir = join(data.dir, 'out');
+  const badGolden = join(data.dir, 'bad-golden.json');
+  writeFileSync(badGolden, '{oops', 'utf8');
+  const cases: { args: string[]; code: number }[] = [
+    { args: [], code: 2 },
+    { args: ['--root', data.root], code: 2 },
+    { args: ['--closure', data.root, '--root', data.root, '--entry', data.entry], code: 2 },
+    { args: ['--closure', join(data.dir, 'missing')], code: 2 },
+    { args: ['--root', data.root, '--entry', data.entry, '--bogus'], code: 2 },
+    { args: ['--root', data.root, '--entry', data.entry, '--lang', 'js-ts'], code: 2 },
+    { args: ['--root', data.root, '--entry', data.entry, '--json', '--md'], code: 2 },
+    { args: ['--root', data.root, '--entry', data.entry, '--golden', badGolden], code: 1 },
+  ];
+  for (const item of cases) {
+    const result = run(item.args);
+    assert.equal(result.status, item.code, '应 exit ' + item.code + '：' + item.args.join(' ') + '\n' + result.stderr);
+    assert.ok(result.stderr.length > 0);
+  }
+  const help = run(['--help']);
+  assert.equal(help.status, 0);
+  assert.ok(help.stdout.includes('transcribe-pack'));
+  assert.ok(help.stdout.includes('editPlan'));
+});
+
+test('slot ID 唯一性：同名重载（同 file+symbol 多行）也各自唯一，slotIds 与 agentSlots 一一对应', (t) => {
+  const data = fixture(t);
+  const overloads = join(data.root, 'src/main/java/com/acme/Overloads.kt');
+  writeFileSync(overloads, [
+    'package com.acme',
+    '',
+    'fun dup(x: Int): Int = x',
+    'fun dup(x: String): String = x',
+    'fun dup(x: Int, y: Int): Int = x + y',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(data.dir, 'out-overloads');
+  const args = ['--root', data.root, '--entry', 'src/main/java/com/acme/Overloads.kt', '--out', outDir,
+    '--golden', data.golden, '--harmony-project', data.harmony, '--json'];
+  const task = jsonOf(run(args));
+  assert.equal(task.editPlan.counts.agentSlots, 3, '3 个重载应为 3 个槽');
+  assert.equal(task.editPlan.batch.slotIds.length, 3);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, task.editPlan.counts.agentSlots, 'slotIds 必须全唯一');
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 3);
+
+  const slots = task.editPlan.files.flatMap((file: any) => file.agent);
+  assert.equal(slots.length, 3);
+  assert.deepEqual(slots.map((slot: any) => slot.symbol), ['dup', 'dup', 'dup']);
+  assert.deepEqual(slots.map((slot: any) => slot.line), [3, 4, 5], '同 file+symbol 的重载按行排序');
+  assert.equal(new Set(slots.map((slot: any) => slot.file + ':' + slot.line)).size, 3, '每个槽可唯一定位到 file+line');
+  assert.equal(new Set(slots.map((slot: any) => slot.id)).size, 3, '重载槽 ID 不得复用');
+  for (const slot of slots) {
+    assert.match(slot.id, /^as-[0-9a-f]{8}$/);
+    assert.equal(slot.id, task.editPlan.batch.slotIds.find((id: string) => id === slot.id), 'slotIds 必须包含该槽');
+  }
+  // 同名重载的 slotId 不随文件内位置变化（稳定、可复跑）
+  const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
+  const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
+  assert.equal(run(args).status, 0);
+  assert.equal(readFileSync(join(outDir, 'transcription-task.json'), 'utf8'), firstJson);
+  assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), firstPrompt);
+});
+
+test('真实 BookHelp 闭包（185 文件）：451 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+  const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
+    '--out', outDir, '--rules', REPO_RULES, '--json'];
+  const first = run(args);
+  assert.equal(first.status, 0, first.stderr);
+  const task = JSON.parse(first.stdout);
+  assert.equal(task.summary.files, 185);
+  assert.equal(task.editPlan.counts.agentSlots, 451);
+  assert.equal(task.editPlan.batch.slotIds.length, 451);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 451, '真实闭包 slotIds 必须 451 唯一');
+  assert.equal(task.manualPoints.length, 453);
+  const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
+  const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
+  const second = run(args);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readFileSync(join(outDir, 'transcription-task.json'), 'utf8'), firstJson);
+  assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), firstPrompt);
+  assert.equal(second.stdout, first.stdout);
+});
+
