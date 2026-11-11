@@ -105,6 +105,9 @@ const USAGE = [
   '  --fidelity-field <name> 透传 verify-fidelity 的 --field（逐项比较字段；默认 text）',
   '  --no-explain          lint/reach FAIL 时不自动跑 explain-errors（默认自动；不改变门禁结论）',
   '  --explain-max <n>     自动 explain 取前 n 条（默认 5；人类摘要每阶段最多 3 行）',
+  '  --transcribe-pack     启用可选 transcribe-pack（默认关闭）：在 analyze 之后、adapt 之前生成',
+  '                        <out>/transcription-task.json + prompt.md，并在报告写 transcription counts',
+  '  --transcribe-out <dir> transcribe-pack 输出目录（默认 out/transcription；仅 --transcribe-pack 时有效）',
   '  --autofix             启用可选 autofix 阶段（默认关闭；需要 cli/arkts-fix.ts）；fixed 目录只影响 diff，',
   '                        lint/reach/build 仍按 --project',
   '  --no-autofix          显式关闭 autofix（默认就是关闭；与 --autofix 同时给时以 --no-autofix 为准）',
@@ -166,6 +169,10 @@ interface Ctx {
   autofixReport: string;
   /** autofix transforms>0 时下游（diff 等）使用的 fixed 目录；0 transforms 时保持 null（直接用 adapt 产物） */
   fixedDir: string | null;
+  /** 可选 transcribe-pack：默认关闭；开启后在 analyze 之后、adapt 之前生成转录任务包 */
+  transcribe: boolean;
+  /** transcribe-pack 输出目录（默认 <cwd>/out/transcription） */
+  transcribeOut: string;
   /** AGC 签名 HAP；提供则 install+launch，不提供则 check-only */
   signedHap: string;
   bundle: string;
@@ -216,11 +223,11 @@ const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
   'explain-max', 'device', 'signed-hap', 'bundle', 'ability', 'hdc', 'device-timeout', 'arkts-fix-out',
-  'fidelity-key', 'fidelity-items', 'fidelity-field',
+  'fidelity-key', 'fidelity-items', 'fidelity-field', 'transcribe-out',
 ]);
 const BOOL_OPTS = new Set([
   'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain',
-  'autofix', 'no-autofix', 'help',
+  'autofix', 'no-autofix', 'transcribe-pack', 'help',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1382,6 +1389,68 @@ function buildReport(ctx: Ctx, results: StageResult[], remaining: StageName[], s
   };
 }
 
+interface TranscriptionResult {
+  enabled: true;
+  taskPath: string;
+  promptPath: string;
+  counts: { auto: number; agent: number; blocked: number; agentSlots: number };
+}
+
+function transcriptionFail(message: string): never {
+  console.error('port: 转录任务生成失败（fail-closed）：' + message);
+  process.exit(EXIT_FAIL);
+}
+
+function runTranscription(ctx: Ctx): TranscriptionResult {
+  const closureRaw = ctx.adaptSrc ?? opt(ctx, 'src');
+  if (closureRaw === null || closureRaw === '') {
+    transcriptionFail('缺少 --src/--adapt-src（transcribe-pack 需要 closure/源码目录）');
+  }
+  const closure = resolve(ctx.cwd, closureRaw);
+  if (!isDirectory(closure)) {
+    transcriptionFail('closure/源码目录不存在：' + closureRaw);
+  }
+  const tool = join(ctx.cliDir, 'transcribe-pack.ts');
+  if (!isFile(tool)) {
+    transcriptionFail('缺少 cli/transcribe-pack.ts：' + tool);
+  }
+  const args = ['--closure', closure, '--out', ctx.transcribeOut, '--json'];
+  const project = opt(ctx, 'project');
+  if (project !== null) args.push('--harmony-project', resolve(ctx.cwd, project));
+  if (ctx.sdk !== '') args.push('--sdk', ctx.sdk);
+  const caseArg = opt(ctx, 'case');
+  if (caseArg !== null) {
+    const golden = resolve(ctx.cwd, caseArg, 'golden.json');
+    if (isFile(golden)) args.push('--golden', golden);
+  }
+  const run = runChild(ctx, tool, args);
+  const task = asObject(parseJsonValue(run.stdout));
+  if (run.exitCode !== 0 || task === null) {
+    transcriptionFail('transcribe-pack 退出码 ' + String(run.exitCode) + '：' + failureDetail(run));
+  }
+  const editPlan = asObject(task.editPlan);
+  const countsRaw = editPlan !== null ? asObject(editPlan.counts) : null;
+  if (countsRaw === null) {
+    transcriptionFail('transcribe-pack 输出缺少 editPlan.counts');
+  }
+  const taskPath = join(ctx.transcribeOut, 'transcription-task.json');
+  const promptPath = join(ctx.transcribeOut, 'prompt.md');
+  if (!isFile(taskPath) || !isFile(promptPath)) {
+    transcriptionFail('transcribe-pack 未生成任务包：' + taskPath + ' / ' + promptPath);
+  }
+  return {
+    enabled: true,
+    taskPath: relPath(ctx, taskPath),
+    promptPath: relPath(ctx, promptPath),
+    counts: {
+      auto: num(countsRaw.auto) ?? 0,
+      agent: num(countsRaw.agent) ?? 0,
+      blocked: num(countsRaw.blocked) ?? 0,
+      agentSlots: num(countsRaw.agentSlots) ?? 0,
+    },
+  };
+}
+
 function writeReport(reportPath: string, report: unknown): void {
   try {
     mkdirSync(dirname(reportPath), { recursive: true });
@@ -1442,6 +1511,11 @@ function main(): void {
   if (!autofix && raw['arkts-fix-out'] !== undefined) {
     failUsage('--arkts-fix-out 需要 --autofix（autofix 阶段默认不启用）');
   }
+  const transcribe = raw['transcribe-pack'] === true;
+  if (!transcribe && raw['transcribe-out'] !== undefined) {
+    failUsage('--transcribe-out 需要 --transcribe-pack（transcription 默认关闭）');
+  }
+  const transcribeOut = resolve(cwd, optional(raw, 'transcribe-out') ?? join('out', 'transcription'));
   const stages = resolveStages(raw, device !== '', autofix);
 
   const mode = optional(raw, 'mode') ?? 'debug';
@@ -1534,6 +1608,8 @@ function main(): void {
     autofixOut,
     autofixReport: join(logsDir, 'autofix-report.json'),
     fixedDir: null,
+    transcribe,
+    transcribeOut,
     device,
     signedHap,
     bundle,
@@ -1545,17 +1621,28 @@ function main(): void {
   const results: StageResult[] = [];
   const remaining: StageName[] = [];
   let stoppedEarly = false;
+  let transcription: TranscriptionResult | null = null;
   for (const stageName of stages) {
     if (stoppedEarly) {
       remaining.push(stageName);
       continue;
     }
+    // 可选 transcribe-pack：closure/analyze 之后、adapt/fidelity 之前（只生成任务包，不调用 LLM）
+    if (ctx.transcribe && transcription === null && stageName !== 'analyze') {
+      transcription = runTranscription(ctx);
+    }
     const result = executeStage(ctx, stageName);
     results.push(result);
     if (result.status === 'FAIL' && !ctx.doContinue) stoppedEarly = true;
   }
+  if (ctx.transcribe && transcription === null && !stoppedEarly) {
+    transcription = runTranscription(ctx);
+  }
 
   const report = buildReport(ctx, results, remaining, stoppedEarly);
+  if (transcription !== null) {
+    (report as Record<string, unknown>).transcription = transcription;
+  }
   writeReport(reportPath, report);
 
   if (raw.json === true) {

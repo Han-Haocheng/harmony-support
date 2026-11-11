@@ -2531,6 +2531,97 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/dependency-advisor.ts --root /mnt/d/Project/legado-with-MD3 --out out/review/b16-dep --json
     node cli/resource-map.ts --project /mnt/d/Project/legado-with-MD3 --out out/review/b16-resource --json
 
+---
+
+# 阶段 B-17：port 接入 / AI-touch / 依赖与资源收窄 / agentSlots 分析
+
+- 复核时间：2026-11-11 13:49–14:20 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：scoped node --test tests/ = 528/526/0/2；port 49/49、ai-touch 7/7、dependency-advisor 12/12、resource-map 6/6、transcribe-pack 9/9。
+
+## B17.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| port --transcribe-pack | **PASS** | 49/49；默认 off 不生成 transcription 字段/不 spawn；on 生成 task/prompt，report.transcription counts 正确且 --json 同步；缺 closure/坏输入 exit1；两次 task/prompt/counts 相同、不改源码。 |
+| ai-touch | **PASS** | 7/7；真实三来源聚合 deterministicLines 1643 / agentLines 95668 / blockedLines 6 / agentSlotCount 942 / aiBatches 3 / aiCalls 3 / tokens 783465；缺 --ui 仅 warning；零 AI/离线；同输入确定。 |
+| dependency-advisor | **PASS** | 12/12；legado 225 deps：auto6/partial63/manual1/none155/blocked1（Firebase）；Room/Gson/OkHttp/Compose 基础 ID 仍 none；manual 依赖有最小 agentAction；无编造 OHPM。 |
+| resource-map | **PASS** | 6/6；20 activities/11 services/1 receiver/4 providers；permissions 6（mapped6/manual11）；strings14657/colors1492；agentActions 100→16（收窄）；permissions/themes 不猜。 |
+| agentSlots 分析文档 | **PASS** | docs/agent-slot-reduction.md 311 行；基线 451/16,976/55,370、101-126 可模板化、350/325 收益、主桶 451/16,976/55,370 对账；输入指向 b16b-a/dep/resource/UI 报告。 |
+| 工作树 | **PASS** | 仅 src/cli/tests/docs 预期变更；README/package/GitHub 未改；无 push；无意外文件。 |
+
+总判定：**PASS**。port 接入默认不回归、ai-touch 聚合/缺输入/确定性、dependency/resource 收窄、分析文档数字均可复跑；无阻塞项。
+
+## B17.1 port --transcribe-pack（PASS）
+
+    port 默认：--transcribe-pack 关闭 → report 无 transcription 字段、不调用 transcribe-pack
+    port 开启：--stages fidelity --src <dir> --transcribe-pack --transcribe-out <out>
+      # 生成 transcription-task.json + prompt.md
+      # report.transcription = { enabled:true, taskPath, promptPath, counts{auto,agent,blocked,agentSlots} }
+      # --json 与 report 文件一致
+    缺 closure/坏输入：exit1，stderr「转录任务生成失败」，不静默通过
+    两次运行：task/prompt/counts 相同，src 目录 hash 不变
+
+- 默认 off 不 spawn、不写字段；on 的 counts 来自真实 transcribe-pack；fail-closed 与确定性由 4 个 port 测试覆盖（总 49/49）。
+
+## B17.2 ai-touch（PASS）
+
+    node cli/ai-touch.ts --transcription out/review/b16b-a/transcription-task.json \
+      --deps out/review/b17-dep.json --resource out/review/b17-resource.json \
+      --out out/review/b17-ai --json
+    # exit0；deterministicLines 1643 / agentLines 95668 / blockedLines 6
+    # agentSlotCount 942 / aiBatches 3 / aiCallsEstimate 3 / tokensEstimate 783465
+    # warning：未提供 --ui（可缺省；该来源计 0）
+    # 空输入：0/0 + 四条 warning，仍 exit0，不编造
+
+- 只读报告 JSON，不读源码正文、不联网、零 AI；四类来源齐全时按来源/byModule 汇总；同输入两次输出相同（7/7 测试含部分/缺失/空输入、确定性、--json/--md/--out、错误码）。
+
+## B17.3 dependency-advisor 收窄（PASS）
+
+    node cli/dependency-advisor.ts --root /mnt/d/Project/legado-with-MD3 --out out/review/b17-dep --json
+    # dependencies 225；gradleFiles5/versionCatalogs1/sourceFiles2650
+    # byStatus auto6 / partial63 / manual1 / none155；blocked1（com.google.firebase）
+    # androidx.room / com.google.code.gson / com.squareup.okhttp3 / androidx.compose → none
+    # manual 仍拆 agentAction；partial/none 给系统/自研候选，不伪造 OHPM
+
+- 与 B-16（manual207/none13）相比是确定性重分类：AndroidX/平台/未知规则按 12 个单测固定；Room/Gson/OkHttp/Compose 基础 ID 仍 none；不写源码，输入只读。
+
+## B17.4 resource-map 收窄（PASS）
+
+    node cli/resource-map.ts --project /mnt/d/Project/legado-with-MD3 --out out/review/b17-resource --json
+    # activities20/services11/receivers1/providers4
+    # permissions6 / permissionsMapped6 / permissionsManual11
+    # strings14657 / colors1492 / themes24 / styles6 / drawables231 / layouts45
+    # agentActions 16（B-16 100；收窄为 srcEntry/label/component 属性/feature 等最小项）
+    # conflicts1/missing1 明确；--out 在工程外；不写输入
+
+- 权限/主题/srcEntry 仍不猜：srcEntry 作为 agentAction 列出 20 个 ability，不自动生成模块路径；主题只列 manual/资源，不伪造映射。
+
+## B17.5 docs/agent-slot-reduction.md（PASS）
+
+- 311 行；输入 b16b-a/transcription-task.json（185 文件、403 符号、451 slots、16,976 行、55,370 token）、b16-dep、b16-resource、b16-ui；主桶合计 451/16,976/55,370 对账；T1-T5 模板槽数/行数/token 与 101-126 区间、451→350/325、manualPoints 453→352/327、agentLines/token 收益均可由文档公式复算。
+- 只分析不实现；明确 blocked/复杂类别，不承诺 golden/lint/reach 已通过。
+
+## B17.6 工作树 / 提交清单（PASS）
+
+- git status：M src/adapters/dependency-advisor.ts、src/adapters/resource-map.ts、src/orchestration/port.ts、tests 对应 3 个；?? cli/ai-touch.ts、src/reporting/ai-touch.ts、tests/ai-touch.test.ts、docs/agent-slot-reduction.md。
+- README/package/GitHub 未改；无 push；无意外文件；新工具/实现待提交。
+
+## B17.7 最终发布建议
+
+- **PASS**（B-17 本地代码范围）。port 接入默认/开启/fail-closed、ai-touch 聚合/缺输入/确定性、dependency/resource 收窄、分析文档数字均通过。public docs/推送不在本卡。
+
+## B17.8 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/
+    node --test tests/port.test.ts tests/ai-touch.test.ts tests/dependency-advisor.test.ts \
+      tests/resource-map.test.ts tests/transcribe-pack.test.ts
+    node cli/ai-touch.ts --transcription out/review/b16b-a/transcription-task.json \
+      --deps out/review/b17-dep.json --resource out/review/b17-resource.json --out out/review/b17-ai --json
+    node cli/dependency-advisor.ts --root /mnt/d/Project/legado-with-MD3 --out out/review/b17-dep --json
+    node cli/resource-map.ts --project /mnt/d/Project/legado-with-MD3 --out out/review/b17-resource --json
+
+
 
 
 

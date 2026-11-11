@@ -44,6 +44,7 @@ function makeProject(t: TestHooks): { dir: string; project: string; out: string 
     '  <uses-permission android:name="android.permission.INTERNET" />',
     '  <uses-permission android:name="android.permission.CAMERA" android:maxSdkVersion="32" />',
     '  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
+    '  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '  <uses-feature android:name="android.hardware.camera" android:required="false" />',
     '  <application android:name=".App" android:label="@string/app_name" android:allowBackup="true" android:theme="@style/AppTheme">',
     '    <activity android:name=".MainActivity" android:exported="true" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:configChanges="orientation">',
@@ -63,6 +64,7 @@ function makeProject(t: TestHooks): { dir: string; project: string; out: string 
     '    <service android:name=".SyncService" android:exported="false" android:permission="com.example.PERM" />',
     '    <receiver android:name=".BootReceiver" />',
     '    <provider android:name=".FileProvider" android:authorities="com.example.files" />',
+    '    <provider android:name=".ShareProvider" android:authorities="com.example.share" android:exported="true" />',
     '  </application>',
     '</manifest>',
     '',
@@ -116,6 +118,55 @@ function makeProject(t: TestHooks): { dir: string; project: string; out: string 
     '</resources>',
     '',
   ]));
+  write(join(project, 'res', 'values', 'plurals.xml'), xml([
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '  <plurals name="items">',
+    '    <item quantity="one">%d item</item>',
+    '    <item quantity="other">%d items</item>',
+    '  </plurals>',
+    '  <plurals name="bad_quantity">',
+    '    <item quantity="invalid">x</item>',
+    '  </plurals>',
+    '</resources>',
+    '',
+  ]));
+  write(join(project, 'res', 'values', 'plurals2.xml'), xml([
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '  <plurals name="items">',
+    '    <item quantity="other">conflict</item>',
+    '  </plurals>',
+    '</resources>',
+    '',
+  ]));
+  write(join(project, 'res', 'values', 'arrays.xml'), xml([
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '  <string-array name="planets">',
+    '    <item>Mercury</item>',
+    '    <item>@string/app_name</item>',
+    '  </string-array>',
+    '</resources>',
+    '',
+  ]));
+  write(join(project, 'res', 'values', 'dimens.xml'), xml([
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '  <dimen name="pad">8dp</dimen>',
+    '  <dimen name="font">14sp</dimen>',
+    '  <dimen name="ref">@dimen/pad</dimen>',
+    '  <dimen name="bad">50%</dimen>',
+    '</resources>',
+    '',
+  ]));
+  write(join(project, 'res', 'values-sw600dp', 'strings.xml'), xml([
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '  <string name="tablet_only">tablet</string>',
+    '</resources>',
+    '',
+  ]));
   write(join(project, 'res', 'drawable', 'logo.xml'), '<shape xmlns:android="http://schemas.android.com/apk/res/android" />' + NL);
   write(join(project, 'res', 'layout', 'main.xml'), '<layout />' + NL);
   return { dir, project, out: join(dir, 'out') };
@@ -159,12 +210,12 @@ test('基础映射：权限/ability/strings/colors/冲突/manual/agentActions', 
   assert.equal(report.summary.activities, 2);
   assert.equal(report.summary.services, 1);
   assert.equal(report.summary.receivers, 1);
-  assert.equal(report.summary.providers, 1);
-  assert.equal(report.summary.permissionsMapped, 2);
+  assert.equal(report.summary.providers, 2);
+  assert.equal(report.summary.permissionsMapped, 3);
   assert.equal(report.summary.permissionsManual, 1);
   assert.equal(report.module.mainElement, 'MainActivity');
   assert.deepEqual(report.module.requestPermissions.map((item: any) => item.name),
-    ['ohos.permission.INTERNET', 'ohos.permission.CAMERA']);
+    ['ohos.permission.INTERNET', 'ohos.permission.CAMERA', 'ohos.permission.SYSTEM_FLOAT_WINDOW']);
   const main = report.module.abilities.find((ability: any) => ability.name === 'MainActivity');
   assert.equal(main.exported, true);
   assert.equal(main.label, '$string:app_name');
@@ -173,14 +224,29 @@ test('基础映射：权限/ability/strings/colors/冲突/manual/agentActions', 
   assert.equal(main.srcEntryStatus, 'manual');
   assert.deepEqual(main.skills, [{ entities: ['entity.system.home'], actions: ['action.system.home'] }]);
   assert.equal(report.module.abilities.find((ability: any) => ability.name === 'SecondActivity').skills.length, 0);
-  assert.equal(report.module.extensionAbilities.length, 3);
-  assert.deepEqual(report.summary.extensionAbilities, 3);
+  assert.equal(report.module.extensionAbilities.length, 4);
+  assert.deepEqual(report.summary.extensionAbilities, 4);
+  assert.equal(report.summary.extensionTypesGenerated, 2);
+  assert.equal(report.module.extensionAbilities.find((item: any) => item.name === 'SyncService').extensionType, 'ServiceExtensionAbility');
+  assert.equal(report.module.extensionAbilities.find((item: any) => item.name === 'ShareProvider').extensionType, 'DataShareExtensionAbility');
+  assert.equal(report.module.extensionAbilities.find((item: any) => item.name === 'FileProvider').extensionType, null);
+  assert.equal(report.module.extensionAbilities.find((item: any) => item.name === 'BootReceiver').extensionType, null);
 
-  assert.ok(report.agentActions.some((action: any) => action.id === 'permission:android.permission.SYSTEM_ALERT_WINDOW'));
-  assert.ok(report.agentActions.some((action: any) => action.id === 'srcEntry:MainActivity'));
-  assert.ok(report.agentActions.some((action: any) => action.id === 'extension:service:SyncService'));
-  assert.ok(report.agentActions.some((action: any) => action.id === 'attribute:android:configChanges'));
-  assert.ok(report.agentActions.some((action: any) => action.id === 'resource-dir:values-night'));
+  const actionIds = report.agentActions.map((action: any) => action.id);
+  assert.ok(actionIds.includes('permissions-unmapped'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'permissions-unmapped').items.includes('android.permission.POST_NOTIFICATIONS'));
+  assert.ok(actionIds.includes('permission-attributes'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'permission-attributes').items.includes('android.permission.CAMERA'));
+  assert.ok(actionIds.includes('ability-srcEntry'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'ability-srcEntry').items.includes('MainActivity'));
+  assert.ok(actionIds.includes('extension:srcEntry'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'extension:srcEntry').items.includes('SyncService'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'extension:srcEntry').items.includes('ShareProvider'));
+  assert.ok(actionIds.includes('extension:type'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'extension:type').items.includes('provider:FileProvider'));
+  assert.ok(actionIds.includes('component-attributes'));
+  assert.ok(report.agentActions.find((action: any) => action.id === 'component-attributes').items.includes('android:configChanges'));
+  assert.ok(!actionIds.includes('resource-dir:values-night'));
   assert.ok(report.manual.some((item: any) => item.kind === 'application-attribute' && /allowBackup/.test(item.raw)));
   assert.ok(report.agentActions.some((action: any) => action.id === 'application-label') === false);
   assert.ok(report.manual.some((item: any) => item.kind === 'intent-filter' && /VIEW/.test(item.reason)));
@@ -205,6 +271,78 @@ test('基础映射：权限/ability/strings/colors/冲突/manual/agentActions', 
   assert.ok(report.unsupported.layouts.some((file: string) => file.endsWith('main.xml')));
 });
 
+
+test('v2：qualifier/plurals/string-array/dimen/权限/extension 类型与 agentAction 最小化', (t) => {
+  const fixture = makeProject(t);
+  const before = inputSnapshot(fixture.project);
+  const report = parseReport(runMap(['--project', 'android', '--json'], fixture.dir).stdout);
+  assert.equal(inputSnapshot(fixture.project), before, '不得写输入工程');
+
+  // qualifier：values-night → dark；values-sw600dp 无法确定 → manual + 分组 agentAction
+  assert.ok(report.summary.qualifiers >= 3, String(report.summary.qualifiers));
+  assert.equal(report.summary.qualifiersManual, 1);
+  const darkStrings = report.resources.strings.find((bucket: any) => bucket.qualifier === 'dark');
+  assert.ok(darkStrings);
+  assert.ok(darkStrings.values.some((entry: any) => entry.name === 'night_only' && entry.value === 'night'));
+  assert.ok(report.manual.some((item: any) => item.kind === 'resource-dir' && /values-sw600dp/.test(item.source)));
+
+  // plurals：quantity one/other 生成；非法 quantity 进 manual；重名冲突保留
+  const pluralBucket = report.resources.plurals.find((bucket: any) => bucket.qualifier === 'base');
+  assert.ok(pluralBucket);
+  const items = pluralBucket.values.find((entry: any) => entry.name === 'items');
+  assert.deepEqual(items.values, [{ quantity: 'one', value: '%d item' }, { quantity: 'other', value: '%d items' }]);
+  assert.ok(report.manual.some((item: any) => item.kind === 'plurals-quantity' && item.source === 'bad_quantity'));
+  assert.ok(report.conflicts.some((conflict: any) => conflict.kind === 'plurals' && conflict.name === 'items'));
+
+  // string-array / dimen：直接生成；坏单位进 manual
+  const arrayBucket = report.resources.arrays.find((bucket: any) => bucket.qualifier === 'base');
+  assert.deepEqual(arrayBucket.values.find((entry: any) => entry.name === 'planets').values, ['Mercury', '$string:app_name']);
+  const floatBucket = report.resources.floats.find((bucket: any) => bucket.qualifier === 'base');
+  assert.deepEqual(floatBucket.values.map((entry: any) => [entry.name, entry.value]), [
+    ['font', '14fp'], ['pad', '8vp'], ['ref', '$float:pad'],
+  ]);
+  assert.ok(report.manual.some((item: any) => item.kind === 'dimen' && item.source === 'bad'));
+
+  // 权限：新增常见映射生效；未确定权限收敛为一条带 items 的动作
+  assert.ok(report.module.requestPermissions.some((item: any) => item.name === 'ohos.permission.SYSTEM_FLOAT_WINDOW'));
+  const unmapped = report.agentActions.find((action: any) => action.id === 'permissions-unmapped');
+  assert.ok(unmapped);
+  assert.ok(unmapped.items.includes('android.permission.POST_NOTIFICATIONS'));
+
+  // extension 类型表：service/provider(exported) 生成，provider(default)/receiver 收敛
+  const extensionTypes = report.module.extensionAbilities.map((item: any) => [item.name, item.extensionType]);
+  assert.deepEqual(extensionTypes, [
+    ['SyncService', 'ServiceExtensionAbility'],
+    ['BootReceiver', null],
+    ['FileProvider', null],
+    ['ShareProvider', 'DataShareExtensionAbility'],
+  ]);
+  const typed = report.agentActions.find((action: any) => action.id === 'extension:srcEntry');
+  assert.deepEqual(typed.items, ['ShareProvider', 'SyncService']);
+  const chooser = report.agentActions.find((action: any) => action.id === 'extension:type');
+  assert.deepEqual(chooser.items, ['provider:FileProvider', 'receiver:BootReceiver']);
+
+  // agentAction 最小化：机械动作按组收敛（不再逐属性/逐权限/逐文件）
+  const ids = report.agentActions.map((action: any) => action.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const prefix of ['attribute:', 'permission:', 'permission-attr:', 'resource-dir:', 'resource-type:', 'srcEntry:', 'intent-filter:', 'uses-feature:']) {
+    assert.ok(!ids.some((id: string) => id.startsWith(prefix)), '不应再出现逐项动作：' + prefix);
+  }
+  const attributes = report.agentActions.find((action: any) => action.id === 'component-attributes');
+  assert.ok(attributes.items.includes('android:configChanges'));
+  const resourceTypes = report.agentActions.find((action: any) => action.id === 'resource-types');
+  assert.ok(resourceTypes.items.includes('plurals'));
+  assert.ok(resourceTypes.items.includes('dimen'));
+  const resourceDirs = report.agentActions.find((action: any) => action.id === 'resource-dirs');
+  assert.ok(resourceDirs.items.includes('values-sw600dp'));
+  assert.ok(!resourceDirs.items.includes('values-night'));
+  assert.ok(report.agentActions.length < 30, 'agentActions 应明显减少：' + report.agentActions.length);
+
+  const a = runMap(['--project', 'android', '--json'], fixture.dir);
+  const b = runMap(['--project', 'android', '--json'], fixture.dir);
+  assert.equal(a.stdout, b.stdout, '两次运行逐字节相同');
+});
+
 test('--out 生成 module.json5/string.json/color.json，不覆盖非空目录、不修改输入', (t) => {
   const fixture = makeProject(t);
   const before = inputSnapshot(fixture.project);
@@ -212,11 +350,31 @@ test('--out 生成 module.json5/string.json/color.json，不覆盖非空目录�
   assert.equal(res.code, 0, res.stdout + res.stderr);
   assert.equal(inputSnapshot(fixture.project), before);
   for (const file of ['resource-map.json', 'REPORT.md', 'module.json5', join('resources', 'base', 'element', 'string.json'),
-    join('resources', 'base', 'element', 'color.json'), join('resources', 'zh_CN', 'element', 'string.json')]) {
+    join('resources', 'base', 'element', 'color.json'), join('resources', 'base', 'element', 'plural.json'),
+    join('resources', 'base', 'element', 'strarray.json'), join('resources', 'base', 'element', 'float.json'),
+    join('resources', 'zh_CN', 'element', 'string.json'), join('resources', 'dark', 'element', 'string.json')]) {
     assert.ok(existsSync(join(fixture.out, file)), file);
   }
   const module = JSON.parse(readFileSync(join(fixture.out, 'module.json5'), 'utf8'));
-  assert.deepEqual(module.module.requestPermissions, [{ name: 'ohos.permission.INTERNET' }, { name: 'ohos.permission.CAMERA' }]);
+  assert.deepEqual(module.module.requestPermissions, [
+    { name: 'ohos.permission.INTERNET' },
+    { name: 'ohos.permission.CAMERA' },
+    { name: 'ohos.permission.SYSTEM_FLOAT_WINDOW' },
+  ]);
+  assert.deepEqual(module.module.extensionAbilities, [
+    { name: 'SyncService', type: 'ServiceExtensionAbility' },
+    { name: 'ShareProvider', type: 'DataShareExtensionAbility' },
+  ]);
+  const pluralOut = JSON.parse(readFileSync(join(fixture.out, 'resources', 'base', 'element', 'plural.json'), 'utf8'));
+  assert.deepEqual(pluralOut, [{ name: 'items', value: [{ quantity: 'one', value: '%d item' }, { quantity: 'other', value: '%d items' }] }]);
+  const arrayOut = JSON.parse(readFileSync(join(fixture.out, 'resources', 'base', 'element', 'strarray.json'), 'utf8'));
+  assert.deepEqual(arrayOut, [{ name: 'planets', value: ['Mercury', '$string:app_name'] }]);
+  const floatOut = JSON.parse(readFileSync(join(fixture.out, 'resources', 'base', 'element', 'float.json'), 'utf8'));
+  assert.deepEqual(floatOut, [
+    { name: 'font', value: '14fp' },
+    { name: 'pad', value: '8vp' },
+    { name: 'ref', value: '$float:pad' },
+  ]);
   const main = module.module.abilities.find((ability: any) => ability.name === 'MainActivity');
   assert.equal(main.srcEntry, undefined);
   assert.equal(main.enabled, undefined);

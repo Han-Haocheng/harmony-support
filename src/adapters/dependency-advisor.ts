@@ -295,7 +295,7 @@ const CATALOG: CatalogEntry[] = [
   {
     id: 'org.jetbrains.kotlinx:kotlinx-collections-immutable',
     imports: ['kotlinx.collections.immutable'],
-    status: 'manual',
+    status: 'none',
     candidates: [{ name: '自研不可变集合包装', kind: 'self-built', note: 'ArkTS 无标准不可变集合，按需封装' }],
     evidence: ['OHPM 无等价包；使用面较窄，可手写替换'],
     license: { name: 'Apache-2.0', risk: 'low' },
@@ -364,7 +364,7 @@ const CATALOG: CatalogEntry[] = [
     id: 'junit:junit',
     groupPrefix: 'junit',
     imports: ['junit', 'org.junit'],
-    status: 'manual',
+    status: 'none',
     candidates: [{ name: 'ohos 测试框架', kind: 'system', note: '测试代码需按目标测试框架重写；不影响主包' }],
     evidence: ['测试依赖不进入 HAP 运行时'],
     license: { name: 'EPL-1.0', risk: 'medium' },
@@ -375,6 +375,246 @@ const CATALOG: CatalogEntry[] = [
     ],
   },
 ];
+
+
+/* ---------------------------------------------------------------- 确定性归类（AndroidX / 平台 / 第三方） */
+
+interface KnowledgeClassification {
+  status: Status;
+  candidates: Candidate[];
+  evidence: string[];
+  license: { name: string; risk: LicenseRisk };
+  risk: string;
+  actions: string[];
+  by: string;
+}
+
+function cls(
+  status: Status,
+  by: string,
+  candidates: Candidate[],
+  evidence: string[],
+  license: { name: string; risk: LicenseRisk },
+  risk: string,
+  actions: string[],
+): KnowledgeClassification {
+  return { status, by, candidates, evidence, license, risk, actions };
+}
+
+function cand(name: string, kind: Candidate['kind'], note: string): Candidate {
+  return { name, kind, note };
+}
+
+const APACHE = { name: 'Apache-2.0', risk: 'low' as LicenseRisk };
+
+/** AndroidX：已知组给具体候选；其余按“无 OHPM 等价”归 none（不假装可转）。 */
+const ANDROIDX_RULES: Array<{ match: string; classification: KnowledgeClassification }> = [
+  {
+    match: 'androidx.media3',
+    classification: cls('none', '内置 AndroidX 表（media）', [cand('@ohos.multimedia.media（AVPlayer）', 'system', '播放器/媒体会话需重写')], ['OHPM 无 AndroidX Media3 等价包', 'AndroidX 仅在 Android 平台可用'], APACHE, '媒体管线语义不同，必须按使用点重写', ['把 ExoPlayer/MediaSession 用法替换为 AVPlayer 或自研播放器', '字幕/DRM/轨道选择等能力逐项确认']),
+  },
+  {
+    match: 'androidx.navigation',
+    classification: cls('none', '内置 AndroidX 表（navigation）', [cand('ArkUI Router / Navigation', 'arkts', '页面栈/路由参数按 ArkUI 重写')], ['OHPM 无 Navigation/Navigation3 等价包'], APACHE, '导航图/返回栈/深链语义需重写', ['把 NavHost/route 定义改为 ArkUI 页面路由或 Navigation', '参数传递与返回结果按 ArkUI 约定改写']),
+  },
+  {
+    match: 'androidx.biometric',
+    classification: cls('partial', '内置 AndroidX 表（biometric）', [cand('@ohos.userIAM.userAuth', 'system', '指纹/人脸认证可覆盖主路径')], ['部分 API 可映射到 userAuth；UI/错误码需重写'], APACHE, '认证类型/回调/错误码需逐项映射', ['把 BiometricPrompt 调用替换为 userAuth 认证流程', '错误码与重试策略按 userAuth 重写']),
+  },
+  {
+    match: 'androidx.collection',
+    classification: cls('partial', '内置 AndroidX 表（collection）', [cand('自研 ArrayMap/SparseArray 工具', 'self-built', '跨度小，可机械翻译')], ['无 OHPM 包；数据结构可手写'], APACHE, '容器类型可逐个替换', ['按使用点把 ArrayMap/SparseArray 换成 Map/数组工具']),
+  },
+  {
+    match: 'androidx.palette',
+    classification: cls('none', '内置 AndroidX 表（palette）', [cand('自研取色算法', 'self-built', '按像素采样实现')], ['OHPM 无 Palette 等价包'], APACHE, '取色算法需自研', ['把 Palette 取色改为自研像素采样（或设计侧给定色）']),
+  },
+  {
+    match: 'androidx.benchmark',
+    classification: cls('none', '内置 AndroidX 表（benchmark）', [cand('删除（基准测试专用）', 'none', '不进入 HAP 运行时')], ['Android 基准测试库，无 HarmonyOS 等价'], APACHE, '测试专用，主包无需迁移', ['从主包移除该依赖与测试初始化']),
+  },
+  {
+    match: 'androidx.test',
+    classification: cls('none', '内置 AndroidX 表（test）', [cand('ohos 测试框架', 'system', '测试代码按目标框架重写')], ['AndroidX Test 只用于 Android 测试'], APACHE, '测试代码不进入 HAP', ['主包移除测试依赖；需要时按 ohos 测试框架重写']),
+  },
+  {
+    match: 'androidx.viewpager2',
+    classification: cls('none', '内置 AndroidX 表（viewpager2）', [cand('Swiper', 'arkts', '分页/滑动按 ArkUI 重写')], ['OHPM 无 ViewPager2 等价包'], APACHE, '分页/复用逻辑需重写', ['把 ViewPager2 + Adapter 改为 Swiper/LazyForEach']),
+  },
+  {
+    match: 'androidx.webkit',
+    classification: cls('partial', '内置 AndroidX 表（webkit）', [cand('@ohos.web.webview', 'system', 'WebView 可覆盖基础加载/JS 注入')], ['WebView 能力有系统替代，但 API 不一一对应'], APACHE, 'WebView 设置/拦截/JS 桥需逐项映射', ['把 WebViewClient/WebChromeClient 用法映射到 webview 生命周期回调']),
+  },
+  {
+    match: 'androidx.media',
+    classification: cls('none', '内置 AndroidX 表（media）', [cand('@ohos.multimedia.media', 'system', '播放/音频焦点按系统 API 重写')], ['OHPM 无 androidx.media 等价包'], APACHE, '媒体兼容层需重写', ['把 MediaSessionCompat/MediaBrowser 用法替换为系统媒体 API']),
+  },
+  {
+    match: 'androidx.documentfile',
+    classification: cls('partial', '内置 AndroidX 表（documentfile）', [cand('picker + @ohos.file.fs', 'system', '文件选择与沙箱复制')], ['DocumentFile 可映射为 picker/文件 API；权限模型不同'], APACHE, 'URI 权限与目录遍历需重写', ['把 DocumentFile 读写改为 picker 选择 + fileIo 复制']),
+  },
+  {
+    match: 'androidx.startup',
+    classification: cls('auto', '内置 AndroidX 表（startup）', [cand('Ability onCreate 初始化', 'arkts', '初始化器按依赖顺序显式调用')], ['无需 OHPM 包；初始化改为显式调用'], APACHE, '低：初始化顺序显式化即可', ['删除 Startup 依赖；在 Ability/入口按顺序调用原 Initializer']),
+  },
+  {
+    match: 'androidx.viewbinding',
+    classification: cls('none', '内置 AndroidX 表（viewbinding）', [cand('ArkUI 组件引用', 'arkts', '无生成式 ViewBinding，直接持有组件')], ['OHPM 无 ViewBinding 等价包'], APACHE, '生成代码不可迁移', ['删除 ViewBinding 生成代码；按 ArkUI 组件引用重写']),
+  },
+];
+
+function classifyAndroidx(group: string): KnowledgeClassification {
+  let best: { match: string; classification: KnowledgeClassification } | null = null;
+  for (const rule of ANDROIDX_RULES) {
+    if ((group === rule.match || group.startsWith(rule.match + '.')) && (best === null || rule.match.length > best.match.length)) best = rule;
+  }
+  if (best !== null) return best.classification;
+  return cls(
+    'none',
+    '内置 AndroidX 表（通用）',
+    [cand('ArkTS 重写 / 系统 API', 'arkts', 'AndroidX 无 OHPM 等价包，按使用点重写')],
+    ['OHPM 无该 AndroidX 库等价包', 'AndroidX 是 Android 专用库'],
+    APACHE,
+    '无包级替换；按使用点重写或删除',
+    ['按使用点把该 AndroidX 库 API 改为系统 API/自研实现', '若模块整体是 UI/Android 专用，评估删除该功能'],
+  );
+}
+
+const PLATFORM_RULES: Record<string, { status: Status; candidates: Candidate[]; risk: string; actions: string[] }> = {
+  'android.app': { status: 'partial', candidates: [cand('UIAbility', 'arkts', 'Activity/Service 生命周期改 Ability')], risk: '生命周期/任务栈需重写', actions: ['把 Activity/Service 用法改为 UIAbility/ServiceExtension'] },
+  'android.content': { status: 'partial', candidates: [cand('AbilityContext + picker', 'system', 'Context/Intent/ContentResolver 有对应系统 API')], risk: 'Intent/权限/URI 模型不同', actions: ['把 Context/Intent 用法改为 AbilityContext 与显式 Want'] },
+  'android.os': { status: 'partial', candidates: [cand('@ohos.base / @ohos.app.ability', 'system', 'Bundle/Handler/Process 有系统对应')], risk: '消息循环/进程模型不同', actions: ['把 Handler/Looper 改为任务/事件机制；Bundle 改为 Record'] },
+  'android.graphics': { status: 'partial', candidates: [cand('Canvas / drawing', 'arkts', '绘图 API 映射到 ArkUI Canvas')], risk: '绘制坐标系/字体度量需重写', actions: ['把 Canvas/Paint/Bitmap 用法改为 ArkUI 绘制 API'] },
+  'android.util': { status: 'partial', candidates: [cand('系统 API + 自研工具', 'system', 'Log/SparseArray/DisplayMetrics 有替代')], risk: '工具类逐个映射', actions: ['Log 改 hilog；SparseArray 等改自研/Map'] },
+  'android.net': { status: 'partial', candidates: [cand('@ohos.net.http / connection', 'system', 'HTTP/网络状态有对应')], risk: '请求/连接语义不同', actions: ['把 HttpURLConnection/ConnectivityManager 改为系统网络 API'] },
+  'android.view': { status: 'none', candidates: [cand('ArkUI 组件', 'arkts', 'View 体系不能用包替换')], risk: '必须重写 UI', actions: ['按 ArkUI 组件重写布局/触摸/焦点逻辑', '不要尝试用系统 API 机械替换 View 类'] },
+  'android.widget': { status: 'none', candidates: [cand('ArkUI 组件', 'arkts', '控件按 ArkUI 重写')], risk: '必须重写 UI', actions: ['把控件用法逐项改为 ArkUI 组件'] },
+  'android.text': { status: 'partial', candidates: [cand('@ohos.i18n / ArkUI Text', 'system', '文本工具/输入过滤有部分对应')], risk: '测量/输入过滤语义不同', actions: ['把 TextUtils/InputFilter 改为 ArkUI/i18n 对应能力'] },
+  'android.webkit': { status: 'partial', candidates: [cand('@ohos.web.webview', 'system', 'WebView 基础能力可映射')], risk: 'JS 桥/拦截需重写', actions: ['把 WebView/JS 注入改为 webview 组件与 runJavaScript'] },
+  'android.provider': { status: 'none', candidates: [cand('picker/沙箱 API', 'system', 'ContentProvider/MediaStore 无直接对应')], risk: '数据共享模型不同', actions: ['把 ContentResolver/MediaStore 读写改为 picker + 沙箱复制'] },
+  'android.media': { status: 'partial', candidates: [cand('@ohos.multimedia.media', 'system', '播放/录音有系统 API')], risk: '媒体会话/焦点语义不同', actions: ['把 MediaPlayer/MediaRecorder 改为系统媒体 API'] },
+  'android.database': { status: 'partial', candidates: [cand('@ohos.data.relationalStore', 'system', 'SQLite 访问可映射 RdbStore')], risk: 'Cursor/事务细节需重写', actions: ['把 SQLiteDatabase/Cursor 改为 relationalStore 的 executeSql/querySql'] },
+  'android.animation': { status: 'partial', candidates: [cand('animateTo / ArkUI 动画', 'arkts', '属性动画可映射')], risk: '插值/时序需重写', actions: ['把 ObjectAnimator/ValueAnimator 改为 animateTo'] },
+  'android.speech': { status: 'partial', candidates: [cand('@ohos.ai.speechRecognizer', 'system', '语音识别有系统 API')], risk: '模型/回调语义不同', actions: ['把 SpeechRecognizer 改为系统语音识别'] },
+  'android.system': { status: 'partial', candidates: [cand('@ohos.file.fs / 系统 API', 'system', 'Os/ParcelFileDescriptor 有对应')], risk: '底层句柄语义需确认', actions: ['把 Os 类调用改为 fileIo/系统能力'] },
+  'android.support': { status: 'none', candidates: [cand('删除（旧 support 库）', 'none', '已被 AndroidX 取代')], risk: '旧库直接删除/替换', actions: ['删除 support 依赖与引用；功能缺失处改 AndroidX→ArkUI'] },
+  'android.hardware': { status: 'partial', candidates: [cand('@ohos.sensor', 'system', '传感器有系统 API')], risk: '传感器列表/频率语义不同', actions: ['把 SensorManager 用法改为 sensor 模块'] },
+  'android.location': { status: 'partial', candidates: [cand('@ohos.geoLocationManager', 'system', '定位有系统 API')], risk: '权限/回调有差异', actions: ['把 LocationManager 改为 geoLocationManager'] },
+  'android.nfc': { status: 'partial', candidates: [cand('@ohos.nfc', 'system', 'NFC 有系统能力')], risk: '标签协议需确认', actions: ['按 NFC 场景改用系统 nfc 能力'] },
+  'android.bluetooth': { status: 'partial', candidates: [cand('@ohos.bluetooth', 'system', '蓝牙有系统 API')], risk: 'GATT/配对流程不同', actions: ['把 BluetoothAdapter/Gatt 用法改为蓝牙模块 API'] },
+  'android.security': { status: 'partial', candidates: [cand('@ohos.security.cryptoFramework', 'system', '密钥/证书有系统能力')], risk: 'KeyStore 模型不同', actions: ['把 KeyStore/证书用法改为 cryptoFramework'] },
+  'android.telephony': { status: 'partial', candidates: [cand('@ohos.telephony', 'system', '电话/网络信息有系统 API')], risk: '权限/能力不同', actions: ['按使用面改用 telephony 模块'] },
+  'android.opengl': { status: 'none', candidates: [cand('ArkUI 3D/自研渲染', 'arkts', '无直接 GL 包替换')], risk: '渲染管线需重写', actions: ['评估改用 ArkUI 绘制/渲染能力；复杂场景需自研'] },
+  'android.renderscript': { status: 'none', candidates: [cand('自研计算/图形实现', 'self-built', 'RenderScript 已废弃')], risk: '计算管线需重写', actions: ['把 RenderScript 计算改自研或 ArkUI 绘制'] },
+  'android.gesture': { status: 'none', candidates: [cand('ArkUI 手势', 'arkts', '手势识别按 ArkUI 重写')], risk: '手势库语义不同', actions: ['把 GestureDetector 用法改为 ArkUI 手势绑定'] },
+  'android.appwidget': { status: 'none', candidates: [cand('ArkUI 卡片', 'arkts', '桌面卡片按 HarmonyOS 卡片重写')], risk: '卡片模型不同', actions: ['评估是否保留卡片；保留则按卡片规范重写'] },
+  'android.inputmethodservice': { status: 'partial', candidates: [cand('输入法扩展', 'arkts', '输入法框架不同')], risk: '输入法服务需重写', actions: ['按 HarmonyOS 输入法扩展重写服务'] },
+  'android.accessibilityservice': { status: 'partial', candidates: [cand('无障碍扩展', 'arkts', '无障碍框架不同')], risk: '无障碍 API 差异大', actions: ['按 HarmonyOS 无障碍能力重写'] },
+  'android.print': { status: 'none', candidates: [cand('系统打印服务', 'system', '无直接等价，按需自研')], risk: '打印模型不同', actions: ['评估删除打印功能或改用系统打印服务'] },
+  'android.sax': { status: 'partial', candidates: [cand('@ohos.xml', 'system', 'SAX 解析有系统 XML 能力')], risk: '解析器行为差异', actions: ['把 SAX 解析改为 @ohos.xml'] },
+  'android.service': { status: 'partial', candidates: [cand('ServiceExtension/系统服务', 'system', '服务模型有对应')], risk: '生命周期不同', actions: ['按能力类型改用 ServiceExtension 或系统服务'] },
+  'android.Manifest': { status: 'partial', candidates: [cand('module.json5 权限', 'system', 'Manifest 权限改配置')], risk: '权限模型不同', actions: ['把 Manifest 权限声明改为 module.json5 requestPermissions'] },
+};
+
+function classifyPlatform(group: string): KnowledgeClassification {
+  if (group === 'android.support' || group.startsWith('android.support.')) {
+    return cls('none', '内置平台表（support）', [cand('删除/改 ArkUI', 'none', '旧 support 库')], ['Android support 库无 HarmonyOS 对应'], { name: 'Apache-2.0', risk: 'low' }, '旧库引用需清理', ['删除 support 依赖与 import；功能缺失处按 ArkUI 重写']);
+  }
+  const second = group === 'android' ? '' : group.split('.')[1] ?? '';
+  const key = second === '' ? 'android' : 'android.' + second;
+  const rule = PLATFORM_RULES[key];
+  if (rule !== undefined) {
+    return cls(rule.status, '内置平台 API 表（' + key + '）', rule.candidates, ['Android 平台 API（非 Gradle 依赖）', '按源码级 API 映射处理'], { name: 'OHOS platform', risk: 'low' }, rule.risk, rule.actions);
+  }
+  return cls('partial', '内置平台 API 表（通用）', [cand('对应系统 API + 自研', 'system', '平台能力通常有系统替代')], ['Android 平台 API（非 Gradle 依赖）'], { name: 'OHOS platform', risk: 'low' }, '逐类确认系统 API 映射', ['按使用点查系统 API；无对等能力时自研']);
+}
+
+const THIRD_PARTY_RULES: Array<{ match: string; classification: KnowledgeClassification }> = [
+  { match: 'cn.hutool', classification: cls('partial', '内置第三方表（hutool）', [cand('@ohos.security.cryptoFramework', 'system', '加密/摘要可覆盖常用能力')], ['OHPM 无 Hutool 等价包'], { name: 'MPL-2.0', risk: 'medium' }, '工具类逐个替换', ['把 Hutool 加密/摘要调用改为 cryptoFramework', '许可证需复核（MPL-2.0）']) },
+  { match: 'cn.wanghaomiao', classification: cls('none', '内置第三方表（JsoupXpath）', [cand('自研 XPath/选择器', 'self-built', '依赖 jsoup 的解析结果')], ['OHPM 无 JsoupXpath 等价包'], { name: 'Apache-2.0', risk: 'low' }, 'XPath 选择器需自研', ['把 XPath 查询改为手写选择器逻辑']) },
+  { match: 'com.android.tools', classification: cls('auto', '内置第三方表（desugar）', [cand('删除（构建期专用）', 'none', 'desugar 是构建期依赖')], ['构建期依赖，不进入运行时'], APACHE, '低：构建配置删除即可', ['删除 desugar 依赖与 coreLibraryDesugaring 配置']) },
+  { match: 'com.caverock', classification: cls('partial', '内置第三方表（androidsvg）', [cand('ArkUI Image(svg)', 'arkts', 'SVG 显示可走 Image 资源')], ['OHPM 无 Androidsvg 等价包'], APACHE, 'SVG 渲染细节有差异', ['把 SVG 渲染改为 Image + 资源或自研解析']) },
+  { match: 'com.github.bumptech.glide', classification: cls('none', '内置第三方表（glide）', [cand('ArkUI Image + 自研图片加载', 'arkts', '图片加载/缓存需重写')], ['OHPM 无 Glide 等价包'], APACHE, '图片加载器需重写', ['把 Glide 加载改为 ArkUI Image + 自研缓存']) },
+  { match: 'com.github.qoqa', classification: cls('none', '内置第三方表（glide-svg）', [cand('ArkUI Image(svg)', 'arkts', '复用图像加载改造')], ['依赖 Glide，无 OHPM 等价'], APACHE, '随 Glide 替换一起处理', ['删除该依赖；SVG 走 Image 资源']) },
+  { match: 'com.github.Moriafly', classification: cls('none', '内置第三方表（LyricViewX）', [cand('自研歌词组件', 'self-built', '歌词滚动/高亮需重写')], ['OHPM 无 LyricViewX 等价包'], { name: 'MIT', risk: 'low' }, 'UI 组件需重写', ['按 ArkUI 自研歌词滚动组件']) },
+  { match: 'com.github.jenly1314', classification: cls('partial', '内置第三方表（zxing-lite）', [cand('@kit.ScanKit', 'system', '扫码有系统能力')], ['扫码可映射系统能力；生成二维码需自研'], APACHE, '扫码/生成能力部分覆盖', ['把扫码改为 ScanKit；二维码生成自研']) },
+  { match: 'com.github.liuyueyi', classification: cls('partial', '内置第三方表（quick-transfer）', [cand('自研转写工具', 'self-built', '中文转写逻辑可手写')], ['OHPM 无等价包'], APACHE, '转换表/算法需手写', ['把中文转换逻辑改为自研工具函数']) },
+  { match: 'com.github.michaellee123', classification: cls('none', '内置第三方表（LiveEventBus）', [cand('自研事件总线', 'self-built', '发布订阅可手写')], ['OHPM 无 LiveEventBus 等价包'], APACHE, '事件总线需自研', ['用 EventHub/自研发布订阅替换']) },
+  { match: 'com.github.skydoves', classification: cls('none', '内置第三方表（colorpicker-compose）', [cand('ArkUI 取色组件', 'arkts', '取色 UI 需重写')], ['OHPM 无该 Compose 组件等价包'], APACHE, 'UI 组件需重写', ['按 ArkUI 自研取色组件']) },
+  { match: 'com.google.accompanist', classification: cls('none', '内置第三方表（accompanist）', [cand('ArkUI 对应能力', 'arkts', 'Compose 辅助库无等价')], ['OHPM 无 Accompanist 等价包'], APACHE, 'UI/权限辅助需重写', ['按功能逐个改为 ArkUI/系统 API']) },
+  { match: 'com.google.android.flexbox', classification: cls('none', '内置第三方表（flexbox）', [cand('ArkUI Flex', 'arkts', '弹性布局按 ArkUI 重写')], ['OHPM 无 Flexbox 等价包'], APACHE, '布局重写', ['把 FlexboxLayout 改为 ArkUI Flex 布局']) },
+  { match: 'com.google.protobuf', classification: cls('none', '内置第三方表（protobuf）', [cand('自研序列化', 'self-built', 'protobuf codegen 不可迁移')], ['OHPM 无 protobuf-javalite 等价包'], APACHE, '序列化代码生成器需替换', ['把 protobuf DTO 改为手写序列化或 JSON']) },
+  { match: 'com.jakewharton.timber', classification: cls('partial', '内置第三方表（timber）', [cand('hilog + 自研封装', 'system', '日志 API 可映射')], ['日志门面可映射到 hilog'], APACHE, '日志封装可机械替换', ['把 Timber 调用替换为 hilog 封装']) },
+  { match: 'com.jaredrummler', classification: cls('none', '内置第三方表（colorpicker）', [cand('ArkUI 取色组件', 'arkts', '取色 UI 重写')], ['OHPM 无该取色组件等价包'], APACHE, 'UI 组件需重写', ['按 ArkUI 自研取色组件']) },
+  { match: 'com.jayway.jsonpath', classification: cls('none', '内置第三方表（jsonpath）', [cand('自研 JSONPath', 'self-built', '路径查询可手写')], ['OHPM 无 JsonPath 等价包'], APACHE, 'JSONPath 语法需自研子集', ['把常用 JSONPath 查询改为手写取值']) },
+  { match: 'com.louiscad.splitties', classification: cls('none', '内置第三方表（splitties）', [cand('删除/自研 Android 工具', 'none', 'Android 专用工具集')], ['OHPM 无 Splitties 等价包'], APACHE, 'Android 专属工具，需删除或重写', ['把用到的工具函数改为系统 API/自研']) },
+  { match: 'com.materialkolor', classification: cls('none', '内置第三方表（material-kolor）', [cand('ArkUI 主题色', 'arkts', '动态取色按 ArkUI 重写')], ['OHPM 无 MaterialKolor 等价包'], APACHE, '主题算法需自研', ['按设计规范自研主题色生成']) },
+  { match: 'com.mikepenz', classification: cls('none', '内置第三方表（aboutlibraries）', [cand('自研关于页', 'self-built', '许可证列表静态生成')], ['OHPM 无该库等价包'], APACHE, '关于页需自研', ['静态生成依赖许可证列表页面']) },
+  { match: 'dev.chrisbanes.haze', classification: cls('none', '内置第三方表（haze）', [cand('ArkUI 模糊效果', 'arkts', '背景模糊按 ArkUI 实现')], ['OHPM 无 Haze 等价包'], APACHE, '模糊/组合效果需重写', ['用 ArkUI 模糊/backdrop 能力实现']) },
+  { match: 'io.coil-kt', classification: cls('none', '内置第三方表（coil）', [cand('ArkUI Image + 自研加载', 'arkts', 'Coil 图片管线需重写')], ['OHPM 无 Coil 等价包'], APACHE, '图片加载/缓存需重写', ['把 AsyncImage 改为 Image + 自研加载缓存']) },
+  { match: 'io.github.feice11', classification: cls('none', '内置第三方表（mochi）', [cand('ArkUI 自研组件', 'arkts', 'Compose UI 库')], ['OHPM 无该 Compose UI 库等价包'], APACHE, 'UI 组件重写', ['按设计自研 ArkUI 组件']) },
+  { match: 'io.github.kyant0', classification: cls('none', '内置第三方表（kyant）', [cand('ArkUI 自研组件', 'arkts', 'Compose UI 库')], ['OHPM 无该 Compose UI 库等价包'], APACHE, 'UI 组件重写', ['按设计自研 ArkUI 组件']) },
+  { match: 'io.insert-koin', classification: cls('partial', '内置第三方表（koin）', [cand('自研 DI/Ability 注入', 'self-built', 'get/inject 可收窄为显式构造')], ['OHPM 无 Koin 等价包；DI 可手写'], APACHE, 'DI 注册/作用域需重写', ['把 module 注册改为显式工厂/单例', '把 koinInject/koinViewModel 改为构造注入']) },
+  { match: 'org.koin', classification: cls('partial', '内置第三方表（koin）', [cand('自研 DI/Ability 注入', 'self-built', 'get/inject 可收窄为显式构造')], ['OHPM 无 Koin 等价包；DI 可手写'], APACHE, 'DI 注册/作用域需重写', ['把 module 注册改为显式工厂/单例']) },
+  { match: 'io.ktor', classification: cls('none', '内置第三方表（ktor）', [cand('@ohos.net.http / rcp', 'system', 'HTTP 客户端可替换；服务端无对应')], ['OHPM 无 Ktor 等价包'], APACHE, '客户端可替换，服务端需自研', ['把 Ktor client 调用改为 @ohos.net.http/rcp', 'Ktor server 代码评估删除/自研']) },
+  { match: 'io.noties.markwon', classification: cls('none', '内置第三方表（markwon）', [cand('自研 Markdown 渲染', 'self-built', '富文本按 ArkUI 自研')], ['OHPM 无 Markwon 等价包'], APACHE, 'Markdown 渲染需自研', ['把 Markdown 渲染改为自研解析 + ArkUI 富文本']) },
+  { match: 'me.saket.telephoto', classification: cls('none', '内置第三方表（telephoto）', [cand('ArkUI 图片缩放', 'arkts', '缩放/拖拽需重写')], ['OHPM 无 Telephoto 等价包'], APACHE, '手势/缩放组件重写', ['用 ArkUI 手势 + Image 实现缩放查看']) },
+  { match: 'me.zhanghai.android.libarchive', classification: cls('none', '内置第三方表（libarchive）', [cand('自研解压', 'self-built', '归档格式支持需实现')], ['OHPM 无 libarchive 等价包'], APACHE, '解压格式支持需自研', ['把压缩包读取改为自研/系统解压能力']) },
+  { match: 'me.ag2s', classification: cls('none', '内置第三方表（markdown 渲染）', [cand('自研 Markdown 渲染', 'self-built', '按使用点重写')], ['OHPM 无该 Markdown 组件等价包'], APACHE, '渲染组件需重写', ['把 Markdown 组件改为自研 ArkUI 渲染']) },
+  { match: 'org.apache.commons', classification: cls('partial', '内置第三方表（commons）', [cand('自研/系统工具', 'self-built', '常用字符串/文本工具可手写')], ['OHPM 无 Commons 等价包'], APACHE, '工具函数逐个替换', ['把 StringUtils/文本工具调用替换为自研函数']) },
+  { match: 'org.jetbrains.kotlinx:kotlinx-datetime', classification: cls('partial', '内置第三方表（kotlinx-datetime）', [cand('Date/Intl/自研', 'system', '时间类型可映射')], ['OHPM 无 kotlinx-datetime 等价包'], APACHE, '时区/格式化语义需确认', ['把 Instant/LocalDate 用法改为 Date/Intl']) },
+  { match: 'org.jetbrains.markdown', classification: cls('none', '内置第三方表（markdown-jvm）', [cand('自研 Markdown 解析', 'self-built', '按使用面实现子集')], ['OHPM 无 markdown-jvm 等价包'], APACHE, 'Markdown 解析需自研', ['把 markdown 解析改为自研子集']) },
+  { match: 'org.mozilla', classification: cls('none', '内置第三方表（rhino/javascript）', [cand('自研 JS 执行/替换', 'self-built', '无 JS 引擎等价包')], ['OHPM 无 Rhino 等价包'], { name: 'MPL-2.0', risk: 'medium' }, '脚本引擎不可直接迁移', ['评估脚本是否可静态化；否则自研/移除', '许可证需复核（MPL-2.0）']) },
+  { match: 'org.robolectric', classification: cls('none', '内置第三方表（robolectric）', [cand('ohos 测试框架', 'system', '测试代码按目标框架重写')], ['Robolectric 是 Android 测试专用'], { name: 'MIT', risk: 'low' }, '测试专用，主包无需迁移', ['主包移除测试依赖；需要时用 ohos 测试框架重写']) },
+  { match: 'org.json', classification: cls('partial', '内置第三方表（org.json）', [cand('@ohos.util.json', 'system', 'JSON 解析/序列化可映射')], ['JSON API 语义相近，可逐点替换'], { name: 'JSON', risk: 'low' }, 'API 逐点替换', ['把 JSONObject/JSONArray 改为 @ohos.util.json']) },
+  { match: 'org.xmlpull', classification: cls('partial', '内置第三方表（xmlpull）', [cand('@ohos.xml', 'system', 'XML 解析可映射')], ['解析器 API 不同'], { name: 'Apache-2.0', risk: 'low' }, '解析器逐点替换', ['把 XmlPullParser 改为 @ohos.xml']) },
+  { match: 'org.w3c.dom', classification: cls('partial', '内置第三方表（DOM）', [cand('@ohos.xml', 'system', 'DOM 解析有系统能力')], ['DOM API 差异需适配'], { name: 'W3C', risk: 'low' }, 'DOM 操作需适配', ['把 org.w3c.dom 用法改为 @ohos.xml DOM']) },
+  { match: 'kotlinx.parcelize', classification: cls('partial', '内置第三方表（parcelize）', [cand('自研序列化', 'self-built', 'Parcelable 生成代码需重写')], ['OHPM 无 Parcelize 等价包'], APACHE, '生成代码不可迁移', ['把 @Parcelize 改为手写序列化']) },
+  { match: 'org.intellij.lang', classification: cls('auto', '内置第三方表（annotations）', [cand('删除（注解）', 'none', '注解无运行时语义')], ['仅编译期注解'], APACHE, '低：删除注解即可', ['删除 import 与注解']) },
+  { match: 'org.chromium.net', classification: cls('none', '内置第三方表（cronet）', [cand('@ohos.net.http / rcp', 'system', '网络请求可替换')], ['OHPM 无 Cronet 等价包'], APACHE, '网络栈替换', ['把 Cronet 调用改为系统网络 API']) },
+  { match: 'com.google.zxing', classification: cls('partial', '内置第三方表（zxing）', [cand('@kit.ScanKit', 'system', '扫码有系统能力')], ['扫码可映射；生成需自研'], APACHE, '扫码/生成能力部分覆盖', ['把扫码改为 ScanKit；二维码生成自研']) },
+  { match: 'com.jeremyliao', classification: cls('none', '内置第三方表（LiveEventBus）', [cand('EventHub/自研', 'system', '发布订阅可替换')], ['OHPM 无 LiveEventBus 等价包'], APACHE, '事件总线需重写', ['用 EventHub/自研发布订阅替换']) },
+  { match: 'top.yukonga', classification: cls('none', '内置第三方表（miuix）', [cand('ArkUI 自研组件', 'arkts', 'Compose UI 库')], ['OHPM 无 miuix 等价包'], APACHE, 'UI 组件重写', ['按设计自研 ArkUI 组件']) },
+  { match: 'ui.feice.mochi', classification: cls('none', '内置第三方表（mochi）', [cand('ArkUI 自研组件', 'arkts', 'Compose UI 库')], ['OHPM 无 mochi 等价包'], APACHE, 'UI 组件重写', ['按设计自研 ArkUI 组件']) },
+  { match: 'sh.calvin.reorderable', classification: cls('none', '内置第三方表（reorderable）', [cand('ArkUI 拖拽排序', 'arkts', '拖拽排序需重写')], ['OHPM 无 Reorderable 等价包'], APACHE, '拖拽交互需重写', ['用 ArkUI 拖拽/列表手势实现']) },
+  { match: 'okio', classification: cls('none', '内置第三方表（okio）', [cand('@ohos.file.fs/stream', 'system', 'IO 流可映射')], ['OHPM 无 Okio 等价包'], APACHE, 'IO 抽象需重写', ['把 Okio Source/Sink 改为 fileIo/流']) },
+  { match: 'splitties', classification: cls('none', '内置第三方表（splitties）', [cand('删除/自研', 'none', 'Android 专用工具集')], ['OHPM 无 Splitties 等价包'], APACHE, 'Android 专属工具需删除/重写', ['把用到的工具函数改为系统 API/自研']) },
+  { match: 'timber', classification: cls('partial', '内置第三方表（timber）', [cand('hilog 封装', 'system', '日志 API 可映射')], ['日志门面可映射'], APACHE, '日志封装可机械替换', ['把 Timber 调用改为 hilog 封装']) },
+  { match: 'coil3', classification: cls('none', '内置第三方表（coil）', [cand('ArkUI Image + 自研加载', 'arkts', 'Coil 图片管线需重写')], ['OHPM 无 Coil 等价包'], APACHE, '图片加载/缓存需重写', ['把 AsyncImage 改为 Image + 自研加载缓存']) },
+  { match: 'com.kyant', classification: cls('none', '内置第三方表（kyant）', [cand('ArkUI 自研组件', 'arkts', 'Compose UI 库')], ['OHPM 无该 Compose UI 库等价包'], APACHE, 'UI 组件重写', ['按设计自研 ArkUI 组件']) },
+  { match: 'com.bumptech.glide', classification: cls('none', '内置第三方表（glide）', [cand('ArkUI Image + 自研图片加载', 'arkts', '图片加载/缓存需重写')], ['OHPM 无 Glide 等价包'], APACHE, '图片加载器需重写', ['把 Glide 加载改为 ArkUI Image + 自研缓存']) },
+  { match: 'com.google.mlkit', classification: cls('partial', '内置第三方表（ML Kit）', [cand('@kit.CoreVisionKit / AI Kit', 'system', '文字识别/人脸等有系统能力')], ['ML Kit 无 OHPM 等价包；部分能力有系统替代'], APACHE, '模型/能力需逐项映射', ['按使用能力改用 Core Vision/AI Kit；无替代则自研']) },
+  { match: 'com.google.android', classification: cls('none', '内置第三方表（Android-only）', [cand('ArkUI/系统 API 重写', 'arkts', 'Android 专属，无 OHPM 等价')], ['OHPM 无该 Android 库等价包'], APACHE, 'Android 专属组件需重写', ['按使用点改为 ArkUI/系统 API；无用时删除']) },
+  { match: 'com.king.camera', classification: cls('partial', '内置第三方表（CameraX 封装）', [cand('@ohos.multimedia.camera', 'system', '相机采集有系统能力')], ['相机能力可系统实现，封装 API 需重写'], APACHE, '相机控制/预览需重写', ['把相机封装改为系统 camera 能力']) },
+  { match: 'com.king.zxing', classification: cls('partial', '内置第三方表（zxing）', [cand('@kit.ScanKit', 'system', '扫码有系统能力')], ['扫码可映射；生成需自研'], APACHE, '扫码/生成能力部分覆盖', ['把扫码改为 ScanKit；二维码生成自研']) },
+  { match: 'ai.onnxruntime', classification: cls('none', '内置第三方表（ONNX Runtime）', [cand('自研推理/云侧推理', 'self-built', '端侧推理需自研或系统 AI Kit')], ['OHPM 无 ONNX Runtime 等价包'], { name: 'MIT', risk: 'low' }, '推理运行时不可直接迁移', ['评估模型能否用系统 AI Kit；否则自研/云侧']) },
+  { match: 'me.zhanghai.android', classification: cls('none', '内置第三方表（libarchive）', [cand('自研解压', 'self-built', '归档格式支持需实现')], ['OHPM 无 libarchive 等价包'], APACHE, '解压格式支持需自研', ['把压缩包读取改为自研/系统解压能力']) },
+  { match: 'org.seimicrawler', classification: cls('none', '内置第三方表（JsoupXpath）', [cand('自研 XPath/选择器', 'self-built', '依赖 jsoup 解析结果')], ['OHPM 无 JsoupXpath 等价包'], APACHE, 'XPath 选择器需自研', ['把 XPath 查询改为手写选择器逻辑']) },
+  { match: 'org.chromium', classification: cls('none', '内置第三方表（chromium/cronet）', [cand('@ohos.net.http / rcp', 'system', '网络请求可替换')], ['OHPM 无 Cronet/Chromium 等价包'], APACHE, '网络栈替换', ['把 Cronet/Chromium 调用改为系统网络 API']) },
+  { match: 'kotlinx.datetime', classification: cls('partial', '内置第三方表（kotlinx-datetime）', [cand('Date/Intl/自研', 'system', '时间类型可映射')], ['OHPM 无 kotlinx-datetime 等价包'], APACHE, '时区/格式化语义需确认', ['把 Instant/LocalDate 用法改为 Date/Intl']) },
+  { match: 'org.jetbrains:markdown', classification: cls('none', '内置第三方表（markdown-jvm）', [cand('自研 Markdown 解析', 'self-built', '按使用面实现子集')], ['OHPM 无 markdown-jvm 等价包'], APACHE, 'Markdown 解析需自研', ['把 markdown 解析改为自研子集']) },
+  { match: 'org.intellij.markdown', classification: cls('none', '内置第三方表（intellij markdown）', [cand('自研 Markdown 解析', 'self-built', '按使用面实现子集')], ['OHPM 无该 Markdown 解析库等价包'], APACHE, 'Markdown 解析需自研', ['把 markdown 解析改为自研子集']) },
+  { match: 'com.github', classification: cls('manual', '内置第三方表（GitHub 未收录）', [], ['GitHub 第三方库未收录，无法确定性判定'], { name: 'unknown', risk: 'unknown' }, '需人工确认替换路径', ['确认该库能力与许可证；无等价则标 none/blocked']) },
+];
+
+function classifyThirdParty(form: string): KnowledgeClassification | null {
+  let best: { match: string; classification: KnowledgeClassification } | null = null;
+  for (const rule of THIRD_PARTY_RULES) {
+    if ((form === rule.match || form.startsWith(rule.match + ':') || form.startsWith(rule.match + '.') || form.startsWith(rule.match + '-')) && (best === null || rule.match.length > best.match.length)) best = rule;
+  }
+  return best === null ? null : best.classification;
+}
+
+function classifyByKnowledge(id: string): KnowledgeClassification | null {
+  const form = id.replace(/^import:/, '');
+  const group = form.split(':')[0];
+  if (group === 'androidx' || group.startsWith('androidx.')) return classifyAndroidx(group);
+  if (group === 'android' || group.startsWith('android.')) return classifyPlatform(group);
+  if (group === 'com.android.support' || group.startsWith('com.android.support.')) {
+    return cls('none', '内置平台表（support）', [cand('删除/改 ArkUI', 'none', '旧 support 库')], ['Android support 库无 HarmonyOS 对应'], { name: 'Apache-2.0', risk: 'low' }, '旧库引用需清理', ['删除 support 依赖与 import；功能缺失处按 ArkUI 重写']);
+  }
+  return classifyThirdParty(form);
+}
 
 interface GradleDependency {
   coordinate: string;
@@ -399,6 +639,8 @@ interface WorkItem {
   artifact: string;
   status: Status;
   label: string;
+  /** 确定性归类依据（内置映射表/AndroidX/平台/第三方/未收录），供人工审计 */
+  classifiedBy: string;
   versions: string[];
   candidates: Candidate[];
   evidence: string[];
@@ -688,7 +930,15 @@ interface SourceImport {
   simpleName: string;
 }
 
-const JDK_ROOTS = new Set(['java', 'javax', 'dalvik']);
+const JDK_PREFIXES = ['java.', 'javax.', 'dalvik.', 'jdk.', 'sun.', 'com.sun.', 'org.xml.sax', 'org.w3c.dom', 'org.ietf'];
+
+function isJdkImport(fqn: string): boolean {
+  for (const prefix of JDK_PREFIXES) {
+    const bare = prefix.endsWith('.') ? prefix.slice(0, -1) : prefix;
+    if (fqn === bare || fqn.startsWith(prefix)) return true;
+  }
+  return false;
+}
 
 function unknownImportPrefix(segments: string[]): string {
   if (segments[0] === 'android') return segments.length >= 3 ? 'android.' + segments[1] : 'android';
@@ -728,7 +978,7 @@ function scanImports(root: string, files: string[]): { imports: SourceImport[]; 
       if (match === null) continue;
       const fqn = match[1];
       const segments = fqn.split('.');
-      if (JDK_ROOTS.has(segments[0])) continue;
+      if (isJdkImport(fqn)) continue;
       if (isOwnImport(fqn, own)) continue;
       const simpleName = segments[segments.length - 1];
       const entry = matchCatalog(fqn, true);
@@ -800,10 +1050,38 @@ function emptyUsage(): WorkItem['usage'] {
   return { files: 0, importLines: 0, usageLines: 0, sampleFiles: [], sites: [] };
 }
 
+function buildClassifiedWork(id: string): WorkItem {
+  const parts = splitId(id);
+  const knowledge = classifyByKnowledge(id);
+  const status: Status = knowledge === null ? 'manual' : knowledge.status;
+  return {
+    id,
+    group: parts.group,
+    artifact: parts.artifact,
+    status,
+    label: STATUS_LABEL[status],
+    classifiedBy: knowledge === null ? '未收录（无确定性归类）' : knowledge.by,
+    versions: [],
+    candidates: knowledge === null ? [] : knowledge.candidates.map((candidate) => ({ ...candidate })),
+    evidence: knowledge === null
+      ? [id.startsWith('import:') ? '源码 import 未收录（离线映射无此依赖）' : 'Gradle 坐标未收录（离线映射无此依赖）']
+      : knowledge.evidence.slice(),
+    license: knowledge === null ? { name: 'unknown', risk: 'unknown' } : { ...knowledge.license },
+    risk: knowledge === null ? '无法从离线映射判定替换路径；需人工评估是否可转' : knowledge.risk,
+    agentAction: knowledge === null
+      ? ['确认该依赖能否用系统 API/自研替代；无等价则改判 none 并排除出机械替换']
+      : knowledge.actions.slice(),
+    blocked: false,
+    blockedReason: null,
+    usage: emptyUsage(),
+    gradleRefs: [],
+    importRefs: [],
+  };
+}
+
 function ensureWork(items: Map<string, WorkItem>, id: string, entry: CatalogEntry | null): WorkItem {
   const existing = items.get(id);
   if (existing !== undefined) return existing;
-  const parts = splitId(id);
   const item: WorkItem = entry !== null
     ? {
         id: entry.id,
@@ -811,36 +1089,20 @@ function ensureWork(items: Map<string, WorkItem>, id: string, entry: CatalogEntr
         artifact: splitId(entry.id).artifact,
         status: entry.status,
         label: STATUS_LABEL[entry.status],
+        classifiedBy: '内置映射表',
         versions: [],
         candidates: entry.candidates.map((candidate) => ({ ...candidate })),
         evidence: entry.evidence.slice(),
         license: { ...entry.license },
         risk: entry.risk,
-        agentAction: entry.status === 'manual' ? (entry.manualAction ? entry.manualAction.slice() : ['按使用点手写替换（当前无更细的离线方案）']) : [],
+        agentAction: entry.manualAction === undefined ? [] : entry.manualAction.slice(),
         blocked: entry.blocked === true,
         blockedReason: entry.blockedReason ?? null,
         usage: emptyUsage(),
         gradleRefs: [],
         importRefs: [],
       }
-    : {
-        id,
-        group: parts.group,
-        artifact: parts.artifact,
-        status: 'manual',
-        label: STATUS_LABEL.manual,
-        versions: [],
-        candidates: [],
-        evidence: [id.startsWith('import:') ? '源码 import 未收录（离线映射无此依赖）' : 'Gradle 坐标未收录（离线映射无此依赖）'],
-        license: { name: 'unknown', risk: 'unknown' },
-        risk: '无法从离线映射判定替换路径；需人工评估是否可转',
-        agentAction: ['确认该依赖能否用系统 API/自研替代；无等价则改判 none 并排除出机械替换'],
-        blocked: false,
-        blockedReason: null,
-        usage: emptyUsage(),
-        gradleRefs: [],
-        importRefs: [],
-      };
+    : buildClassifiedWork(id);
   items.set(id, item);
   return item;
 }
@@ -979,8 +1241,12 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
     byStatus[item.status]++;
     usageLines += item.usage.usageLines;
     if (item.blocked) blocked++;
-    if (item.status === 'manual' && item.agentAction.length === 0) {
-      item.agentAction.push('按使用点手写替换（' + item.usage.files + ' 文件 / ' + item.usage.importLines + ' import 行 / ' + item.usage.usageLines + ' 使用行）');
+    if (item.agentAction.length === 0) {
+      const usage = '（' + item.usage.files + ' 文件 / ' + item.usage.importLines + ' import 行 / ' + item.usage.usageLines + ' 使用行）';
+      if (item.status === 'auto') item.agentAction.push('删除该依赖与初始化调用，确认转写后代码不再引用' + usage);
+      else if (item.status === 'partial') item.agentAction.push('按使用点逐处替换为 Harmony 候选（先 import 后调用点）' + usage);
+      else if (item.status === 'none') item.agentAction.push('无 OHPM 等价：按使用点重写，不能包级替换' + usage);
+      else item.agentAction.push('人工评估替换路径；无等价则改判 none' + usage);
     }
   }
   return {

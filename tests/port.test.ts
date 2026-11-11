@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -458,6 +458,135 @@ test('fidelity schema：显式 items/field 后按真实值比较（1 vs 2 → FA
   assert.equal(metrics.sameItems, 0);
   assert.equal(metrics.totalItems, 1);
 });
+
+function writeFakeTranscribe(sandbox: string): void {
+  const file = join(sandbox, 'cli', 'transcribe-pack.ts');
+  const lines: string[] = [
+    "import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    "const argv = process.argv.slice(2);",
+    "const get = (key: string): string | null => { const i = argv.indexOf(key); return i >= 0 ? argv[i + 1] : null; };",
+    "const out = get('--out');",
+    "const closure = get('--closure');",
+    "if (out === null || closure === null) { process.stderr.write('missing args'); process.exit(2); }",
+    "const bad = closure.includes('bad') || readdirSync(closure).includes('bad.kt');",
+    "if (bad) { process.stderr.write('bad input'); process.exit(1); }",
+    "mkdirSync(out, { recursive: true });",
+    "const counts = { auto: 3, agent: 2, blocked: 1, agentSlots: 2, autoLines: 10, agentLines: 4, blockedLines: 2 };",
+    "const task = { schemaVersion: 1, editPlan: { counts }, manualPoints: ['a', 'b'] };",
+    "mkdirSync('calls', { recursive: true });",
+    "writeFileSync(join('calls', 'transcribe-pack.json'), JSON.stringify({ argv }));",
+    "writeFileSync(join(out, 'transcription-task.json'), JSON.stringify(task, null, 2) + '\\n');",
+    "writeFileSync(join(out, 'prompt.md'), '# prompt\\n');",
+    "process.stdout.write(JSON.stringify(task));",
+  ];
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+}
+
+test('transcribe-pack 默认关闭：不生成报告字段、不 spawn 工具', (t) => {
+  const sandbox = makeSandbox(t);
+  writeFakeTranscribe(sandbox);
+  const res = runPort(
+    ['--case', 'case', '--stages', 'fidelity', '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json'), '--json'],
+    sandbox,
+    join(sandbox, 'cli', 'port.ts'),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = readJson(join(sandbox, 'r.json'));
+  assert.equal('transcription' in report, false);
+  assert.equal(existsSync(join(sandbox, 'calls', 'transcribe-pack.json')), false);
+});
+
+test('transcribe-pack 开启：生成 task/prompt，report.transcription counts 正确且同步 --json', (t) => {
+  const sandbox = makeSandbox(t);
+  writeFakeTranscribe(sandbox);
+  writeFileSync(join(sandbox, 'src', 'sample.kt'), 'fun main() {}\n', 'utf8');
+  const out = join(sandbox, 'transcription');
+  const res = runPort(
+    ['--case', 'case', '--stages', 'fidelity', '--src', 'src', '--transcribe-pack', '--transcribe-out', out,
+      '--logs', join(sandbox, 'logs'), '--report', join(sandbox, 'r.json'), '--json'],
+    sandbox,
+    join(sandbox, 'cli', 'port.ts'),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const fileReport = readJson(join(sandbox, 'r.json'));
+  const stdoutReport = JSON.parse(res.stdout) as Record<string, unknown>;
+  assert.deepEqual(stdoutReport, fileReport, '--json 应与报告文件一致');
+  const transcription = fileReport.transcription as Record<string, unknown>;
+  assert.equal(transcription.enabled, true);
+  assert.equal(String(transcription.taskPath).endsWith('transcription-task.json'), true);
+  assert.equal(String(transcription.promptPath).endsWith('prompt.md'), true);
+  assert.deepEqual(transcription.counts, { auto: 3, agent: 2, blocked: 1, agentSlots: 2 });
+  assert.ok(existsSync(join(out, 'transcription-task.json')));
+  assert.ok(existsSync(join(out, 'prompt.md')));
+  const call = readJson(join(sandbox, 'calls', 'transcribe-pack.json')) as { argv: string[] };
+  assert.equal(call.argv[call.argv.indexOf('--closure') + 1], join(sandbox, 'src'));
+});
+
+test('transcribe-pack 失败 fail-closed：缺 closure / 坏输入 → exit 1', (t) => {
+  const sandbox = makeSandbox(t);
+  writeFakeTranscribe(sandbox);
+  const missing = runPort(
+    ['--case', 'case', '--stages', 'fidelity', '--src', 'missing', '--transcribe-pack',
+      '--logs', join(sandbox, 'logs1'), '--report', join(sandbox, 'r1.json')],
+    sandbox,
+    join(sandbox, 'cli', 'port.ts'),
+  );
+  assert.equal(missing.code, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /转录任务生成失败/);
+
+  mkdirSync(join(sandbox, 'bad'), { recursive: true });
+  writeFileSync(join(sandbox, 'bad', 'bad.kt'), 'fun bad() {}\n', 'utf8');
+  const bad = runPort(
+    ['--case', 'case', '--stages', 'fidelity', '--src', 'bad', '--transcribe-pack',
+      '--logs', join(sandbox, 'logs2'), '--report', join(sandbox, 'r2.json')],
+    sandbox,
+    join(sandbox, 'cli', 'port.ts'),
+  );
+  assert.equal(bad.code, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /转录任务生成失败/);
+});
+
+test('transcribe-pack 确定性：两次 task/prompt/counts 相同；不改源码', (t) => {
+  const sandbox = makeSandbox(t);
+  writeFakeTranscribe(sandbox);
+  writeFileSync(join(sandbox, 'src', 'sample.kt'), 'fun main() {}\n', 'utf8');
+  const out = join(sandbox, 'transcription');
+  const runOnce = (report: string): string => {
+    const res = runPort(
+      ['--case', 'case', '--stages', 'fidelity', '--src', 'src', '--transcribe-pack', '--transcribe-out', out,
+        '--logs', join(sandbox, 'logs'), '--report', join(sandbox, report), '--json'],
+      sandbox,
+      join(sandbox, 'cli', 'port.ts'),
+    );
+    assert.equal(res.code, 0, res.stdout + res.stderr);
+    return res.stdout;
+  };
+  const first = runOnce('r1.json');
+  const task1 = readFileSync(join(out, 'transcription-task.json'), 'utf8');
+  const prompt1 = readFileSync(join(out, 'prompt.md'), 'utf8');
+  const sourceHash1 = JSON.stringify(readdirSnapshot(join(sandbox, 'src')));
+  const second = runOnce('r2.json');
+  assert.equal(readFileSync(join(out, 'transcription-task.json'), 'utf8'), task1);
+  assert.equal(readFileSync(join(out, 'prompt.md'), 'utf8'), prompt1);
+  assert.equal(JSON.stringify(readdirSnapshot(join(sandbox, 'src'))), sourceHash1, '不应修改源码目录');
+  const r1 = JSON.parse(first) as Record<string, unknown>;
+  const r2 = JSON.parse(second) as Record<string, unknown>;
+  assert.deepEqual(r1.transcription, r2.transcription);
+});
+
+function readdirSnapshot(dir: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      for (const [child, content] of Object.entries(readdirSnapshot(path))) result[entry.name + '/' + child] = content;
+    } else {
+      result[entry.name] = readFileSync(path, 'utf8');
+    }
+  }
+  return result;
+}
 
 // ---------------------------------------------------------------------------
 // 全链参数映射：假子工具记录 argv/env，验证「不复制逻辑、只 spawn」

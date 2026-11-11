@@ -232,7 +232,8 @@ test('dependency-advisor：Gradle + version catalog + imports → 工作单状�
     const coroutines = find(worklist, 'org.jetbrains.kotlinx:kotlinx-coroutines');
     assert.equal(coroutines.status, 'partial');
     assert.deepEqual(coroutines.versions, ['1.11.0']);
-    assert.equal(coroutines.agentAction.length, 0);
+    assert.ok(coroutines.agentAction.length >= 1, 'partial 也要给最小 agentAction');
+    assert.ok(worklist.dependencies.every((dep) => dep.agentAction.length > 0), '每一项都必须有 agentAction');
 
     const annotation = find(worklist, 'androidx.annotation');
     assert.equal(annotation.status, 'auto');
@@ -361,11 +362,13 @@ test('dependency-advisor：手动依赖拆 agentAction（最小待办）+ blocke
 
     const worklist = JSON.parse(first.stdout) as Worklist;
     const immutable = find(worklist, 'org.jetbrains.kotlinx:kotlinx-collections-immutable');
-    assert.equal(immutable.status, 'manual');
+    assert.equal(immutable.status, 'none');
+    assert.equal(immutable.label, '无等价');
     assert.equal(immutable.blocked, false);
     assert.equal(immutable.agentAction.length >= 2, true);
     assert.match(immutable.agentAction.join(' '), /PersistentList/);
     assert.ok(immutable.usage.usageLines >= 1);
+    assert.equal(immutable.classifiedBy, '内置映射表');
   } finally {
     cleanup(root, out1, out2);
   }
@@ -411,6 +414,97 @@ test('dependency-advisor：Groovy build.gradle 也能解析，且 --out 之外�
   }
 });
 
+test('dependency-advisor：确定性归类（AndroidX/平台→none/partial，未知才 manual，JDK 剔除）', () => {
+  const root = fixture({
+    'app/build.gradle.kts': [
+      'dependencies {',
+      "    implementation 'androidx.media3:media3-exoplayer:1.4.0'",
+      "    implementation 'androidx.navigation:navigation-fragment:2.7.0'",
+      "    implementation 'org.robolectric:robolectric:4.11.0'",
+      "    implementation 'io.insert-koin:koin-core:3.5.0'",
+      "    implementation 'com.bumptech.glide:glide:4.16.0'",
+      "    implementation 'androidx.work:work-runtime:2.9.0'",
+      "    implementation 'com.acme:unknown-lib:9.9.9'",
+      '}',
+      '',
+    ].join('\n'),
+    'app/src/main/java/com/demo/Use.kt': [
+      'package com.demo',
+      '',
+      'import android.os.Bundle',
+      'import android.widget.TextView',
+      'import androidx.media3.exoplayer.ExoPlayer',
+      'import org.robolectric.RuntimeEnvironment',
+      'import org.koin.core.Koin',
+      'import com.bumptech.glide.Glide',
+      'import java.util.List',
+      'import javax.annotation.Nullable',
+      '',
+      'class Use {',
+      '    val bundle: Bundle? = null',
+      '    val text: TextView? = null',
+      '    val player: ExoPlayer? = null',
+      '    fun f(@Nullable items: List<String>) = items.size',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  const out = join(tmpdir(), 'dep-advisor-classify-' + process.pid);
+  cleanup(out);
+  try {
+    const worklist = worklistOf(run(['--root', root, '--out', out, '--json']));
+    const media3 = find(worklist, 'androidx.media3:media3-exoplayer');
+    assert.equal(media3.status, 'none');
+    assert.match(media3.classifiedBy, /AndroidX/);
+    assert.ok(media3.candidates.some((candidate) => candidate.name.includes('AVPlayer')));
+    assert.equal(media3.blocked, false);
+    assert.ok(media3.agentAction.length > 0);
+
+    const media3Import = find(worklist, 'import:androidx.media3');
+    assert.equal(media3Import.status, 'none');
+    assert.ok(media3Import.usage.files >= 1);
+
+    const navigation = find(worklist, 'androidx.navigation:navigation-fragment');
+    assert.equal(navigation.status, 'none');
+    assert.ok(navigation.candidates.some((candidate) => candidate.name.includes('Router') || candidate.name.includes('Navigation')));
+
+    const robolectric = find(worklist, 'org.robolectric:robolectric');
+    assert.equal(robolectric.status, 'none');
+    assert.ok(find(worklist, 'import:org.robolectric').usage.files >= 1);
+
+    const koin = find(worklist, 'io.insert-koin:koin-core');
+    assert.equal(koin.status, 'partial');
+    assert.ok(koin.candidates.length > 0);
+
+    const glide = find(worklist, 'com.bumptech.glide:glide');
+    assert.equal(glide.status, 'none');
+
+    const work = find(worklist, 'androidx.work:work-runtime');
+    assert.equal(work.status, 'none', '未单独建表的 AndroidX 库按通用 none 归');
+
+    const androidOs = find(worklist, 'import:android.os');
+    assert.equal(androidOs.status, 'partial');
+    assert.match(androidOs.classifiedBy, /平台 API 表/);
+    const androidWidget = find(worklist, 'import:android.widget');
+    assert.equal(androidWidget.status, 'none');
+    assert.match(androidWidget.classifiedBy, /平台 API 表/);
+    const koinImport = find(worklist, 'import:org.koin.core');
+    assert.equal(koinImport.status, 'partial');
+
+    const unknown = find(worklist, 'com.acme:unknown-lib');
+    assert.equal(unknown.status, 'manual');
+    assert.match(unknown.classifiedBy, /未收录/);
+    assert.ok(unknown.agentAction.length > 0);
+
+    const ids = worklist.dependencies.map((dep) => dep.id);
+    assert.equal(ids.some((id) => id.startsWith('import:java') || id.startsWith('import:javax')), false, 'JDK import 不进入依赖工作单');
+    assert.ok(worklist.dependencies.every((dep) => dep.agentAction.length > 0), '每一项都必须有 agentAction');
+    assert.equal(worklist.summary.byStatus.manual, 1, '确定性归类后只有真正未知留 manual');
+  } finally {
+    cleanup(root, out);
+  }
+});
+
 test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明确 none）', { skip: !existsSync(LEGADO) }, () => {
   const out = join(REPO, 'out', 'exec-adapt', 'da-test-legado-' + process.pid);
   cleanup(out);
@@ -432,7 +526,17 @@ test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明�
     const compose = find(worklist, 'androidx.compose');
     assert.equal(compose.status, 'none');
     assert.equal(worklist.dependencies.some((dep) => dep.id.includes('io.legado')), false);
+    assert.equal(worklist.dependencies.some((dep) => dep.id.startsWith('import:java') || dep.id.startsWith('import:javax')), false);
+    assert.ok(worklist.dependencies.every((dep) => dep.agentAction.length > 0), '每一项都必须有 agentAction');
+    assert.ok(worklist.summary.byStatus.manual <= 5, '确定性归类后 manual 应显著下降，实际 ' + worklist.summary.byStatus.manual);
+    assert.ok(worklist.summary.byStatus.none >= 100, 'none 应上升，实际 ' + worklist.summary.byStatus.none);
+    assert.ok(worklist.summary.byStatus.partial >= 40, 'partial 应上升，实际 ' + worklist.summary.byStatus.partial);
+    assert.ok(worklist.summary.byStatus.auto >= 5);
+    const firebase = find(worklist, 'com.google.firebase');
+    assert.equal(firebase.status, 'manual');
+    assert.equal(firebase.blocked, true, 'GMS/Firebase 必须标 blocked（不假装可转）');
     assert.ok(existsSync(join(out, 'dependency-worklist.md')));
+    assert.equal(worklist.dependencies.some((dep) => dep.status === 'manual' && dep.classifiedBy === ''), false);
   } finally {
     cleanup(out);
   }

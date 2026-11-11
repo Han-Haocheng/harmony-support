@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TOOL_VERSION = '1.0.0';
+const TOOL_VERSION = '2.0.0';
 const EXIT_OK = 0;
 const EXIT_READ = 1;
 const EXIT_USAGE = 2;
@@ -28,8 +28,9 @@ const USAGE = [
   '       [--out <dir>] [--report <path.json>] [--json] [--help]',
   '',
   '输入 AndroidManifest.xml / res；输出 resource-map.json + REPORT.md（--out），可选 Harmony 片段。',
-  '映射：application/activity/service/receiver/provider → abilities/extensionAbilities；uses-permission → requestPermissions；',
-  'strings/colors → element JSON；themes/styles → manual；drawable/layout 只列清单不自动映射。',
+  '映射：application/activity/service/receiver/provider → abilities/extensionAbilities（service/provider 走 v2 类型表）；',
+  'uses-permission → requestPermissions；strings/colors/plurals/string-array/dimens(→float) → element JSON；',
+  'themes/styles → manual；drawable/layout 只列清单不自动映射；机械重复动作收敛为一条带 items 的 agentAction。',
   '保守：未知属性/权限/Intent filter 标 manual 并保留原文；不伪造 srcEntry/权限映射；不写 Android 工程。',
   '',
   '参数：',
@@ -85,6 +86,9 @@ interface AbilityItem {
   srcEntry: null;
   srcEntryStatus: 'manual';
   unknownAttributes: Array<{ name: string; value: string }>;
+  /** v2：按确定性类型表生成的 Harmony ExtensionAbility 类型；null = 需 agent 判定。 */
+  extensionType: string | null;
+  extensionTypeStatus: 'generated' | 'agent' | 'not-applicable';
   raw: string;
 }
 
@@ -95,6 +99,50 @@ interface ResourceEntry {
   line: number;
   manual?: boolean;
   note?: string;
+}
+
+interface PluralValue {
+  quantity: string;
+  value: string;
+}
+
+interface PluralEntry {
+  name: string;
+  values: PluralValue[];
+  file: string;
+  line: number;
+}
+
+interface ArrayEntry {
+  name: string;
+  values: string[];
+  file: string;
+  line: number;
+}
+
+interface FloatEntry {
+  name: string;
+  value: string;
+  file: string;
+  line: number;
+}
+
+interface PluralBucket {
+  qualifier: string;
+  values: PluralEntry[];
+  conflicts: ConflictItem[];
+}
+
+interface ArrayBucket {
+  qualifier: string;
+  values: ArrayEntry[];
+  conflicts: ConflictItem[];
+}
+
+interface FloatBucket {
+  qualifier: string;
+  values: FloatEntry[];
+  conflicts: ConflictItem[];
 }
 
 interface ResourceBucket {
@@ -121,6 +169,9 @@ interface MapReport {
   resources: {
     strings: ResourceBucket[];
     colors: ResourceBucket[];
+    plurals: PluralBucket[];
+    arrays: ArrayBucket[];
+    floats: FloatBucket[];
   };
   manual: ManualItem[];
   conflicts: ConflictItem[];
@@ -148,6 +199,19 @@ const PERMISSION_MAP: Record<string, string> = {
   'android.permission.ACCESS_WIFI_STATE': 'ohos.permission.GET_WIFI_INFO',
   'android.permission.CAMERA': 'ohos.permission.CAMERA',
   'android.permission.RECORD_AUDIO': 'ohos.permission.MICROPHONE',
+  // v2：常见、语义明确的权限（只收确定映射；不确定的继续走 manual + agentAction）
+  'android.permission.SYSTEM_ALERT_WINDOW': 'ohos.permission.SYSTEM_FLOAT_WINDOW',
+  'android.permission.FOREGROUND_SERVICE': 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+  'android.permission.FOREGROUND_SERVICE_DATA_SYNC': 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK': 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+  'android.permission.VIBRATE': 'ohos.permission.VIBRATE',
+  'android.permission.READ_CONTACTS': 'ohos.permission.READ_CONTACTS',
+  'android.permission.WRITE_CONTACTS': 'ohos.permission.WRITE_CONTACTS',
+  'android.permission.READ_CALENDAR': 'ohos.permission.READ_CALENDAR',
+  'android.permission.WRITE_CALENDAR': 'ohos.permission.WRITE_CALENDAR',
+  'android.permission.ACCESS_FINE_LOCATION': 'ohos.permission.LOCATION',
+  'android.permission.BLUETOOTH': 'ohos.permission.ACCESS_BLUETOOTH',
+  'android.permission.BLUETOOTH_ADMIN': 'ohos.permission.ACCESS_BLUETOOTH',
 };
 
 function errorMessage(error: unknown): string {
@@ -404,6 +468,25 @@ interface ManifestResult {
   missing: string[];
 }
 
+/** v2：常见 Android 组件 → Harmony ExtensionAbility 类型表（只收确定映射；不确定返回 null）。 */
+function extensionTypeFor(kind: AbilityItem['kind'], component: XmlNode): { type: string | null; reason?: string } {
+  if (kind === 'service') return { type: 'ServiceExtensionAbility' };
+  if (kind === 'provider') {
+    const authorities = component.attrs['android:authorities'] ?? '';
+    const exported = component.attrs['android:exported'];
+    if (authorities !== '' && exported === 'true') return { type: 'DataShareExtensionAbility' };
+    if (authorities === '') return { type: null, reason: 'provider 无 android:authorities，无法确定 DataShare 配置' };
+    return {
+      type: null,
+      reason: 'provider 非导出（' + (exported ?? 'default') + '），多为 FileProvider/初始化 provider；Harmony 侧通常不需要 DataShare，需 agent 确认',
+    };
+  }
+  return {
+    type: null,
+    reason: 'Android ' + kind + ' 在 Harmony 中通常改为 commonEventManager 动态订阅（普通应用无静态 ExtensionAbility）',
+  };
+}
+
 function mapManifest(manifest: XmlNode, manifestRel: string): ManifestResult {
   const manual: ManualItem[] = [];
   const conflicts: ConflictItem[] = [];
@@ -531,6 +614,8 @@ function mapManifest(manifest: XmlNode, manifestRel: string): ManifestResult {
   }
 
   const launcherCandidates: Array<{ name: string; enabled: boolean }> = [];
+  const generatedExtensions: string[] = [];
+  const unresolvedExtensions: string[] = [];
   if (application !== null) {
     for (const component of application.children) {
       const kind = componentKind(component.tag);
@@ -580,6 +665,7 @@ function mapManifest(manifest: XmlNode, manifestRel: string): ManifestResult {
       const skills = mapSkills(component, manual, agentActions);
       const isLauncher = skills.some((skill) => (skill.entities ?? []).includes('entity.system.home'));
       if (isLauncher) launcherCandidates.push({ name, enabled: enabled !== false });
+      const extensionDecision = extensionTypeFor(kind, component);
       const item: AbilityItem = {
         name,
         kind,
@@ -592,6 +678,8 @@ function mapManifest(manifest: XmlNode, manifestRel: string): ManifestResult {
         srcEntry: null,
         srcEntryStatus: 'manual',
         unknownAttributes,
+        extensionType: extensionDecision.type,
+        extensionTypeStatus: extensionDecision.type === null ? 'agent' : 'generated',
         raw: component.raw,
       };
       if (kind === 'activity') {
@@ -615,20 +703,42 @@ function mapManifest(manifest: XmlNode, manifestRel: string): ManifestResult {
         });
       } else {
         extensionAbilities.push(item);
-        manual.push({
-          kind: 'extension-ability',
-          source: name,
-          reason: 'Android ' + kind + ' 需 agent 选择 Harmony ' + kind + ' ExtensionAbility 类型/生命周期',
-          raw: component.raw,
-        });
-        agentActions.push({
-          id: 'extension:' + kind + ':' + name,
-          action: 'choose-extension-ability-type',
-          reason: 'Android ' + kind + ' → Harmony ExtensionAbility 类型需人工判定',
-          target: name,
-        });
+        if (item.extensionType !== null) {
+          manual.push({
+            kind: 'extension-ability',
+            source: name,
+            reason: '已按类型表生成 extensionType=' + item.extensionType + '；srcEntry 不猜，见 agentActions/extension:srcEntry',
+            raw: component.raw,
+          });
+          generatedExtensions.push(name);
+        } else {
+          manual.push({
+            kind: 'extension-ability',
+            source: name,
+            reason: 'Android ' + kind + ' 无法确定 Harmony ExtensionAbility 类型：' + (extensionDecision.reason ?? ''),
+            raw: component.raw,
+          });
+          unresolvedExtensions.push(kind + ':' + name);
+        }
       }
     }
+  }
+
+  if (generatedExtensions.length > 0) {
+    agentActions.push({
+      id: 'extension:srcEntry',
+      action: 'fill-extension-srcEntry',
+      reason: 'extensionAbilities 类型已由类型表确定，但 srcEntry 不从 Android 类名猜测；需 agent 填 ArkTS 路径',
+      items: [...new Set(generatedExtensions)].sort(),
+    });
+  }
+  if (unresolvedExtensions.length > 0) {
+    agentActions.push({
+      id: 'extension:type',
+      action: 'choose-extension-ability-type',
+      reason: '以下组件的 ExtensionAbility 类型无法确定性判定',
+      items: [...new Set(unresolvedExtensions)].sort(),
+    });
   }
 
   const launcherNames = launcherCandidates.map((candidate) => candidate.name);
@@ -724,11 +834,16 @@ interface AgentAction {
   source?: string;
   target?: string;
   count?: number;
+  /** 分组动作的明细项（属性名/权限名/能力名…），确定性排序。 */
+  items?: string[];
 }
 
 interface ResourceResult {
   strings: ResourceBucket[];
   colors: ResourceBucket[];
+  plurals: PluralBucket[];
+  arrays: ArrayBucket[];
+  floats: FloatBucket[];
   manual: ManualItem[];
   conflicts: ConflictItem[];
   agentActions: AgentAction[];
@@ -739,9 +854,35 @@ interface ResourceResult {
 
 function qualifierFor(valuesDirName: string): { qualifier: string | null; reason?: string } {
   if (valuesDirName === 'values') return { qualifier: 'base' };
-  const match = /^values-([a-z]{2})(?:-r([A-Z]{2}))?$/.exec(valuesDirName);
-  if (match !== null) return { qualifier: match[2] === undefined ? match[1] : match[1] + '_' + match[2] };
-  return { qualifier: null, reason: '资源 qualifier 无确定 Harmony 目录映射：' + valuesDirName };
+  if (!valuesDirName.startsWith('values-')) {
+    return { qualifier: null, reason: '不是 values-* 目录：' + valuesDirName };
+  }
+  const rest = valuesDirName.slice('values-'.length);
+  const parts = rest.split('-').filter((part) => part.length > 0);
+  let locale: string | null = null;
+  let dark = false;
+  const unknown: string[] = [];
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
+    if (part === 'night') { dark = true; continue; }
+    if (/^[a-z]{2,3}$/.test(part) && index + 1 < parts.length && /^r[A-Z]{2}$/.test(parts[index + 1])) {
+      locale = part + '_' + parts[index + 1].slice(1);
+      index++;
+      continue;
+    }
+    if (/^[a-z]{2,3}$/.test(part) && locale === null) { locale = part; continue; }
+    unknown.push(part);
+  }
+  if (unknown.length > 0) {
+    return { qualifier: null, reason: '资源 qualifier 无确定 Harmony 目录映射：' + valuesDirName +
+      '（未知片段：' + unknown.join(',') + '）' };
+  }
+  const bits: string[] = [];
+  if (locale !== null) bits.push(locale);
+  if (dark) bits.push('dark');
+  if (bits.length === 0) return { qualifier: null, reason: '资源 qualifier 无确定 Harmony 目录映射：' + valuesDirName };
+  // Harmony 目录限定符：locale 在前、dark（深浅色）在后，例如 zh_CN、dark、zh_CN_dark
+  return { qualifier: bits.join('_') };
 }
 
 function listFilesSorted(dir: string, out: string[]): void {
@@ -800,9 +941,105 @@ function parseColorEntry(node: XmlNode, file: string, manual: ManualItem[]): Res
   return { name, value: rawValue, file, line: node.line };
 }
 
+const PLURAL_QUANTITIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
+const DIMEN_UNITS: Record<string, string> = { dp: 'vp', dip: 'vp', sp: 'fp', px: 'px' };
+
+/** plural/array 的 item 文本：纯文本/@string 引用可映射；嵌套标签/未知引用 → manual。 */
+function mapItemText(node: XmlNode, sourceName: string, kind: string, manual: ManualItem[], file: string): string | null {
+  if (node.children.length > 0) {
+    manual.push({ kind, source: sourceName, reason: '含嵌套标签（XML/HTML 格式），需要 agent 处理', raw: node.raw });
+    return null;
+  }
+  const value = unescapeAndroidString(flattenXmlText(node));
+  const ref = /^@string\/([A-Za-z0-9_.]+)$/.exec(value.trim());
+  if (ref !== null) return '$string:' + ref[1];
+  if (value.trim().startsWith('@')) {
+    manual.push({ kind, source: sourceName, reason: '无法自动映射的字符串引用：' + value, raw: node.raw });
+    return null;
+  }
+  return value;
+}
+
+function parsePluralEntry(node: XmlNode, file: string, manual: ManualItem[]): PluralEntry | null {
+  const name = node.attrs['name'] ?? '';
+  if (name === '') {
+    manual.push({ kind: 'plurals', source: file, reason: 'plurals 缺少 name，跳过', raw: node.raw });
+    return null;
+  }
+  const values: PluralValue[] = [];
+  for (const item of node.children) {
+    if (item.tag !== 'item') {
+      manual.push({ kind: 'plurals', source: name, reason: 'plurals 含非 <item> 子节点：' + item.tag, raw: item.raw });
+      return null;
+    }
+    const quantity = item.attrs['quantity'] ?? '';
+    if (!PLURAL_QUANTITIES.has(quantity)) {
+      manual.push({ kind: 'plurals-quantity', source: name, reason: 'plurals quantity 无 Harmony 对应：' + quantity, raw: item.raw });
+      return null;
+    }
+    const value = mapItemText(item, name, 'plurals', manual, file);
+    if (value === null) return null;
+    values.push({ quantity, value });
+  }
+  if (values.length === 0) {
+    manual.push({ kind: 'plurals', source: name, reason: 'plurals 没有 quantity item，跳过', raw: node.raw });
+    return null;
+  }
+  values.sort((a, b) => a.quantity.localeCompare(b.quantity));
+  return { name, values, file, line: node.line };
+}
+
+function parseArrayEntry(node: XmlNode, file: string, manual: ManualItem[]): ArrayEntry | null {
+  const name = node.attrs['name'] ?? '';
+  if (name === '') {
+    manual.push({ kind: 'string-array', source: file, reason: 'string-array 缺少 name，跳过', raw: node.raw });
+    return null;
+  }
+  const values: string[] = [];
+  for (const item of node.children) {
+    if (item.tag !== 'item') {
+      manual.push({ kind: 'string-array', source: name, reason: 'string-array 含非 <item> 子节点：' + item.tag, raw: item.raw });
+      return null;
+    }
+    const value = mapItemText(item, name, 'string-array', manual, file);
+    if (value === null) return null;
+    values.push(value);
+  }
+  if (values.length === 0) {
+    manual.push({ kind: 'string-array', source: name, reason: 'string-array 没有 item，跳过', raw: node.raw });
+    return null;
+  }
+  return { name, values, file, line: node.line };
+}
+
+function parseDimenEntry(node: XmlNode, file: string, manual: ManualItem[]): FloatEntry | null {
+  const name = node.attrs['name'] ?? '';
+  if (name === '') {
+    manual.push({ kind: 'dimen', source: file, reason: 'dimen 缺少 name，跳过', raw: node.raw });
+    return null;
+  }
+  const raw = flattenXmlText(node).trim();
+  const ref = /^@dimen\/([A-Za-z0-9_.]+)$/.exec(raw);
+  if (ref !== null) return { name, value: '$float:' + ref[1], file, line: node.line };
+  const match = /^(-?\d+(?:\.\d+)?)(dp|dip|sp|px)$/.exec(raw);
+  if (match !== null) {
+    return { name, value: match[1] + (DIMEN_UNITS[match[2]] ?? match[2]), file, line: node.line };
+  }
+  manual.push({ kind: 'dimen', source: name, reason: 'dimen 单位无确定 Harmony 映射：' + raw, raw: node.raw });
+  return null;
+}
+
 function scanResources(resAbs: string, project: string, cwd: string): ResourceResult {
   const strings: ResourceBucket[] = [];
   const colors: ResourceBucket[] = [];
+  const plurals: PluralBucket[] = [];
+  const arrays: ArrayBucket[] = [];
+  const floats: FloatBucket[] = [];
+  let qualifiers = 0;
+  let qualifiersManual = 0;
+  let pluralFailures = 0;
+  let arrayFailures = 0;
+  let dimenFailures = 0;
   const manual: ManualItem[] = [];
   const conflicts: ConflictItem[] = [];
   const agentActions: AgentAction[] = [];
@@ -812,8 +1049,11 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
     missing.push('res 目录不存在：' + relPath(cwd, resAbs));
     agentActions.push({ id: 'res:missing', action: 'locate-android-res', reason: '输入工程没有 res 目录' });
     return {
-      strings, colors, manual, conflicts, agentActions, unsupported, missing,
-      summary: { strings: 0, colors: 0, themes: 0, styles: 0, drawables: 0, layouts: 0, mipmaps: 0 },
+      strings, colors, plurals, arrays, floats, manual, conflicts, agentActions, unsupported, missing,
+      summary: {
+        strings: 0, colors: 0, plurals: 0, arrays: 0, dimens: 0, themes: 0, styles: 0,
+        drawables: 0, layouts: 0, mipmaps: 0, qualifiers: 0, qualifiersManual: 0,
+      },
     };
   }
   const valuesDirs = readdirSync(resAbs, { withFileTypes: true })
@@ -833,11 +1073,16 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
         action: 'map-resource-qualifier',
         reason: qualifierInfo.reason ?? '无确定 Harmony qualifier',
       });
+      qualifiersManual++;
       continue;
     }
     const qualifier = qualifierInfo.qualifier;
+    qualifiers++;
     const stringBucket: ResourceBucket = { qualifier, values: [], conflicts: [] };
     const colorBucket: ResourceBucket = { qualifier, values: [], conflicts: [] };
+    const pluralBucket: PluralBucket = { qualifier, values: [], conflicts: [] };
+    const arrayBucket: ArrayBucket = { qualifier, values: [], conflicts: [] };
+    const floatBucket: FloatBucket = { qualifier, values: [], conflicts: [] };
     const dirAbs = join(resAbs, valuesDir);
     const files = readdirSync(dirAbs, { withFileTypes: true })
       .filter((entry) => entry.isFile() && extname(entry.name) === '.xml')
@@ -852,6 +1097,54 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
         continue;
       }
       for (const node of document.children) {
+        if (node.tag === 'plurals') {
+          const entry = parsePluralEntry(node, fileRel, manual);
+          if (entry === null) { pluralFailures++; continue; }
+          const existing = pluralBucket.values.find((item) => item.name === entry.name);
+          if (existing !== undefined) {
+            const conflict: ConflictItem = {
+              kind: 'plurals', qualifier, name: entry.name, reason: '同一 qualifier 下 plurals 重名',
+              action: 'kept-first-skip-later', values: [existing.file, entry.file],
+            };
+            conflicts.push(conflict);
+            pluralBucket.conflicts.push(conflict);
+            continue;
+          }
+          pluralBucket.values.push(entry);
+          continue;
+        }
+        if (node.tag === 'string-array') {
+          const entry = parseArrayEntry(node, fileRel, manual);
+          if (entry === null) { arrayFailures++; continue; }
+          const existing = arrayBucket.values.find((item) => item.name === entry.name);
+          if (existing !== undefined) {
+            const conflict: ConflictItem = {
+              kind: 'string-array', qualifier, name: entry.name, reason: '同一 qualifier 下 string-array 重名',
+              action: 'kept-first-skip-later', values: [existing.file, entry.file],
+            };
+            conflicts.push(conflict);
+            arrayBucket.conflicts.push(conflict);
+            continue;
+          }
+          arrayBucket.values.push(entry);
+          continue;
+        }
+        if (node.tag === 'dimen') {
+          const entry = parseDimenEntry(node, fileRel, manual);
+          if (entry === null) { dimenFailures++; continue; }
+          const existing = floatBucket.values.find((item) => item.name === entry.name);
+          if (existing !== undefined) {
+            const conflict: ConflictItem = {
+              kind: 'dimen', qualifier, name: entry.name, reason: '同一 qualifier 下 dimen 重名',
+              action: 'kept-first-skip-later', values: [existing.file, entry.file],
+            };
+            conflicts.push(conflict);
+            floatBucket.conflicts.push(conflict);
+            continue;
+          }
+          floatBucket.values.push(entry);
+          continue;
+        }
         if (node.tag === 'string') {
           const entry = parseStringEntry(node, fileRel, manual);
           if (entry === null) continue;
@@ -919,8 +1212,14 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
     }
     stringBucket.values.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     colorBucket.values.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    pluralBucket.values.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    arrayBucket.values.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    floatBucket.values.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     if (stringBucket.values.length > 0) strings.push(stringBucket);
     if (colorBucket.values.length > 0) colors.push(colorBucket);
+    if (pluralBucket.values.length > 0) plurals.push(pluralBucket);
+    if (arrayBucket.values.length > 0) arrays.push(arrayBucket);
+    if (floatBucket.values.length > 0) floats.push(floatBucket);
   }
 
   const dirs = readdirSync(resAbs, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
@@ -942,6 +1241,27 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
         reason: '仅列出清单，不自动映射：' + dirName + '（' + files.length + ' 个文件）',
       });
     }
+  }
+  if (pluralFailures > 0) {
+    agentActions.push({
+      id: 'resource-type:plurals',
+      action: 'map-resource-type',
+      reason: '有 ' + pluralFailures + ' 个 plurals 无法确定映射，见 manual/plurals*',
+    });
+  }
+  if (arrayFailures > 0) {
+    agentActions.push({
+      id: 'resource-type:string-array',
+      action: 'map-resource-type',
+      reason: '有 ' + arrayFailures + ' 个 string-array 无法确定映射，见 manual/string-array*',
+    });
+  }
+  if (dimenFailures > 0) {
+    agentActions.push({
+      id: 'resource-type:dimen',
+      action: 'map-resource-type',
+      reason: '有 ' + dimenFailures + ' 个 dimen 无法确定映射，见 manual/dimen',
+    });
   }
   const formattingCount = manual.filter((item) => item.kind === 'string-formatting').length;
   if (formattingCount > 0) {
@@ -971,6 +1291,9 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
   return {
     strings,
     colors,
+    plurals,
+    arrays,
+    floats,
     manual,
     conflicts,
     agentActions,
@@ -979,14 +1302,31 @@ function scanResources(resAbs: string, project: string, cwd: string): ResourceRe
     summary: {
       strings: strings.reduce((sum, bucket) => sum + bucket.values.length, 0),
       colors: colors.reduce((sum, bucket) => sum + bucket.values.length, 0),
+      plurals: plurals.reduce((sum, bucket) => sum + bucket.values.length, 0),
+      arrays: arrays.reduce((sum, bucket) => sum + bucket.values.length, 0),
+      dimens: floats.reduce((sum, bucket) => sum + bucket.values.length, 0),
       themes: themeCount,
       styles: styleCount,
       drawables: unsupported.drawables.length,
       layouts: unsupported.layouts.length,
       mipmaps: unsupported.mipmaps.length,
+      qualifiers,
+      qualifiersManual,
     },
   };
 }
+
+/** v2：把机械重复的逐项动作收敛成一条带 items 的最小 agentAction（agent 面更小，明细仍在 manual）。 */
+const AGENT_ACTION_GROUPS: Array<{ prefix: string; id: string; action: string; reason: string }> = [
+  { prefix: 'attribute:', id: 'component-attributes', action: 'decide-component-attributes', reason: '组件属性无确定 module.json5 映射，items 为属性名，按 manual 逐项决定' },
+  { prefix: 'permission-attr:', id: 'permission-attributes', action: 'decide-permission-attributes', reason: '权限含 maxSdkVersion 等属性，items 为权限名' },
+  { prefix: 'permission:', id: 'permissions-unmapped', action: 'confirm-ohos-permission', reason: '以下 Android 权限无确定 OHOS 映射，不猜' },
+  { prefix: 'srcEntry:', id: 'ability-srcEntry', action: 'fill-ability-srcEntry', reason: 'abilities 无法从 Android 类名确定性推导 ArkTS 路径，items 为 ability 名' },
+  { prefix: 'resource-type:', id: 'resource-types', action: 'map-resource-type', reason: '以下资源类型未自动映射，items 为资源类型' },
+  { prefix: 'resource-dir:', id: 'resource-dirs', action: 'map-unsupported-resource-dir', reason: '以下资源目录只列清单、不自动映射，items 为目录名' },
+  { prefix: 'intent-filter:', id: 'intent-filters', action: 'map-intent-filter-to-skills', reason: '以下 Intent filter 无法确定性转换为 Harmony skills，items 为 filter 描述' },
+  { prefix: 'uses-feature:', id: 'device-features', action: 'decide-device-feature', reason: '以下 uses-feature 需决定 deviceTypes/能力声明，items 为特性名' },
+];
 
 function minimizeAgentActions(actions: AgentAction[]): AgentAction[] {
   const merged = new Map<string, AgentAction>();
@@ -994,11 +1334,30 @@ function minimizeAgentActions(actions: AgentAction[]): AgentAction[] {
     const existing = merged.get(action.id);
     if (existing !== undefined) {
       existing.count = (existing.count ?? 1) + 1;
+      if (action.items !== undefined) {
+        existing.items = [...new Set([...(existing.items ?? []), ...action.items])].sort();
+      }
       continue;
     }
     merged.set(action.id, { ...action, count: 1 });
   }
-  return [...merged.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const consumed = new Set<string>();
+  const grouped: AgentAction[] = [];
+  for (const group of AGENT_ACTION_GROUPS) {
+    const matched = [...merged.values()].filter((action) => action.id.startsWith(group.prefix));
+    if (matched.length === 0) continue;
+    for (const action of matched) consumed.add(action.id);
+    const items = [...new Set(matched.map((action) => action.id.slice(group.prefix.length)))].sort();
+    grouped.push({
+      id: group.id,
+      action: group.action,
+      reason: group.reason + '（' + items.length + ' 项）',
+      count: matched.reduce((sum, action) => sum + (action.count ?? 1), 0),
+      items,
+    });
+  }
+  const rest = [...merged.values()].filter((action) => !consumed.has(action.id));
+  return [...rest, ...grouped].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 function buildReport(projectAbs: string, manifestAbs: string, resAbs: string, cwd: string, manifestRel: string): MapReport {
@@ -1018,6 +1377,7 @@ function buildReport(projectAbs: string, manifestAbs: string, resAbs: string, cw
     permissionsManual: manualPermissions,
     abilities: manifestResult.module.abilities.length,
     extensionAbilities: manifestResult.module.extensionAbilities.length,
+    extensionTypesGenerated: manifestResult.module.extensionAbilities.filter((item) => item.extensionType !== null).length,
     manual: manual.length,
     conflicts: conflicts.length,
     missing: missing.length,
@@ -1031,7 +1391,13 @@ function buildReport(projectAbs: string, manifestAbs: string, resAbs: string, cw
     res: relPath(cwd, resAbs),
     summary,
     module: manifestResult.module,
-    resources: { strings: resourceResult.strings, colors: resourceResult.colors },
+    resources: {
+      strings: resourceResult.strings,
+      colors: resourceResult.colors,
+      plurals: resourceResult.plurals,
+      arrays: resourceResult.arrays,
+      floats: resourceResult.floats,
+    },
     manual,
     conflicts,
     missing,
@@ -1059,15 +1425,20 @@ function renderMarkdown(report: MapReport): string {
   lines.push('');
   lines.push('- requestPermissions: ' + report.module.requestPermissions.length + ' 条');
   lines.push('- abilities（activity）: ' + report.module.abilities.length + ' 条；mainElement=' + (report.module.mainElement ?? '(none)'));
+  lines.push('- extensionAbilities 类型已生成: ' + (report.summary.extensionTypesGenerated ?? 0) + ' / ' + report.module.extensionAbilities.length);
   lines.push('- string.json 条目: ' + report.summary.strings + '；color.json 条目: ' + report.summary.colors);
+  lines.push('- plural.json 条目: ' + (report.summary.plurals ?? 0) + '；strarray.json 条目: ' + (report.summary.arrays ?? 0) + '；float.json 条目: ' + (report.summary.dimens ?? 0));
+  lines.push('- qualifier 目录: 已映射 ' + (report.summary.qualifiers ?? 0) + ' / 待 agent ' + (report.summary.qualifiersManual ?? 0));
   lines.push('');
   lines.push('## agentActions（最小待办）');
   lines.push('');
-  lines.push('| id | action | reason | 次数 |');
-  lines.push('|---|---|---|---:|');
+  lines.push('| id | action | reason | 项数 | 明细（items） |');
+  lines.push('|---|---|---|---:|---|');
   for (const action of report.agentActions) {
+    const items = (action.items ?? []).join(', ');
     lines.push('| ' + action.id.replace(/\|/g, '\\|') + ' | ' + action.action + ' | ' +
-      action.reason.replace(/\|/g, '\\|') + ' | ' + (action.count ?? 1) + ' |');
+      action.reason.replace(/\|/g, '\\|') + ' | ' + (action.count ?? 1) + ' | ' +
+      items.replace(/\|/g, '\\|').slice(0, 300) + ' |');
   }
   lines.push('');
   lines.push('## manual（不可自动映射，保留原文）');
@@ -1117,6 +1488,9 @@ function moduleForOutput(report: MapReport): Record<string, unknown> {
     if (ability.skills.length > 0) entry.skills = ability.skills;
     return entry;
   });
+  const extensionAbilities = report.module.extensionAbilities
+    .filter((ability) => ability.extensionType !== null)
+    .map((ability) => ({ name: ability.name, type: ability.extensionType }));
   const module: Record<string, unknown> = {
     name: 'entry',
     type: 'entry',
@@ -1124,6 +1498,7 @@ function moduleForOutput(report: MapReport): Record<string, unknown> {
     requestPermissions: report.module.requestPermissions.map((entry) => ({ name: entry.name })),
     abilities,
   };
+  if (extensionAbilities.length > 0) module.extensionAbilities = extensionAbilities;
   if (report.module.mainElement !== null) module.mainElement = report.module.mainElement;
   return { module };
 }
@@ -1151,6 +1526,31 @@ function writeOutputs(outDir: string, report: MapReport): string[] {
     const dir = join(outDir, 'resources', bucket.qualifier, 'element');
     mkdirSync(dir, { recursive: true });
     const path = join(dir, 'color.json');
+    writeFileSync(path, JSON.stringify(bucket.values.map((entry) => ({ name: entry.name, value: entry.value })), null, 2) + '\n', 'utf8');
+    written.push(relPath(process.cwd(), path));
+  }
+  for (const bucket of report.resources.plurals) {
+    const dir = join(outDir, 'resources', bucket.qualifier, 'element');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'plural.json');
+    const payload = bucket.values.map((entry) => ({
+      name: entry.name,
+      value: entry.values.map((item) => ({ quantity: item.quantity, value: item.value })),
+    }));
+    writeFileSync(path, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    written.push(relPath(process.cwd(), path));
+  }
+  for (const bucket of report.resources.arrays) {
+    const dir = join(outDir, 'resources', bucket.qualifier, 'element');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'strarray.json');
+    writeFileSync(path, JSON.stringify(bucket.values.map((entry) => ({ name: entry.name, value: entry.values })), null, 2) + '\n', 'utf8');
+    written.push(relPath(process.cwd(), path));
+  }
+  for (const bucket of report.resources.floats) {
+    const dir = join(outDir, 'resources', bucket.qualifier, 'element');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'float.json');
     writeFileSync(path, JSON.stringify(bucket.values.map((entry) => ({ name: entry.name, value: entry.value })), null, 2) + '\n', 'utf8');
     written.push(relPath(process.cwd(), path));
   }
@@ -1233,8 +1633,13 @@ function main(): void {
     ' receivers=' + report.summary.receivers + ' providers=' + report.summary.providers);
   lines.push('permissions mapped=' + report.summary.permissionsMapped + ' manual=' + report.summary.permissionsManual);
   lines.push('resources   strings=' + report.summary.strings + ' colors=' + report.summary.colors +
-    ' themes/manual=' + (report.summary.themes + report.summary.styles) +
-    ' drawables=' + report.summary.drawables + ' layouts=' + report.summary.layouts);
+    ' plurals=' + (report.summary.plurals ?? 0) + ' arrays=' + (report.summary.arrays ?? 0) +
+    ' dimens=' + (report.summary.dimens ?? 0));
+  lines.push('            themes/manual=' + (report.summary.themes + report.summary.styles) +
+    ' drawables=' + report.summary.drawables + ' layouts=' + report.summary.layouts +
+    ' qualifiers=' + (report.summary.qualifiers ?? 0) + '/' + (report.summary.qualifiersManual ?? 0));
+  lines.push('extensions  已生成类型=' + (report.summary.extensionTypesGenerated ?? 0) +
+    ' / ' + report.summary.extensionAbilities);
   lines.push('agentActions=' + report.agentActions.length + '  manual=' + report.manual.length +
     '  conflicts=' + report.conflicts.length + '  missing=' + report.missing.length);
   for (const action of report.agentActions.slice(0, 8)) lines.push('  TODO  ' + action.action + '  ' + action.id);
