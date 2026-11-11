@@ -172,6 +172,22 @@ test('transcribe-pack：任务包含文件/符号/签名/风险/API/规则/golde
   assert.equal(task.manualPoints.filter((point: any) => point.kind === 'input').length, 0, 'golden/harmony 齐全时无 input 待办');
   for (const point of task.manualPoints) assert.match(point.id, /^mp-\d{3}$/);
 
+  const scaffolded = task.editPlan.files.flatMap((file: any) => file.agent).filter((slot: any) => slot.scaffold !== null);
+  assert.ok(scaffolded.length > 0, 'C5：应该有 bounded scaffold');
+  assert.ok(scaffolded.every((slot: any) => slot.scaffold.includes('TODO(C5)')), 'scaffold 必须留 TODO');
+  assert.ok(task.editPlan.files.flatMap((file: any) => file.agent)
+    .filter((slot: any) => slot.kind === 'imports' || slot.kind === 'enum' || slot.kind === 'interface' || slot.kind === 'val')
+    .every((slot: any) => slot.scaffold === null), 'C5 不给 imports/enum/interface/val 生成壳');
+  // C5 壳必须能被 ArkTS 直接接受：不允许 Kotlin 原始数组/Set<Set>/箭头类型/泛型函数壳泄漏
+  const exportedShells = task.editPlan.files.flatMap((file: any) => file.agent)
+    .filter((slot: any) => typeof slot.scaffold === 'string' && slot.scaffold.startsWith('export function'));
+  for (const slot of exportedShells) {
+    assert.ok(!/\b(Float|Int|Long|Short|Byte|Char|Boolean|Double)Array\b/.test(slot.scaffold), '原始数组必须映射：' + slot.symbol);
+    assert.ok(!/Set<Set>|List<List>|Map<Map>/.test(slot.scaffold), '嵌套容器泛型不得丢参数：' + slot.symbol);
+    assert.ok(!slot.scaffold.includes('->'), '函数类型必须映射为 =>：' + slot.symbol);
+    assert.ok(!/\b\d[lLfFdD]\b/.test(slot.scaffold), '数字后缀必须去掉：' + slot.symbol);
+  }
+
   assert.ok(task.tokenBudget.totalTokens > 0);
   assert.equal(task.tokenBudget.promptChars, readFileSync(join(outDir, 'prompt.md'), 'utf8').length);
   assert.ok(task.warnings.every((warning: string) => typeof warning === 'string'));
@@ -635,7 +651,43 @@ test('C2 data-simple：顶层纯标量 data class 生成字段+构造器；类�
   assert.equal(JSON.stringify(again), JSON.stringify(task), '两次输出一致');
 });
 
-test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2 后 367 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+test('C5 scaffold：壳里的类型必须已映射成 ArkTS（原始数组/嵌套泛型/函数类型/数字后缀/泛型函数）', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'Shapes.kt'), [
+    'package com.acme',
+    '',
+    'fun bytes(x: ByteArray, c: CharArray, b: BooleanArray): Unit { }',
+    '',
+    'fun flags(names: Set<String>, nested: Set<Set<String>>): Boolean { return false }',
+    '',
+    'fun later(ms: Long = 0L, ratio: Float = 1.0f, cb: () -> Unit) { cb() }',
+    '',
+    'fun <T> generic(value: T): T { return value }',
+    '',
+    'fun List<String>.joined(): String { return "" }',
+    '',
+  ].join('\n'), 'utf8');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/Shapes.kt',
+    '--out', join(data.dir, 'out-shapes'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const slots = task.editPlan.files.find((item: any) => item.path.endsWith('/Shapes.kt')).agent;
+  const byName = (name: string) => slots.find((slot: any) => slot.symbol === name);
+  const bytes = byName('bytes').scaffold;
+  assert.ok(bytes.startsWith('export function bytes('), bytes);
+  assert.ok(bytes.includes('Array<number>') && bytes.includes('Array<string>') && bytes.includes('Array<boolean>'), bytes);
+  const flags = byName('flags').scaffold;
+  assert.ok(flags.includes('Set<string>'), 'Set 必须保留参数：' + flags);
+  assert.ok(!/Set<Set>/.test(flags), flags);
+  const later = byName('later').scaffold;
+  assert.ok(later.includes('ms: number = 0'), '长整型后缀必须去掉：' + later);
+  assert.ok(later.includes('=>'), '函数类型必须映射：' + later);
+  assert.ok(!later.includes('->'), later);
+  assert.ok(byName('generic').scaffold.startsWith('// scaffold(C5)'), '泛型函数不生成 export 壳');
+  assert.ok(!byName('generic').scaffold.includes('export function'));
+  assert.ok(byName('joined').scaffold.startsWith('// scaffold(C5)'), '扩展函数只给注释壳');
+});
+
+test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -656,6 +708,13 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2 后 367 agentSlots �
   assert.equal(templates.filter((name: string) => name === 'object-const').length, 13, 'C3 13 槽不变');
   assert.equal(templates.filter((name: string) => name === 'import-annotation').length, 19, 'C1 19 槽不变');
   assert.ok(task.warnings.some((warning: string) => warning.startsWith('data-class-residual: ')), '需列 .copy/componentN residual');
+  const realSlots = task.editPlan.files.flatMap((file: any) => file.agent);
+  const scaffolded = realSlots.filter((slot: any) => slot.scaffold !== null);
+  assert.equal(scaffolded.length, 284, 'C5 bounded scaffold 284 槽（class 132 + object 56 + fun 96）');
+  assert.equal(realSlots.filter((slot: any) => slot.scaffold === null).length, 83, 'imports/interface/enum/val 不生成壳');
+  for (const slot of scaffolded) assert.ok(slot.scaffold.includes('TODO(C5)'), slot.id);
+  const epilogue = realSlots.find((slot: any) => slot.kind === 'fun' && !slot.signature.includes('.'));
+  assert.ok(epilogue && epilogue.scaffold.startsWith('export function '), '普通 fun 生成签名壳');
   const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
   const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
   const second = run(args);

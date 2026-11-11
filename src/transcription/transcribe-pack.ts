@@ -183,6 +183,7 @@ interface AgentSlot {
   rules: string[];
   apis: string[];
   context: string;
+  scaffold: string | null;
   acceptance: string[];
   tokenEstimate: number;
 }
@@ -613,14 +614,25 @@ function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
 function mapType(text: string): string {
   let out = text.trim();
   for (let pass = 0; pass < 4; pass++) {
+    // 先映射 Kotlin 原始数组，否则 FloatArray 会漏成非法类型
     out = out
+      .replace(/\bCharArray\b/g, 'Array<string>')
+      .replace(/\bBooleanArray\b/g, 'Array<boolean>')
+      .replace(/\b(Float|Int|Long|Short|Byte|Double)Array\b/g, 'Array<number>')
       .replace(/\b(MutableList|ArrayList|List)<([^<>]*)>/g, 'Array<$2>')
       .replace(/\b(MutableMap|HashMap|LinkedHashMap|Map)<([^<>]*)>/g, 'Map<$2>')
-      .replace(/\b(MutableSet|HashSet|Set)<([^<>]*)>/g, 'Set<$1>')
+      .replace(/\b(MutableSet|HashSet|Set)<([^<>]*)>/g, 'Set<$2>')
       .replace(/\bPair<([^<>]*),\s*([^<>]*)>/g, '[$1, $2]')
-      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]');
+      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]')
+      // Kotlin 函数类型 `(A, B) -> R` -> `(a: A, b: B) => R`（先于标量替换，保证 R 后续映射）
+      .replace(/\(([^()]*)\)\s*->\s*([A-Za-z_][\w.<>,? ]*)/g, (_all, params: string, ret: string) => {
+        const list = params.trim() === '' ? '' : params.split(',')
+          .map((part, index) => 'p' + index + ': ' + part.trim()).join(', ');
+        return '(' + list + ') => ' + ret.trim();
+      });
   }
   out = out
+    .replace(/\b(\d+(?:\.\d+)?)[lLfFdD]\b/g, '$1')
     .replace(/\b(String|CharSequence|Char)\?/g, 'string | null')
     .replace(/\b(String|CharSequence|Char)\b/g, 'string')
     .replace(/\b(Int|Long|Short|Byte|Float|Double)\?/g, 'number | null')
@@ -1063,6 +1075,34 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
   return null;
 }
 
+/**
+ * C5 bounded scaffold：只生成可编译壳 + TODO，不计入 auto。
+ * 仅用于 data-complex / object-logic / function-logic / class-bounded；
+ * 语义（方法体、集合链、空值控制流、copy/equals）仍由 agent 填。
+ */
+export function buildScaffold(symbol: SourceSymbol): string | null {
+  const todo = '  // TODO(C5): 在此实现语义；scaffold 不计入 auto，验收仍走 lint + fidelity';
+  if (symbol.kind === 'fun') {
+    const signature = symbol.signature.trim();
+    if (/^fun\s+[^()]*\.\w+\s*\(/.test(signature)) {
+      return '// scaffold(C5) 扩展函数：需手工搬到接收者类型的工具类\n'
+        + '// ' + signature + '\n'
+        + '// TODO(C5): 扩展接收者/集合链/空值控制流由 agent 决定';
+    }
+    if (!signature.startsWith('fun ')) return '// scaffold(C5): ' + signature + '\n// TODO(C5): 手工转写';
+    // 有类型参数的 fun 不做壳：ArkTS 泛型函数签名位置/约束不同，交给 agent
+    if (/^fun\s*<[^>]*>/.test(signature)) {
+      return '// scaffold(C5): ' + signature + '\n// TODO(C5): 泛型函数签名由 agent 转写';
+    }
+    const mapped = mapSignature(signature, 'fun').replace(/,\s*\)/g, ')');
+    return 'export function ' + mapped.slice(0, -1) + ' {\n' + todo + '\n}';
+  }
+  if (symbol.kind === 'class' || symbol.kind === 'object') {
+    return 'export class ' + symbol.name + ' {\n' + todo + '\n}';
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- 分类
 
 /**
@@ -1127,6 +1167,7 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
       risks: sortedUnique(symbolRisks.map((risk) => risk.id)),
       rules, apis: apiList,
       context: symbol.signature + (symbol.memberSignatures.length > 0 ? ' | members: ' + symbol.memberSignatures.join(' ; ') : ''),
+      scaffold: buildScaffold(symbol),
       acceptance: ['lint', 'fidelity'],
       tokenEstimate: Math.ceil((symbol.signature.length + 400) / 4),
     });
@@ -1157,6 +1198,7 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
         risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
         apis: unmapped.map((api) => api.api),
         context: '未命中实测映射的平台 import（' + unmapped.length + ' 条）',
+        scaffold: null,
         acceptance: ['lint'],
         tokenEstimate: Math.ceil((unmapped.map((api) => api.api).join(', ').length + 300) / 4),
       });
@@ -1550,6 +1592,10 @@ export function renderPromptMd(pack: TranscribePack): string {
       lines.push('- 规则：' + (slot.rules.length > 0 ? slot.rules.join(', ') : '（无）'));
       lines.push('- 相关 API：' + (slot.apis.length > 0 ? slot.apis.join(', ') : '（无）'));
       lines.push('- 上下文：' + slot.context);
+      if (slot.scaffold !== null) {
+        lines.push('- scaffold（C5，只生成壳，不算 auto）：');
+        for (const scaffoldLine of slot.scaffold.split('\n')) lines.push('    ' + scaffoldLine);
+      }
       lines.push('- 验收：' + slot.acceptance.join(' + '));
       lines.push('');
     }

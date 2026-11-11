@@ -2886,3 +2886,69 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     # 检查 counts.agentSlots 367 / new Set(slotIds).size 367
     # 检查 autoTemplates data-class 47、object-const 13、import-annotation 19
     git status --porcelain=v1
+
+---
+
+# 阶段 B-21：C5 bounded scaffold（transcribe-pack 下沉）
+
+- 复核时间：2026-11-11 18:20–19:05 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：tests/transcribe-pack.test.ts **13/13**；scoped node --test tests/ = **532 总 / 530 通过 / 0 失败 / 2 跳过**。
+- 口径：C5 只增 `agentSlot.scaffold` 壳 + `TODO(C5)`，**不改 auto/agent 分类**，不承诺语义等价。
+- **过程说明**：C5 由插件自动派出的 implementer 子代理（task T-20261111153716）实现并自提交 `329141d`，**超出本卡（C2）授权范围**；Lead 按「不采信子代理自报」独立复跑，发现 3 类缺陷并修正后才定稿。
+
+## B21.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| C5 bounded scaffold | **PASS（修正后）** | 真实 BookHelp：**284/367 槽**生成壳（class 132 = data-complex 85 + class-bounded 47 / object 56 / fun 96）；**83 槽 `scaffold=null`**（imports 53 / interface 10 / enum 7 / val 13）。 |
+| 计数不变 | **PASS** | auto **108** / agentSlots **367** / agentLines **15,831** / manualPoints **369** / agentSlotTokens **45,500**，与 B-20 逐项一致；C1/C3/C4 auto 仍 19/13/15/9/5。 |
+| 壳可被 ArkTS 接受 | **PASS（Lead 修正）** | 子代理初版有 12 处非法类型泄漏：`FloatArray` 未映射（2 处 export 壳）、`Set<Set>`（`Set<X>` 替换组写成 `$1` 的既有 bug）、函数类型 `() -> T` 未映射、`0L` 后缀遗留、`export function <T>` 非法泛型位置。修 `mapType`（原始数组/Set 替换组/函数类型/数字后缀）+ `buildScaffold`（泛型 fun 只出注释壳）后，实测 0 泄漏。 |
+| 不承诺 auto | **PASS** | 壳只有 `export class <Name> { // TODO(C5) }` 或 `export function <sig> { // TODO(C5) }`；方法体/集合链/空值控制流/copy/equals 仍 agent。扩展函数与泛型函数只输出原签名注释 + TODO，不伪造搬移。 |
+| 确定性/源码 | **PASS** | 两次 JSON sha `de6adb2e…`、prompt sha `772b3de9…` 逐字节相同；输入源码未写。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md §0.7/§1.1/§3.3/§7/§8 已对齐 284/367 + 83 null + promptChars 433,547 / taskJsonBytes 1,942,038。 |
+| 工作树 | **PASS** | 只改 src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts、docs/agent-slot-reduction.md、docs/review-report.md、docs/handoff-2026-11-11.md；README/package/GitHub 未改；无 push。 |
+
+总判定：**PASS（Lead 修正后）**。子代理初版「12/12 通过 + 计数零漂移」的自报为真，但「壳可直接用」为假——初版有 12 处非法 ArkTS 类型，若被 agent 照抄会产出编译不过的代码。修正后 13/13、0 泄漏。
+
+## B21.1 真实 BookHelp（PASS）
+
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b21-impl --rules /mnt/d/Project/arkts-port/rules --json
+    # files 185 / symbols 403 / risks 1631 / blocked 0
+    # auto 108 / agent 314 / agentSlots 367
+    # autoLines 1280 / agentLines 15831 / manualPoints 369
+    # tokenBudget.agentSlotTokens 45500
+    # scaffold 284（class 132 / object 56 / fun 96）；null 83
+    # promptChars 433547 / taskJsonBytes 1942038
+
+- autoTemplates 与 B-20 完全一致：import-annotation 19、object-const 13、enum 15、data-class 47、const 9、interface-skeleton 5。
+- 两次 JSON sha `de6adb2e2193ec1f5a0545a6be0b75c597e855b18eb69e1c912239b0bd295936`；prompt sha `772b3de9425301b8c40d8e64372bb07afd552e6deb72db849eaaa01193455700`；逐字节相同。
+- prompt 体积代价：promptChars 390,944→**433,547**（+42,625），taskJsonBytes 1,890,488→**1,942,038**（+51,557）；这是「省 agent 起手结构」换 prompt 长度的显式取舍，**不宣称省 token**。
+
+## B21.2 scaffold 生成规则（PASS）
+
+- `buildScaffold(symbol)`：
+  - `fun` 非扩展非泛型：`export function <mapSignature 后的签名> { TODO(C5) }`（去掉尾随逗号）。
+  - 扩展函数 / 泛型 `fun <T>`：只输出 `// scaffold(C5) …` + 原签名 + TODO，不生成 export 壳。
+  - `class` / `object`：`export class <Name> { TODO(C5) }`。
+  - `imports` / `interface` / `enum` / `val`：`null`。
+- Lead 追加的 `mapType` 修正（防止壳泄漏 Kotlin 类型）：
+  - `FloatArray/IntArray/LongArray/ShortArray/ByteArray/DoubleArray → Array<number>`；`CharArray → Array<string>`；`BooleanArray → Array<boolean>`。
+  - `Set<X>` 替换组 `$1 → $2`（原 bug 会把 `Set<String>` 变成 `Set<Set>`）。
+  - `(A, B) -> R` → `(p0: A, p1: B) => R`。
+  - `1L/0f` 等数字后缀去掉。
+- 单测锁定：新增 `C5 scaffold：壳里的类型必须已映射成 ArkTS` 用例，覆盖原始数组/嵌套 Set/函数类型/数字后缀/泛型函数/扩展函数六种形态；真实闭包再断言无泄漏。
+
+## B21.3 工作树 / 提交清单
+
+- 提交文件：`src/transcription/transcribe-pack.ts`、`tests/transcribe-pack.test.ts`、`docs/agent-slot-reduction.md`、`docs/review-report.md`、`docs/handoff-2026-11-11.md`。
+- `.agents/`（flow 台账）不入提交；`out/review/b21-impl/` 是证据产物、按既有惯例不入提交；README/package/GitHub 不改；无 push。
+
+## B21.4 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/transcribe-pack.test.ts
+    node --test tests/
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b21-impl --rules /mnt/d/Project/arkts-port/rules --json
+    # 检查 counts.agentSlots 367 / auto 108 / agentLines 15831 / agentSlotTokens 45500
+    # 检查 scaffold 284、null 83
+    # 检查所有 export function 壳不含 FloatArray/Set<Set>/->/[lLfFdD] 后缀
