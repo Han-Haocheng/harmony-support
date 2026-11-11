@@ -7,16 +7,17 @@
 ## 0. 结论
 
 1. **基线**：185 文件、403 符号、1,631 条原始风险、451 agentSlots、24 auto、379 agent symbols、453 manualPoints（451 slots + 2 input）；agentLines 16,976，tokenEstimate 55,370。
-2. **可新增确定性模板化的槽：101（保守）-126（进取）**，占 451 的 22.4%-27.9%；对应 1,226-2,243 行、13,523-16,167 token（占 55,370 的 24.4%-29.2%）。
-3. **Top 类别**：
-   - 简单 data class：75 槽 / 967 行 / 11,213 token（**按 token 第一，按槽数第一**）；
-   - 常量 object：23 槽 / 1,013 行 / 2,420 token（**按行数第一**）；
-   - 注解 import：19 槽 / 20 行 / 1,560 token（**按调用次数/低风险优先**）；
-   - 简单 enum / interface 骨架 / 简单 const：4 + 3 + 2 槽，263 行，974 token。
-4. **收益区间**：agentSlots 451 → **350（保守）/325（进取）**；agent symbols 379 → **297/272**；manualPoints 453 → **352/327**；agentLines 16,976 → **15,750/14,733**；token 55,370 → **41,847/39,203**。
+2. **已落地 C1/C4（task-115）**：C4 实际 **7 槽 = enum 4 + const 2 + interface 1**；C1 19；合计 26 个新 auto 条目（101 行/2,319 token）。因 **2 个旧 interface auto 有默认方法体，被回退 agent**（30 行/220 token），净增 **24 槽/71 行/2,099 token**：auto 24→**48**，agentSlots 451→**427**（不是 423），autoLines 135→**206**，agentLines **16,905**，manualPoints **429**，token **53,271**。
+3. **下一阶段剩余候选**：简单 data class 75/967/11,213 + 常量 object 23/1,013/2,420 = **98 槽/1,980 行/13,633 token**。若只落 data-simple：agentSlots 427→**352**、auto 48→**123**、agentLines→**15,938**、token→**42,058**、manualPoints→**354**；若再落 object-const：agentSlots→**329**、auto→**146**、agentLines→**14,925**、token→**39,638**、manualPoints→**331**。
+4. **Top 类别**：
+   - 简单 data class（未落）：75 槽 / 967 行 / 11,213 token（**按 token/槽数第一**）；
+   - 常量 object（未落）：23 / 1,013 / 2,420（**按行数第一**）；
+   - 注解 import（已落）：19 / 20 / 1,560（低风险快赢）；
+   - enum + const + interface 骨架（已落）：4 + 2 + 1 槽，81 行，759 token。
 5. **不可下沉（模板 blocked）**：复杂 data class 60/2,208、object 逻辑 46/5,437、函数逻辑 96/1,169、复杂 class 44/5,106、Room import 18/41、JDK import 35/171、val getter 13/119、复杂 enum 7/198、复杂 interface 6/284、反射/JNI 15 槽（覆盖 1,976 行）。这些仍要 agent/人工。
-6. **优先级**：P0 注解 import（低风险快赢）→ P1 简单 data class（token 最大）→ P2 常量 object（行数最大）→ P3 enum/interface/const 小快赢；复杂 data/object/function 只做有界 scaffold，不承诺 auto。
-7. **换模板不等于零成本**：data class 的 copy/equals/componentN、注解语义、Room schema、nullability 控制流、JDK API 都要验证；当前 task JSON 缺 golden/harmony-project/SDK，fidelity/lint/reach 需后续补。
+6. **优先级**：C1/C4 已完成（注解 import + enum/const/纯签名 interface）；下一步 P1 简单 data class（token 最大）→ P2 常量 object（行数最大）；复杂 data/object/function 只做有界 scaffold，不承诺 auto。
+7. **默认方法体口径**：C4 只收**纯签名** interface；任何默认实现体（fun body、属性 getter/setter body）、sealed interface 都回退 agent。BaseRssArticle/PrivateUnlockTarget 因此从旧 auto 回到 agent，ReaderTextShaper（纯签名 fun interface）才 auto；这解释了 interface 3→1、C4 9→7、结果 427 而非 423。
+8. **换模板不等于零成本**：data class 的 copy/equals/componentN、注解语义、Room schema、nullability 控制流、JDK API 都要验证；当前 task JSON 缺 golden/harmony-project/SDK，fidelity/lint/reach 需后续补。
 
 ## 1. 数据与口径
 
@@ -24,13 +25,14 @@
 
 | 输入 | 范围 | 关键数字 | 用途 |
 |---|---|---|---|
-| out/review/b16b-a/transcription-task.json | BookHelp 闭包（185 文件） | files 185；symbols 403；risks 1,631；agentSlots 451；auto 24；agent symbols 379；manualPoints 453；agentLines 16,976；tokenEstimate 55,370 | **唯一** slot/行/风险主数据 |
+| out/review/b16b-a/transcription-task.json | BookHelp 闭包（185 文件，C1/C4 前） | files 185；symbols 403；risks 1,631；agentSlots 451；auto 24；agent symbols 379；manualPoints 453；agentLines 16,976；tokenEstimate 55,370 | 基线 slot/行/风险主数据 |
+| out/review/b18-a/transcription-task.json | 同一闭包，C1/C4 后 | auto 48；agent 374；agentSlots 427；autoLines 206；agentLines 16,905；manualPoints 429；token 53,271 | **已落地结果**；默认方法体回退 2 个旧 interface auto |
 | out/review/b16-dep.json | 整个 legado（2,650 源文件） | 228 Gradle deps；status auto 3 / partial 5 / manual 207 / none 13；blocked 1 | 校准 import/JDK/Room 的不可模板化面 |
 | out/review/b16-resource.json | 整个 legado 资源 | strings 14,657；colors 907；drawables 231；manual 422；agentActions 100；conflicts 1；missing 1 | 说明资源工作独立于符号槽；BookHelp 闭包仅 1 个资源文件 |
 | out/review/b16-ui-skeleton.out | 3 个真实 UI 页面（About/List/Form） | 节点覆盖 47.8% / 66.7% / 68.8%；v0.5；19 tests | 校准 UI 层：机械骨架可模板化，绘制/复杂状态仍 agent |
 | 源文件 | /mnt/d/Project/legado-with-MD3（task JSON 的 source.closureDir 指向外部 .refs/closure-bookhelp） | — | 按 symbol line/endLine 截取源片段做形态判断 |
 
-**注意**：三份报告的分母与 BookHelp 闭包不同（dependency/resource 是全 legado，UI 是 3 页真实页面），不能把它们的数字加到 451/16,976 上；仅用于校准「哪些类别没有模板化路径」。BookHelp 闭包内 Compose/Canvas/WebView 文件为 0，资源文件 1，因此 UI/resource 不在本清单的 slot 统计内。
+**注意**：三份报告的分母与 BookHelp 闭包不同（dependency/resource 是全 legado，UI 是 3 页真实页面），不能把它们的数字加到 451/16,976 上；仅用于校准「哪些类别没有模板化路径」。BookHelp 闭包内 Compose/Canvas/WebView 文件为 0，资源文件 1，因此 UI/resource 不在本清单的 slot 统计内。C1/C4 后的实际口径是 b18 的 427/16,905/53,271；§2 的主桶统计仍以 C1/C4 前 451 为基线，用于说明剩余类别。
 
 ### 1.2 统计口径
 
@@ -103,7 +105,9 @@
 | import-jdk | 35 | 171 | 3,337 | 35 | **blocked** | java.*/javax.* import；需平台 API 替换，不是模板 |
 | val-getter | 13 | 119 | 1,445 | 17 | **bounded** | 扩展 getter/lazy/委托；2 个简单 const 已归 const-simple |
 | typealias | 0 | 0 | 0 | 0 | — | BookHelp 闭包无 typealias；有则 auto 模板 |
-| **合计** | **451** | **16,976** | **55,370** | **698** | — | 对账通过 |
+| **合计** | **451** | **16,976** | **55,370** | **698** | — | 对账通过（C1/C4 前基线） |
+
+> 本表是 C1/C4 前的基线分析；C1/C4 后实际变化：enum-simple 4、const-simple 2、interface-skeleton **1**（不是 3），另有 2 个旧 interface auto（BaseRssArticle/PrivateUnlockTarget）因默认方法体回退 agent；所以 agentSlots 427，不是 423。
 
 ### 2.4 形态/风险覆盖表（可重叠，不能相加）
 
@@ -111,7 +115,7 @@
 |---|---:|---:|---:|---|
 | 枚举 enum | 11 | 270 | 14（complex 槽标记） | 4 auto，7 bounded |
 | typealias | 0 | 0 | 0 | 有则 auto；本闭包无 |
-| interface 骨架 | 9 | 451 | 24（interface 桶标记） | 3 auto，6 bounded |
+| interface 骨架 | 9 | 451 | 24（interface 桶标记） | C1/C4 后 1 auto（ReaderTextShaper），其余 bounded/agent（默认方法体不 auto） |
 | const/object 常量 | 25 | 1,017 | 1 | object 23 auto + const 2 auto |
 | 注解 annotation | 4（嵌套）+19 import | 130 + 20 | 30 + platform-api 19 | 注解 import auto；@IntDef/@SerialName 需 guard |
 | 简单 data class | 75 | 967 | 108 | auto |
@@ -134,16 +138,18 @@
 
 ### 3.1 收益总表
 
-| 模板 | 槽 | 行 | token | 槽风险标记 | 保守/进取 |
+| 模板 | 槽 | 行 | token | 槽风险标记 | 状态 |
 |---|---:|---:|---:|---:|---|
-| T1 import-annotation | 19 | 20 | 1,560 | 19 | 保守 |
-| T2 data-simple | 75 | 967 | 11,213 | 108 | 保守 |
-| T3 enum-simple | 4 | 72 | 427 | 0 | 保守 |
-| T4 interface-skeleton | 3 | 167 | 323 | 7 | 保守 |
-| T5 object-const | 23 | 1,013 | 2,420 | 1 | 进取 |
-| T6 const-simple | 2 | 4 | 224 | 0 | 进取 |
-| **保守合计（T1+T2+T3+T4）** | **101** | **1,226** | **13,523** | **134** | — |
-| **进取合计（+T5+T6）** | **126** | **2,243** | **16,167** | **135** | — |
+| T1 import-annotation | 19 | 20 | 1,560 | 19 | **已落**（C1） |
+| T2 data-simple | 75 | 967 | 11,213 | 108 | 未落（P1） |
+| T3 enum-simple | 4 | 72 | 427 | 0 | **已落**（C4） |
+| T4 interface-skeleton | 1 | 5 | 108 | 7 | **已落**（C4；仅纯签名） |
+| T5 object-const | 23 | 1,013 | 2,420 | 1 | 未落（P2） |
+| T6 const-simple | 2 | 4 | 224 | 0 | **已落**（C4） |
+| **已落 C1+C4（gross）** | **26** | **101** | **2,319** | **26** | 2 个旧 interface auto 回退（30 行/220 token） |
+| **已落净增** | **24** | **71** | **2,099** | — | auto 48 / agentSlots 427 |
+| **剩余（T2+T5）** | **98** | **1,980** | **13,633** | **109** | data + object |
+| **全部落净增（含已落）** | **122** | **2,051** | **15,732** | — | auto 146 / agentSlots 329 |
 
 ### 3.2 模板草案
 
@@ -195,12 +201,13 @@ guard：enum entries 只有标识符；无构造参数、无 fun、无 @SerialNa
 不做：带构造/方法/注解的 enum（7 槽 -> bounded）
 ~~~
 
-**T4 interface-skeleton（3 槽 / 167 行 / 323 token）**
+**T4 interface-skeleton（1 槽 / 5 行 / 108 token；已落）**
 
 ~~~text
-guard：interface 只有属性/方法签名，无默认 body，无泛型复杂约束；
+guard：interface 只有属性/方法**签名**，无默认实现体，无复杂泛型约束；
+      默认方法体（fun ... { ... }）、属性 getter/setter body、sealed interface 一律不 auto；
 模板：export interface <Name> { name: string; f(x: T): R; }
-不做：sealed interface（6 槽 -> bounded）；默认实现需手写
+不做：sealed interface（6 槽 -> bounded）；默认实现需手写；2 个旧 auto interface（BaseRssArticle/PrivateUnlockTarget）因此回退 agent。
 ~~~
 
 **T6 const-simple（2 槽 / 4 行 / 224 token）**
@@ -237,31 +244,32 @@ guard：顶层 const val，表达式为字面量/算术（含位运算/单位换
 | UI 自绘/WebView/AndroidView | 0（本闭包） | 0 | 本闭包无 Compose；平台层仍 blocked，不能模板化 |
 | null/when/coroutines/JDK 横切 | 覆盖 158/40/8/78 | — | 只能有界改写，不能按槽 auto |
 
-**不可下沉的定义**：不存在「输入符号片段 → 输出 ArkTS 片段」的可信总函数，或必须知道调用点/运行时/数据库 schema 才能决定。主桶 325 个槽（451-126）不属于 T1-T6；表中按类别列出时反射等会与其他桶重叠（所以行相加 340 > 325），其中 import-jdk 35、反射 15、Room 18 属 blocked，其余为 bounded agent。
+**不可下沉的定义**：不存在「输入符号片段 → 输出 ArkTS 片段」的可信总函数，或必须知道调用点/运行时/数据库 schema 才能决定。C1/C4 后 agentSlots 为 427；若再落 data-simple+object-const 98 槽则剩 329。表中按类别列出时反射等会与其他桶重叠（行相加 340 > 325 的旧基线），其中 import-jdk 35、反射 15、Room 18 属 blocked，其余为 bounded agent。
 
 ## 5. 收益估算
 
 ### 5.1 保守 / 进取
 
-| 指标 | 基线 | 保守（101 槽） | 进取（126 槽） |
-|---|---:|---:|---:|
-| 新增 auto slots | 0 | 101（22.4%） | 126（27.9%） |
-| auto slots 总数（含已有 24） | 24 | 125 | 150 |
-| 剩余 agentSlots | 451 | 350 | 325 |
-| 剩余 agent symbols（379 起） | 379 | 297 | 272 |
-| 被移出 agent 的行 | 0 | 1,226（7.2%） | 2,243（13.2%） |
-| 剩余 agentLines | 16,976 | 15,750 | 14,733 |
-| 被移出 token | 0 | 13,523（24.4%） | 16,167（29.2%） |
-| 剩余 tokenEstimate | 55,370 | 41,847 | 39,203 |
-| manualPoints（453） | 453 | 352 | 327 |
+| 指标 | 基线 | 已落 C1/C4 | +data-simple（保守） | +object-const（进取） |
+|---|---:|---:|---:|---:|
+| 净增 auto slots | 0 | **24**（5.3%） | **99**（22.0%） | **122**（27.1%） |
+| auto slots 总数 | 24 | **48** | **123** | **146** |
+| 剩余 agentSlots | 451 | **427** | **352** | **329** |
+| 剩余 agent symbols（379 起） | 379 | **374** | **299** | **276** |
+| autoLines | 135 | **206** | **1,173** | **2,186** |
+| 被移出 agent 的行 | 0 | **71**（0.4%） | **1,038**（6.1%） | **2,051**（12.1%） |
+| 剩余 agentLines | 16,976 | **16,905** | **15,938** | **14,925** |
+| 被移出 token | 0 | **2,099**（3.8%） | **13,312**（24.0%） | **15,732**（28.4%） |
+| 剩余 tokenEstimate | 55,370 | **53,271** | **42,058** | **39,638** |
+| manualPoints（453） | 453 | **429** | **354** | **331** |
 
 ### 5.2 口径与敏感性
 
-- token 降幅（24%-29%）显著高于行数降幅（7%-13%），因为每个槽有固定上下文/指令开销；**减少调用次数比减少行数更值钱**。
-- 若只落 T2 data-simple（75 槽），约 967 行/11,213 token；若只落 T5 object-const，约 1,013 行/2,420 token。两者是独立收益，不互相依赖。
+- **已落 C1/C4 的降幅很小**：净 24 槽/71 行/2,099 token（行 0.4%、token 3.8%），因为 C1 是 1 行 import 槽、C4 只有 7 槽；它的价值主要是「每次调用省 1 个上下文」和证明默认方法体 guard。
+- **data-simple 是大头**：75 槽/967 行/11,213 token；其 token 收益（11,213）是行数收益（967）的 11.6 倍，因为每个 data class 都有独立指令/签名上下文。
+- **object-const 行数最大**：23 槽/1,013 行/2,420 token；与 data-simple 独立，可分开落。
 - data-simple 的 75 槽是「无 body/无复杂类型/无 copy 使用」的强 guard 结果；若后续发现序列化/相等性调用，按 residual 回退，实际可能低于 75。
-- 保守不含 object-const/const（因注解/常量 class 形态仍要边界核对）；进取假设 T5/T6 的 25 槽全部通过 guard。
-- 不能把 101/126 当成「manual 率降低」：这些槽原本已在 agent 预算里，模板化减少的是 agent 工作量；是否降低最终 manual 率取决于这些槽的产出是否不再需要人工复核。按行数估计，manual 率的直接影响 ≤13.2% 的 agent 部分，不等于整体 78% manual 下降。
+- 不能把 24/99/122 当成「manual 率降低」：这些槽原本已在 agent 预算里，模板化减少的是 agent 工作量；是否降低最终 manual 率取决于这些槽的产出是否不再需要人工复核。
 
 ## 6. 风险与验证
 
@@ -284,21 +292,21 @@ guard：顶层 const val，表达式为字面量/算术（含位运算/单位换
 | 编译 | ArkTS fixture 工程 lint-arkts | 0 ERROR + 0 WARN 级 arkts-* |
 | 可达 | reachability-probe | 0 ERROR/0 WARN；生成文件全部可达 |
 | 行为 | gen-golden + verify-fidelity（BookHelp 固定入口/场景） | fidelity 100%，MISSING=0；当前缺 golden，需先补 |
-| 计数 | 重新生成 transcription-task.json | agentSlots 451→350/325；新增 auto 101/126；blocked 不增加；token 下降 |
+| 计数 | 重新生成 transcription-task.json | C1/C4 后 427；再落 data/object 为 352/329；净增 auto 24/99/122；blocked 不增加；token 下降 |
 | 回归 | 已有 24 auto + 3 份报告 | 旧 auto 不变；dependency/resource/UI 分类不恶化 |
 
 ## 7. 可转 codemod 任务拆分（建议）
 
-1. **C1 import-annotation（P0）**：19 槽/20 行/1,560 token；规则表 + 删除注解；验收 fixture + 无 Room/JDK 误伤 + lint/reach；预计 1-2 人天。
+1. **C1 import-annotation（已完成）**：19 槽/20 行/1,560 token；规则表 + 删除注解；已随 C4 落地，agentSlots 451→427 的一部分。
 2. **C2 data-simple（P1）**：75 槽/967 行/11,213 token；模板 + guard + copy/equality 扫描；验收 fixture + BookHelp 重新生成 task；预计 4-6 人天（含语义 residual）。
 3. **C3 object-const（P2）**：23 槽/1,013 行/2,420 token；@IntDef/annotation class 规则 + 常量 class；验收 fixture + 常量值核对；预计 2-3 人天。
-4. **C4 enum/interface/const（P3）**：9 槽/243 行/974 token；三个小模板；预计 1-2 人天。
-5. **C5 bounded scaffold（不做 auto）**：data-complex/object-logic/function-logic 只生成壳和 TODO；不计入本清单的 101/126。
+4. **C4 enum/interface/const（已完成）**：**7 槽/81 行/759 token**（enum4/const2/interface1）；默认方法体不 auto；2 个旧 interface auto 回退，净增 24 槽/71 行/2,099 token。
+5. **C5 bounded scaffold（不做 auto）**：data-complex/object-logic/function-logic 只生成壳和 TODO；不计入 C1/C4+data+object 的净 122 槽。
 
 ## 8. 来源、计数与复跑
 
-- 主数据：out/review/b16b-a/transcription-task.json；summary 字段：
-  files 185 / symbols 403 / risks 1631 / agentSlots 451 / auto 24 / agent 379 / blocked 0 / agentLines 16976；slot tokenEstimate 求和 55,370（本文口径）。
+- 基线主数据：out/review/b16b-a/transcription-task.json；summary：files 185 / symbols 403 / risks 1631 / agentSlots 451 / auto 24 / agent 379 / blocked 0 / agentLines 16976；slot tokenEstimate 求和 55,370。
+- 已落实数据：out/review/b18-a/transcription-task.json；summary：auto **48** / agent **374** / agentSlots **427** / autoLines **206** / agentLines **16,905** / manualPoints **429**；agent tokenEstimate 求和 **53,271**。C1/C4 26 个新 auto 条目（101 行/2,319 token），2 个旧 interface auto 回退（30 行/220 token），净 24/71/2,099。
 - 三份报告：out/review/b16-dep.json（228 deps；auto 3/partial 5/manual 207/none 13/blocked 1）、out/review/b16-resource.json（strings 14657/colors 907/drawables 231/manual 422/agentActions 100/conflicts 1/missing 1）、out/review/b16-ui-skeleton.out（About 47.8%、List 66.7%、Form 68.8%；v0.5）。
 - 源片段：/mnt/d/Project/legado-with-MD3/<task.file> line..endLine；closureDir 为外部 .refs/closure-bookhelp（当前仓库无 .refs，按 task JSON 为准）。
 - 复跑核心：

@@ -383,7 +383,102 @@ test('slot ID 唯一性：同名重载（同 file+symbol 多行）也各自唯�
   assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), firstPrompt);
 });
 
-test('真实 BookHelp 闭包（185 文件）：451 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+test('C1/C4：注解 import 自动删除；enum/const/接口纯签名走模板，复杂项保留 agent', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'Ann.kt'), [
+    'package com.acme',
+    '',
+    'import androidx.annotation.Keep',
+    'import androidx.compose.runtime.Stable',
+    '',
+    '@Keep',
+    '@Stable',
+    'class Annotated',
+    '',
+  ].join('\n'), 'utf8');
+  writeFileSync(join(pkg, 'Mixed.kt'), [
+    'package com.acme',
+    '',
+    'import androidx.annotation.Keep',
+    'import java.util.Locale',
+    '',
+    '@Keep',
+    'class Mixed {',
+    '    fun locale(): Locale = Locale.getDefault()',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  writeFileSync(join(pkg, 'Shapes.kt'), [
+    'package com.acme',
+    '',
+    'enum class Simple { A, B, C; }',
+    '',
+    'enum class Commented {',
+    '    /* block comment */ X,',
+    '    // line comment',
+    '    Y,',
+    '}',
+    '',
+    'enum class Complex(val code: Int) { A(1); fun f(): Int = code }',
+    '',
+    'internal const val BIG = 20 * 60 * 1000L',
+    'const val SMALL = 24 * 60',
+    'const val BAD = 100 / 3',
+    '',
+    'fun interface Pure {',
+    '    fun run(x: String): String',
+    '    val opt: String? get() = null',
+    '}',
+    '',
+    'interface Defaults {',
+    '    fun x(): Int { return 1 }',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const before = ['Ann.kt', 'Mixed.kt', 'Shapes.kt'].map((name) => readFileSync(join(pkg, name), 'utf8')).join('|');
+  const runEntry = (entry: string, out: string) => jsonOf(run(['--root', data.root, '--entry', entry,
+    '--out', join(data.dir, out), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+
+  const ann = runEntry('src/main/java/com/acme/Ann.kt', 'out-ann');
+  const annFile = ann.editPlan.files.find((file: any) => file.path.endsWith('/Ann.kt'));
+  assert.ok(annFile.auto.some((action: any) => action.template === 'import-annotation' && action.target.includes('androidx.annotation.Keep')));
+  assert.ok(!annFile.agent.some((slot: any) => slot.kind === 'imports'), '纯注解 import 不应再有 imports 槽');
+
+  const mixed = runEntry('src/main/java/com/acme/Mixed.kt', 'out-mixed');
+  const mixedFile = mixed.editPlan.files.find((file: any) => file.path.endsWith('/Mixed.kt'));
+  const mixedImports = mixedFile.agent.find((slot: any) => slot.kind === 'imports');
+  assert.ok(mixedImports, '混有 JDK import 时保留 imports 槽');
+  assert.ok(mixedImports.apis.includes('androidx.annotation.Keep') && mixedImports.apis.includes('java.util.Locale'));
+
+  const shapes = runEntry('src/main/java/com/acme/Shapes.kt', 'out-shapes');
+  const shapesFile = shapes.editPlan.files.find((file: any) => file.path.endsWith('/Shapes.kt'));
+  const shapesAuto = shapesFile.auto;
+  const enumTargets = shapesAuto.filter((action: any) => action.template === 'enum').map((action: any) => action.target);
+  assert.ok(enumTargets.includes('export enum Simple { A, B, C }'));
+  assert.ok(enumTargets.includes('export enum Commented { X, Y }'));
+  const constTargets = shapesAuto.filter((action: any) => action.template === 'const').map((action: any) => action.target);
+  assert.ok(constTargets.includes('export const BIG: number = 1200000'), JSON.stringify(constTargets));
+  assert.ok(constTargets.includes('export const SMALL: number = 1440'));
+  const pure = shapesAuto.find((action: any) => action.template === 'interface-skeleton' && action.symbol === 'Pure');
+  assert.ok(pure, '纯签名接口应 auto');
+  assert.ok(pure.target.includes('run(x: string): string;'));
+  assert.ok(pure.target.includes('opt?: string'));
+
+  const shapesSlots = shapesFile.agent;
+  const agentSymbols = shapesSlots.map((slot: any) => slot.symbol);
+  assert.ok(agentSymbols.includes('Complex'), '带构造/方法的 enum 保留 agent');
+  assert.ok(agentSymbols.includes('BAD'), '含除法的 const 保留 agent');
+  assert.ok(agentSymbols.includes('Defaults'), '有默认方法体的 interface 保留 agent');
+  assert.ok(!agentSymbols.includes('Simple') && !agentSymbols.includes('Commented') && !agentSymbols.includes('Pure'));
+
+  const after = ['Ann.kt', 'Mixed.kt', 'Shapes.kt'].map((name) => readFileSync(join(pkg, name), 'utf8')).join('|');
+  assert.equal(after, before, '不得写输入源码');
+  const first = runEntry('src/main/java/com/acme/Shapes.kt', 'out-shapes');
+  assert.equal(JSON.stringify(first), JSON.stringify(shapes), '同输入两次输出一致');
+});
+
+test('真实 BookHelp 闭包（185 文件）：C1/C4 后 427 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -392,10 +487,13 @@ test('真实 BookHelp 闭包（185 文件）：451 agentSlots 全唯一，两次
   assert.equal(first.status, 0, first.stderr);
   const task = JSON.parse(first.stdout);
   assert.equal(task.summary.files, 185);
-  assert.equal(task.editPlan.counts.agentSlots, 451);
-  assert.equal(task.editPlan.batch.slotIds.length, 451);
-  assert.equal(new Set(task.editPlan.batch.slotIds).size, 451, '真实闭包 slotIds 必须 451 唯一');
-  assert.equal(task.manualPoints.length, 453);
+  assert.equal(task.summary.auto, 48);
+  assert.equal(task.editPlan.counts.agentSlots, 427);
+  assert.equal(task.editPlan.counts.blocked, 0, 'blocked 不得增加');
+  assert.equal(task.editPlan.counts.agentLines, 16905);
+  assert.equal(task.editPlan.batch.slotIds.length, 427);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 427, '真实闭包 slotIds 必须 427 唯一');
+  assert.equal(task.manualPoints.length, 429);
   const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
   const firstPrompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
   const second = run(args);

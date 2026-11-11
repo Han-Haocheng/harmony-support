@@ -2645,3 +2645,66 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 
 
+
+---
+
+# 阶段 B-18：C1/C4 codemod（transcribe-pack 下沉）
+
+- 复核时间：2026-11-11 15:18–15:35 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
+- 测试：tests/transcribe-pack.test.ts **10/10**；scoped node --test tests/ = **529/527/0/2**。
+
+## B18.0 结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| C1/C4 codemod | **PASS** | 真实 BookHelp：agentSlots 427 / unique 427 / dups []；C1 import-annotation 19；C4 7 槽（enum4+const2+interface1）；auto 48/autoLines 206；agentLines 16,905；manualPoints 429；agentSlotTokens 53,271。 |
+| 保守 guard | **PASS** | BaseBook/RuleDataInterface 默认方法体、BaseRssArticle 默认方法、PrivateUnlockTarget sealed+嵌套 data class 均为 agent（auto=0/agent=1）；不硬凑 auto。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 427、C4 7、16,905、48、206、429、53,271；明确默认方法体/sealed 不 auto，423 需把默认方法体转 residual，属“改数字不是减 AI”。 |
+| 确定性/源码 | **PASS** | 两次 JSON sha f884c01c…、prompt sha e8714bec… 逐字节相同；closure 文件树 hash 前后一致（b2127255…），源码未改。 |
+| 工作树 | **PASS** | 仅 M docs/agent-slot-reduction.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts；README/package/GitHub 未改；无 push。 |
+
+总判定：**PASS**。C1 19 条、C4 7 槽、BookHelp 427/427 unique、默认方法体 guard、文档数字与源码只读均成立；无阻塞项。
+
+## B18.1 真实 BookHelp 结果（PASS）
+
+    node cli/transcribe-pack.ts --closure .refs/closure-bookhelp --out out/review/b18-final-a --json
+    # files185/symbols403/risks1631
+    # auto48 / agent374 / blocked0 / agentSlots427
+    # autoLines206 / agentLines16905 / manualPoints429
+    # tokenBudget.agentSlotTokens 53271
+    # slotIds 427 / unique 427 / dups []
+
+- autoTemplates：import-annotation 19（C1）、enum 15（含 C4 4）、const 9（含 C4 2）、interface-skeleton 5（含 C4 1）。
+- C1 19/19：注解 import 槽全部自动删除；C4 实际 7 槽 = enum4 + const2 + interface1。
+- 两次 JSON sha f884c01c9cf6fa263cfc6b479dba6092615eff94e82dbbd9033d77f36451d03a；prompt sha e8714bec…；均逐字节相同。
+- closure 文件树 hash 前后 b2127255f197f05e32794fedd04f6c68d52cbde68f3a74ba9feb86d94eb15b68，源码未改。
+
+## B18.2 保守 guard（PASS）
+
+- BaseBook（默认方法体）：auto 0 / agent 1。
+- RuleDataInterface（默认方法体）：auto 0 / agent 1。
+- BaseRssArticle（默认方法/旧 auto）：auto 0 / agent 1（回退）。
+- PrivateUnlockTarget（sealed+嵌套 data class/旧 auto）：auto 0 / agent 1（回退）。
+- 因此 interface auto 从旧 3 → 1（ReaderTextShaper 纯签名 fun interface），C4 9 预期 → 实际 7，BookHelp 427 而不是 423；文档 §0.2/§0.7 已写明。
+
+## B18.3 文档对账（PASS）
+
+- docs/agent-slot-reduction.md：C4 7 = enum4+const2+interface1；C1 19；auto 24→48；agentSlots 451→427；autoLines 135→206；agentLines 16,905；manualPoints 429；token 53,271；默认方法体/sealed 不 auto；423 需转 residual，属改数字不是减 AI。
+- 基线 451/16,976/55,370 仍保留用于说明剩余类别；C1/C4 后实际口径明确为 427/16,905/53,271，不把两套数字混用。
+
+## B18.4 工作树 / 提交清单（PASS）
+
+- git status 仅 M docs/agent-slot-reduction.md、src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts；README/package/GitHub 未改；无 push；无意外文件。
+
+## B18.5 最终发布建议
+
+- **PASS**（B-18 本地代码范围）。C1 19/C4 7、427/427 unique、guard 不被硬凑、文档数字一致、源码只读、两次产物逐字节相同；无阻塞项。public docs/推送不在本卡。
+
+## B18.6 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/transcribe-pack.test.ts
+    node --test tests/
+    node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b18-final-a --json
+    # 检查 counts.agentSlots 427 / new Set(slotIds).size 427
+    # 检查 autoTemplates import-annotation 19、enum 15、const 9、interface-skeleton 5

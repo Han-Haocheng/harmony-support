@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  countLines, extractClosure, loadLangConfig, parseSource, scanProject,
+  countLines, extractClosure, loadLangConfig, parseSource, scanProject, stripCommentsAndStrings,
 } from '../closure/extract-closure.ts';
 import { extractSignatures } from '../closure/pack-context.ts';
 
@@ -110,6 +110,18 @@ const TAG_RULE_IDS: Record<string, string[]> = {
   'serialization': ['arkts-no-untyped-obj-literals'],
 };
 const ALWAYS_RULE_IDS = ['arkts-no-any-unknown', 'arkts-unique-names', 'arkts-no-untyped-obj-literals'];
+
+/** C1 import-annotation（P0）：只删纯编译期注解 import；Room/JDK 不在 allowlist，混入即 residual。 */
+const ANNOTATION_IMPORT_ALLOWLIST = new Set([
+  'androidx.annotation.Keep',
+  'androidx.annotation.NonNull',
+  'androidx.annotation.Nullable',
+  'androidx.annotation.IntDef',
+  'androidx.annotation.Retention',
+  'androidx.annotation.Target',
+  'androidx.compose.runtime.Stable',
+  'androidx.compose.runtime.Immutable',
+]);
 
 // ---------------------------------------------------------------- 类型
 
@@ -641,12 +653,106 @@ function mapSignature(signature: string, kind: string): string {
   return mapType(text) + ';';
 }
 
+function foldNumericExpression(expr: string): string | null {
+  let cleaned = expr.replace(/_/g, '').replace(/(\d)[lLfFdD]\b/g, '$1').trim();
+  cleaned = cleaned.replace(/\b0[xX][0-9a-fA-F]+\b/g, (text) => String(parseInt(text.slice(2), 16)));
+  if (!/^[0-9+\-*() ]+$/.test(cleaned)) return null;
+  const tokens = cleaned.match(/\d+(?:\.\d+)?|[+\-*()]/g);
+  if (tokens === null) return null;
+  let index = 0;
+  const parseExpr = (): number | null => {
+    let value = parseTerm();
+    if (value === null) return null;
+    while (index < tokens.length && (tokens[index] === '+' || tokens[index] === '-')) {
+      const op = tokens[index++];
+      const right = parseTerm();
+      if (right === null) return null;
+      value = op === '+' ? value + right : value - right;
+    }
+    return value;
+  };
+  const parseTerm = (): number | null => {
+    let value = parseFactor();
+    if (value === null) return null;
+    while (index < tokens.length && tokens[index] === '*') {
+      index++;
+      const right = parseFactor();
+      if (right === null) return null;
+      value *= right;
+    }
+    return value;
+  };
+  const parseFactor = (): number | null => {
+    const token = tokens[index];
+    if (token === undefined) return null;
+    index++;
+    if (token === '-') {
+      const inner = parseFactor();
+      return inner === null ? null : -inner;
+    }
+    if (token === '+') return parseFactor();
+    if (token === '(') {
+      const inner = parseExpr();
+      if (inner === null || tokens[index] !== ')') return null;
+      index++;
+      return inner;
+    }
+    if (token === ')') return null;
+    const numeric = Number(token);
+    return Number.isFinite(numeric) ? numeric : null;
+  };
+  const value = parseExpr();
+  if (value === null || index !== tokens.length || !Number.isFinite(value)) return null;
+  return String(value);
+}
+
+/** C4 interface-skeleton：只接无 body/无嵌套类型的纯签名接口；默认属性 getter=null 转 optional。 */
+function interfaceSkeletonTarget(src: string, symbol: SourceSymbol): string | null {
+  const lines = src.split('\n');
+  const decl = lines[symbol.line - 1] ?? '';
+  if (/sealed\s+interface/.test(decl)) return null;
+  const spanLines = lines.slice(symbol.line - 1, symbol.endLine).slice(1);
+  const maskedLines = stripCommentsAndStrings(spanLines.join('\n'))
+    .split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+  while (maskedLines.length > 0 && /^\};?$/.test(maskedLines[maskedLines.length - 1])) maskedLines.pop();
+  const masked = maskedLines.join('\n');
+  if (masked.includes('{') || masked.includes('}') || masked.includes('@')) return null;
+  if (/\b(data\s+class|class|object|enum|interface|typealias)\b/.test(masked)) return null;
+  const members: string[] = [];
+  for (const raw of masked.split('\n')) {
+    const line = raw.trim();
+    if (line.length === 0) continue;
+    if (!/^(fun|val|var)\b/.test(line)) return null;
+    if (line.startsWith('fun ')) {
+      if (line.includes('=')) return null;
+      members.push('  ' + mapSignature(line, 'fun'));
+      continue;
+    }
+    const optional = /\bget\s*\(\s*\)\s*=\s*null\b/.test(line);
+    if (line.includes('=') && !optional) return null;
+    const cleaned = line.replace(/\s+get\s*\(\s*\)\s*=\s*null\s*$/, '').trim();
+    const prop = /^(val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$/.exec(cleaned);
+    if (prop === null) return null;
+    const type = mapType(prop[3].replace(/\?$/, '').trim());
+    members.push('  ' + prop[2] + (optional ? '?: ' : ': ') + type);
+  }
+  if (members.length === 0) return null;
+  return 'export interface ' + symbol.name + ' {\n' + members.join('\n') + '\n}';
+}
+
 function enumEntries(src: string, symbol: SourceSymbol): string[] | null {
-  const lines = src.split('\n').slice(symbol.line - 1, symbol.endLine).join('\n');
-  const match = /enum\s+class\s+[A-Za-z_][A-Za-z0-9_]*[^{]*\{([\s\S]*?)\}/.exec(lines);
+  // C4 enum-simple：注释/字符串先掩掉；允许结尾 `;`（其后必须为空），拒绝构造参数/方法/注解。
+  const masked = stripCommentsAndStrings(src).split('\n').slice(symbol.line - 1, symbol.endLine).join('\n');
+  const match = /enum\s+class\s+[A-Za-z_][A-Za-z0-9_]*[^{]*\{([\s\S]*?)\}/.exec(masked);
   if (match === null) return null;
-  const body = match[1];
-  if (body.includes('(') || body.includes(';')) return null;
+  let body = match[1];
+  const semicolon = body.indexOf(';');
+  if (semicolon >= 0) {
+    const rest = body.slice(semicolon + 1).trim();
+    if (rest.length > 0) return null;
+    body = body.slice(0, semicolon);
+  }
+  if (body.includes('(') || body.includes('@') || /\b(fun|val|var|companion|object)\b/.test(body)) return null;
   const entries = body.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
   if (entries.length === 0 || entries.some((entry) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry))) return null;
   return entries;
@@ -680,45 +786,42 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
     };
   }
   if (symbol.kind === 'interface') {
-    if (symbol.memberSignatures.length === 0) return null;
-    const members = symbol.memberSignatures
-      .map((signature) => '  ' + mapSignature(signature, signature.startsWith('fun ') ? 'fun' : signature.startsWith('val ') ? 'val' : 'var'))
-      .join('\n');
+    const target = interfaceSkeletonTarget(src, symbol);
+    if (target === null) return null;
     return {
       id: 'auto-interface-' + symbol.name, symbol: symbol.name, kind: 'interface', line: symbol.line,
       lines: symbol.lineCount, template: 'interface-skeleton',
-      target: 'export interface ' + symbol.name + ' {\n' + members + '\n}',
+      target,
     };
   }
   if (symbol.kind === 'val' || symbol.kind === 'var') {
     const line = src.split('\n')[symbol.line - 1] ?? '';
-    const match = /(?:const\s+)?(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+))?=\s*(.+)$/.exec(line.trim());
+    const match = /^(?:(?:public|private|internal|protected|const|override|open|final|inline|lateinit)\s+)*(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+))?=\s*([\s\S]+)$/.exec(line.trim());
     if (match === null) return null;
     const initializer = match[3].trim().replace(/;?$/, '');
-    if (!/^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?[fFlL]?|true|false)$/.test(initializer)) return null;
-    const type = mapType(match[2] ?? (/^(true|false)$/.test(initializer) ? 'Boolean' : /^["']/.test(initializer) ? 'String' : 'Int'));
+    const literal = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?[fFlL]?|true|false)$/.exec(initializer);
+    let valueText: string;
+    let inferred: string;
+    if (literal !== null) {
+      valueText = initializer.replace(/(\d)[lLfFdD]$/, '$1');
+      inferred = /^(true|false)$/.test(initializer) ? 'Boolean' : /^["']/.test(initializer) ? 'String' : 'Int';
+    } else {
+      const folded = foldNumericExpression(initializer);
+      if (folded === null) return null;
+      valueText = folded;
+      inferred = 'Int';
+    }
+    const type = mapType(match[2] ?? inferred);
     return {
       id: 'auto-const-' + symbol.name, symbol: symbol.name, kind: symbol.kind, line: symbol.line,
       lines: symbol.lineCount, template: 'const',
-      target: 'export const ' + match[1] + ': ' + type + ' = ' + initializer,
+      target: 'export const ' + match[1] + ': ' + type + ' = ' + valueText,
     };
   }
   return null;
 }
 
 // ---------------------------------------------------------------- 分类
-
-/** 接口里是否有默认实现（fun x() = ... / fun x() { ... }）：有则不能当纯骨架 auto。 */
-function hasDefaultMembers(src: string, symbol: SourceSymbol): boolean {
-  const lines = src.split('\n').slice(symbol.line, symbol.endLine);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^(fun|val|var)\b/.test(trimmed) && (/=\{/.test(trimmed) || /=\s*[^;]/.test(trimmed) || /\{\s*$/.test(trimmed))) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): FileEdit {
   const edit: FileEdit = { path: file.rel, role: file.role, blockedReason: file.blockedReason, auto: [], agent: [], blocked: [] };
@@ -741,8 +844,7 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
       continue;
     }
     const auto = buildAutoAction(file.src, symbol);
-    const interfaceDefaults = symbol.kind === 'interface' && hasDefaultMembers(file.src, symbol);
-    if (auto !== null && blockedRisks.length === 0 && !interfaceDefaults) {
+    if (auto !== null && blockedRisks.length === 0) {
       edit.auto.push(auto);
       continue;
     }
@@ -761,17 +863,34 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
   }
   const unmapped = apis.filter((api) => api.file === file.rel && api.status === 'unmapped');
   if (unmapped.length > 0) {
-    const lines = unmapped.map((api) => api.line).sort((a, b) => a - b);
-    edit.agent.push({
-      id: 'slot-pending', file: file.rel, symbol: 'imports', kind: 'imports',
-      line: lines[0], endLine: lines[lines.length - 1], lineCount: lines[lines.length - 1] - lines[0] + 1,
-      signature: unmapped.map((api) => api.api).join(', '),
-      risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
-      apis: unmapped.map((api) => api.api),
-      context: '未命中实测映射的平台 import（' + unmapped.length + ' 条）',
-      acceptance: ['lint'],
-      tokenEstimate: Math.ceil((unmapped.map((api) => api.api).join(', ').length + 300) / 4),
-    });
+    const sortedUnmapped = unmapped.slice().sort((a, b) => a.line - b.line || a.api.localeCompare(b.api));
+    const annotationOnly = sortedUnmapped.every((api) => ANNOTATION_IMPORT_ALLOWLIST.has(api.api));
+    if (annotationOnly) {
+      const target = sortedUnmapped.map((api) => {
+        const annotation = api.api.split('.').pop() ?? api.api;
+        return '// 删除 import ' + api.api + '（编译期注解，无 ArkTS 对应）；同步删除源码中的 @' + annotation + ' 使用';
+      }).join('\n');
+      edit.auto.push({
+        id: 'auto-import-annotation-' + sortedUnmapped[0].line,
+        symbol: null, kind: 'imports',
+        line: sortedUnmapped[0].line,
+        lines: sortedUnmapped[sortedUnmapped.length - 1].line - sortedUnmapped[0].line + 1,
+        template: 'import-annotation',
+        target,
+      });
+    } else {
+      const lines = unmapped.map((api) => api.line).sort((a, b) => a - b);
+      edit.agent.push({
+        id: 'slot-pending', file: file.rel, symbol: 'imports', kind: 'imports',
+        line: lines[0], endLine: lines[lines.length - 1], lineCount: lines[lines.length - 1] - lines[0] + 1,
+        signature: unmapped.map((api) => api.api).join(', '),
+        risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
+        apis: unmapped.map((api) => api.api),
+        context: '未命中实测映射的平台 import（' + unmapped.length + ' 条）',
+        acceptance: ['lint'],
+        tokenEstimate: Math.ceil((unmapped.map((api) => api.api).join(', ').length + 300) / 4),
+      });
+    }
   }
   edit.auto.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.id.localeCompare(b.id)));
   edit.agent.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.symbol.localeCompare(b.symbol)));
