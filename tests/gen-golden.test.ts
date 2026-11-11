@@ -54,7 +54,7 @@ interface GenReport {
 }
 
 function makeTmp(t: TestHooks): string {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-golden-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-golden-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

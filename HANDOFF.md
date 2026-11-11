@@ -1,8 +1,9 @@
-# 交接文档
+# apk2hap 交接文档
 
 [文档索引](docs/README.md)
 
-> 给下一个会话（人或 agent）接手用。先读这份，再读 `README.md` 和 `skills/arkts-port/SKILL.md`。
+> 项目原名 `arkts-port`；GitHub 仓库已重命名为 `apk2hap`，本地目录可能仍是 `arkts-port`（另有 symlink `apk2hap`）。
+> 给下一个会话（人或 agent）接手用。先读这份，再读 `README.md` 和 `skills/apk2hap/SKILL.md`。
 
 ## 1. 这个项目要解决什么
 
@@ -120,7 +121,7 @@ legado 环境里的现成路径：
 
 ## 8. 新会话怎么接手
 
-1. 读：`README.md` → `adapters/README.md` → `skills/arkts-port/SKILL.md` → `rules/arkts-restrictions.md`
+1. 读：`README.md` → `adapters/README.md` → `skills/apk2hap/SKILL.md` → `rules/arkts-restrictions.md`
 2. 跑一遍验证环境还在：
    ```bash
    node cli/doctor.ts --project /mnt/d/Project/legado-with-MD3/.refs/arkts-check \
@@ -146,4 +147,4 @@ legado 环境里的现成路径：
 
 ## 10. 固定命令速查
 
-完整命令序列、token 纪律与三道门禁见 `skills/arkts-port/SKILL.md`。不要在这里复制第二份，避免漂移。
+完整命令序列、token 纪律与三道门禁见 `skills/apk2hap/SKILL.md`。不要在这里复制第二份，避免漂移。

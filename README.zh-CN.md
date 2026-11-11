@@ -9,11 +9,13 @@
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-7da1de?style=flat-square">
 </p>
 
-# arkts-port
+# apk2hap
 
-**面向 HarmonyOS ArkTS 的确定性、证据优先迁移工具链，支持 Android/JVM 与 JS/TS 模块。**
+**APK→HAP 源码级迁移流水线：语言适配器 + 可验证门禁。**
 
-arkts-port 不承诺「一键 APK 转 HAP」。它让迁移的每一步都可执行、可核验：先编译并运行原实现，产出 golden 基准；再用 TypeScript 语义转写重放并逐项比对；最后适配 ArkTS，通过编译与可达性门禁后才构建 HAP。语义转写仍由人或 agent 完成，机械适配、编排与验证交给工具。
+apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当前支持 Kotlin/Java 与 JS/TS，更多语言走适配器）；APK 与 HAP 是两端平台的构建产物——APK 是 Android 源工程侧产物，HAP 是 HarmonyOS 目标侧产物。因此这里的「迁移应用」指迁移源码并重新构建，而不是解包/重打包。ArkTS 适配只是流水线中的一个语言适配器，不是产品全部。
+
+流水线让迁移的每一步都可执行、可核验：先编译并运行原实现，产出 golden 基准；再用 TypeScript 语义转写重放并逐项比对；最后适配 ArkTS，通过编译与可达性门禁后才构建 HAP。语义转写仍由人或 agent 完成，机械适配、编排与验证交给工具。
 
 ## 提供什么
 
@@ -107,7 +109,7 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 | [docs/cases.zh-CN.md](docs/cases.zh-CN.md) | 案例证据、复跑命令与许可边界。 |
 | [adapters/README.md](adapters/README.md) | 语言适配器契约与支持语言。 |
 | [rules/arkts-restrictions.md](rules/arkts-restrictions.md) | ArkTS 限制与 codemod 规则。 |
-| [skills/arkts-port/SKILL.md](skills/arkts-port/SKILL.md) | 给 agent 的固定操作流程。 |
+| [skills/apk2hap/SKILL.md](skills/apk2hap/SKILL.md) | 给 agent 的固定操作流程。 |
 
 ## 状态与边界
 

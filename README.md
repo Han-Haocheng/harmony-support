@@ -9,11 +9,13 @@
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-7da1de?style=flat-square">
 </p>
 
-# arkts-port
+# apk2hap
 
-**Deterministic, evidence-first toolchain for migrating Android/JVM and JS/TS modules to HarmonyOS ArkTS.**
+**Source-level APK→HAP migration pipeline with language adapters and verifiable gates.**
 
-arkts-port does not promise one-click APK-to-HAP conversion. It makes each migration step executable and checkable: the original implementation is compiled and run to produce a golden baseline, a TypeScript transcript is replayed against that baseline, and the ArkTS adaptation must pass compile and reachability gates before a HAP is built. Semantic rewriting remains human or agent work; mechanical adaptation, orchestration, and verification are automated.
+apk2hap is not an APK decompiler or a binary converter. The input is **source code** (Kotlin/Java and JS/TS today, more languages through adapters); an APK and a HAP are build artifacts of the two platforms — the APK is the source-side Android artifact, the HAP is the target-side HarmonyOS artifact — so migrating an app here means migrating its source and rebuilding it, not unpacking and repacking a package. ArkTS adaptation is one language adapter inside the pipeline, not the whole product.
+
+The pipeline still makes every step executable and checkable: the original implementation is compiled and run to produce a golden baseline, a TypeScript transcript is replayed against that baseline, and the ArkTS adaptation must pass compile and reachability gates before a HAP is built. Semantic rewriting remains human or agent work; mechanical adaptation, orchestration, and verification are automated.
 
 ## What you get
 
@@ -106,7 +108,7 @@ The case READMEs under [cases/](cases/) are Chinese-only; the table above is the
 | [docs/cases.md](docs/cases.md) | Case evidence, commands, and licensing boundaries. |
 | [adapters/README.en.md](adapters/README.en.md) | Language adapter contract and supported languages. |
 | [rules/arkts-restrictions.en.md](rules/arkts-restrictions.en.md) | ArkTS restrictions and the codemod's rule set. |
-| [skills/arkts-port/SKILL.en.md](skills/arkts-port/SKILL.en.md) | Fixed operating procedure for agents. |
+| [skills/apk2hap/SKILL.en.md](skills/apk2hap/SKILL.en.md) | Fixed operating procedure for agents. |
 
 ## Status and boundaries
 

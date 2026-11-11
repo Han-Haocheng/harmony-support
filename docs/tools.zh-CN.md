@@ -86,7 +86,7 @@ stage-case, acceptance
 客户端配置：
 
 ```json
-{"mcpServers":{"arkts-port":{"command":"node","args":["cli/mcp-server.ts","--cwd","<repo>"]}}}
+{"mcpServers":{"apk2hap":{"command":"node","args":["cli/mcp-server.ts","--cwd","<repo>"]}}}
 ```
 
 错误语义：未知工具返回 JSON-RPC `-32602`；缺少必需参数、CLI 退出码非零或超时都会返回 `result.isError = true`，并附上 CLI 的退出码 `[exit N]`。`--allow` 限制暴露的工具子集，`--timeout` 以毫秒设置每次调用的超时。

@@ -2315,6 +2315,81 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node cli/gen-golden.ts --lang jvm --src out/review/b14-java/src --main out/review/b14-java/src/Main.java --out out/review/b14-java/golden --json
     node cli/arkts-query.ts --kind all --query Reflect --json
 
+---
+
+# 阶段 B-15：apk2hap 重命名 / 重组 / 结构 / 大常量 / 旧名清理
+
+- 复核时间：2026-11-11 11:07–11:35 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖，不在本卡。
+- 测试：scoped node --test tests/ = 489/487/0/2；targeted mcp 23/23、big-const 8/8、corpus 19/19、port 45/45、ui-skeleton 18/18、gen-golden 44/44。
+
+## B15.0 交付物结论
+
+| 项 | 结论 | 证据摘要 |
+|---|---|---|
+| 身份重命名 | **PASS** | package name=apk2hap；repository/homepage=Han-Haocheng/apk2hap；README/README.zh-CN 标题 apk2hap；docs/positioning.md 存在；skills/apk2hap/SKILL.md+en；MCP SERVER_NAME=apk2hap。 |
+| 旧名清理 | **PASS** | src/cli/tests/skills/package/README 无 arkts-port/arkts_port；仅 positioning/project-structure 以“原名/仓库目录”历史说明出现。 |
+| 重组 | **PASS** | src/ 10 域 24 实现；cli/ 26 入口（24 wrapper + mcp/big-const）；24/24 wrapper --help exit0；port fidelity 62/62、16/16；import 图 24 文件 0 循环；mcp/big-const 未迁（按卡）。 |
+| 结构文档 | **PASS** | docs/project-structure.md 297 行；当前/目标树、10 层、old→new 25/25、依赖规则、phase1/phase2、不做清单齐全。 |
+| big-const | **PASS** | 8/8；只扫描不改写；legado 实测 3 处 1,301,226 B，S2TDict 1,087,944 B（1.038 MiB），T2SDict 143,176 B、BookSourceUtils 70,106 B；loader 建议可用。 |
+| 工作树 | **PASS** | README/README.zh-CN/docs/package/src/cli/tests/skills/THIRD_PARTY_LICENSES 预期变更；src/ 未跟踪待提交；无 remote/push；无意外文件。 |
+
+总判定：**PASS**。重命名/重组/结构/大常量/旧名清理均通过；无阻塞项。
+
+## B15.1 身份与旧名（PASS）
+
+- package.json：name apk2hap、repository git+https://github.com/Han-Haocheng/apk2hap.git、homepage 同；20 scripts。
+- README/README.zh-CN 标题 # apk2hap，定位“source-level APK→HAP migration pipeline”；docs/positioning.md；skills/apk2hap（SKILL.md + SKILL.en.md）；MCP SERVER_NAME=apk2hap。
+- grep src/cli/tests/skills/package/README 无旧名；HANDOFF/positioning/project-structure 保留“原名 arkts-port/仓库目录仍 arkts-port”历史说明，符合任务允许范围。
+
+## B15.2 src/ 10 域 + cli wrapper（PASS）
+
+    src/ 10 域：adapters arkts build closure device golden inventory orchestration reporting ui
+    24 个实现 .ts；cli 26 入口 = 24 wrapper + mcp-server + big-const
+    24/24 wrapper --help exit0
+    import 图：24 files / 0 cycles
+    port --case cases/legado --stages fidelity → PASS 100%（62/62，16/16）
+
+- wrapper 仅 re-export 实现（如 cli/port.ts → src/orchestration/port.ts），CLI 契约不变；tests 仍通过 cli 入口运行。
+- mcp-server.ts 与 big-const.ts 未迁，按任务卡；结构文档标 mcp phase2、big-const 单列不在 25。
+- src/ 10 域、24 实现对结构文档 §4/§5；依赖方向符合层规则（未发现反向 import/循环）。
+
+## B15.3 docs/project-structure.md（PASS）
+
+- 297 行：项目名/定位、当前树/目标树、10 层职责、old→new 25/25 映射、依赖规则、phase1 迁 24 + phase2 mcp、验收标准、不做清单。
+- 25/25 行数=25；big-const 明确不在 25 内；工具名保留 arkts-*，项目名 apk2hap，区分正确。
+
+## B15.4 big-const（PASS）
+
+    node cli/big-const.ts --root /mnt/d/Project/legado-with-MD3 --threshold 65536 --ext ts,ets --json
+    # 8/8 单测；exit 0；只扫描不改写
+    # scannedFiles 2200；findings 3；totalBytes 1,301,226
+    # S2TDict.ets 1,087,944 B（array，line 6）
+    # T2SDict.ets 143,176 B；BookSourceUtils.ets 70,106 B
+    # 每条给 suggestion（rawfile/JSON 或 resource/rawfile）
+
+- 任务卡“194 文件”指目标子集；tool 对 legado 全目录扫描 2200 文件仍只命中 3 处，与 1,301,226/S2TDict 1,087,944 一致。
+- 只扫描不改写；loader-template 仅输出建议，不自动生成/替换常量。
+
+## B15.5 工作树 / 提交清单（PASS）
+
+- git status：M HANDOFF/README/README.zh-CN/THIRD_PARTY_LICENSES/docs/package/cli/tests；D 旧 skills/arkts-port；?? src/、cli/big-const、docs/positioning、docs/project-structure、skills/apk2hap、tests/big-const。
+- src/ 未跟踪待提交；无 remote/push 操作；无意外文件/生成物。
+- 提交清单与任务卡一致：重命名/重组/结构/大常量/旧名清理；public docs/推送不在本卡。
+
+## B15.6 最终发布建议
+
+- **PASS**（B-15 本地代码范围）。身份/旧名/重组/结构文档/big-const/工作树均通过；24 wrapper 全 help、port 62/62、0 循环依赖、25/25 映射。无阻塞项。
+
+## B15.7 复跑命令
+
+    cd /mnt/d/Project/arkts-port
+    node --test tests/
+    node --test tests/mcp-server.test.ts tests/big-const.test.ts tests/corpus.test.ts       tests/port.test.ts tests/ui-skeleton.test.ts tests/gen-golden.test.ts
+    node cli/port.ts --case cases/legado --stages fidelity --json
+    node cli/big-const.ts --root /mnt/d/Project/legado-with-MD3 --threshold 65536 --ext ts,ets --json
+    # wrapper help / 循环依赖脚本见 B15.2
+
+
 
 
 

@@ -39,7 +39,7 @@ interface Report {
 }
 
 function makeTmp(t: TestHooks): string {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-ui-skeleton-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-ui-skeleton-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

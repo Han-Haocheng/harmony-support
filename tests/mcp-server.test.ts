@@ -167,7 +167,7 @@ test('initialize：返回 MCP 1.x 字段与 tools 能力', async (t) => {
   const result = response.result as Record<string, any>;
   assert.equal(result.protocolVersion, '2024-11-05');
   assert.equal(typeof result.capabilities.tools, 'object');
-  assert.equal(result.serverInfo.name, 'arkts-port');
+  assert.equal(result.serverInfo.name, 'apk2hap');
   assert.equal(typeof result.serverInfo.version, 'string');
 });
 
@@ -270,7 +270,7 @@ test('tools/call：verify-fidelity 真实比对 cases/legado，pass=true', async
 
 test('tools/call：arkts_query 查询 SDK 声明 / 规则 / Android 映射（fixture SDK）', async (t) => {
   const client = withServer(t);
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-aq-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-mcp-aq-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sdk = join(dir, 'sdk');
   mkdirSync(join(sdk, 'ets', 'api'), { recursive: true });
@@ -333,7 +333,7 @@ test('tools/call：arkts_query 查询 SDK 声明 / 规则 / Android 映射（fix
 
 test('tools/call gen-golden js-ts：不需要 src，两次 golden 逐字节稳定', async (t) => {
   const client = withServer(t);
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-js-ts-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-mcp-js-ts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const runAt = async (outDir: string) => {
     const response = await client.request('tools/call', {
@@ -411,7 +411,7 @@ test('tools/call device-test 缺 target：isError 且不碰设备', async (t) =>
 });
 
 test('tools/call device-test check：参数拼装正确（fake hdc；无设备时 isError 带 [exit 1] 不崩）', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-device-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-mcp-device-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fakeHdc = join(dir, 'fake-hdc.sh');
   writeFileSync(fakeHdc, '#!/bin/sh\necho "fake hdc: no device (10.42.0.48:40135)" >&2\nexit 1\n', 'utf8');
@@ -479,7 +479,7 @@ test('CLI 非 0 退出：isError=true 且末尾带 [exit N]', async (t) => {
   const client = withServer(t);
   const response = await client.request('tools/call', {
     name: 'doctor',
-    arguments: { project: '/nonexistent-arkts-port-xyz' },
+    arguments: { project: '/nonexistent-apk2hap-xyz' },
   });
   assert.equal(isErrorOf(response), true);
   assert.match(textOf(response), /\[exit 1\]/);
@@ -496,7 +496,7 @@ test('--timeout：超时调用返回 isError=true 且写明超时', async (t) =>
 });
 
 test('--cwd：子进程工作目录被限制在该目录（root="." 只扫到本地文件）', async (t) => {
-  const sandbox = mkdtempSync(join(tmpdir(), 'arkts-port-mcp-cwd-'));
+  const sandbox = mkdtempSync(join(tmpdir(), 'apk2hap-mcp-cwd-'));
   t.after(() => rmSync(sandbox, { recursive: true, force: true }));
   mkdirSync(join(sandbox, 'src'), { recursive: true });
   writeFileSync(join(sandbox, 'src', 'A.kt'), 'package a;\n\nfun a() = 1\n', 'utf8');
@@ -546,7 +546,7 @@ test('用法错误 exit 2；--help exit 0', () => {
   const cases: string[][] = [
     ['--bogus'],
     ['--cwd'],
-    ['--cwd', '/nonexistent-arkts-port-xyz'],
+    ['--cwd', '/nonexistent-apk2hap-xyz'],
     ['--allow', 'nope'],
     ['--timeout', 'abc'],
   ];

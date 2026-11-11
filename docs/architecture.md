@@ -4,7 +4,7 @@
 
 ## 1. Scope and invariant
 
-arkts-port migrates source modules to HarmonyOS ArkTS. It is built around one invariant:
+apk2hap migrates Android source modules to HarmonyOS. It is built around one invariant:
 
 > A conversion is accepted only when an executable check proves it.
 
@@ -149,7 +149,7 @@ Adding a language means filling those hooks, not editing the gate sequence. The 
 | `cli/` | Deterministic entrypoints shared by humans, CI, and MCP |
 | `adapters/` | Language contracts and coupling rules |
 | `rules/` | ArkTS restrictions, pitfalls, API mapping, conversion-share and UI mapping rules |
-| `skills/arkts-port/` | Fixed operating procedure for agents |
+| `skills/apk2hap/` | Fixed operating procedure for agents |
 | `cases/` | Reproducible harnesses, goldens, actuals, and case scripts |
 | `scripts/` | External evidence staging and end-to-end acceptance |
 | `templates/` | Harness scaffolds for each language |

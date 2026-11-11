@@ -21,7 +21,7 @@ interface RunResult {
   stderr: string;
 }
 
-function makeTmp(t: TestHooks, prefix = 'arkts-port-port-'): string {
+function makeTmp(t: TestHooks, prefix = 'apk2hap-port-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -115,6 +115,8 @@ function makeSandbox(t: TestHooks): string {
   mkdirSync(cliDir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
   cpSync(portPath, join(cliDir, 'port.ts'));
+  mkdirSync(join(dir, 'src', 'orchestration'), { recursive: true });
+  cpSync(join(repoRoot, 'src', 'orchestration', 'port.ts'), join(dir, 'src', 'orchestration', 'port.ts'));
 
   writeFakeTool(cliDir, 'analyze-coupling', {
     stdout: JSON.stringify({ files: 3, totalLoc: 120, autoConvertiblePct: 50, verdict: 'high' }),
@@ -364,7 +366,7 @@ test('验收：--case cases/legado --stages fidelity → PASS（100%）且报告
   assert.ok(['case/actual.json', 'replay.ts'].includes(String(metrics.actualSource)));
 
   const log = readFileSync(join(logsDir, 'fidelity.log'), 'utf8');
-  assert.match(log, /# arkts-port 阶段: fidelity/);
+  assert.match(log, /# apk2hap 阶段: fidelity/);
   assert.match(log, /# 状态: PASS/);
   assert.match(log, /# 退出码: 0/);
   assert.match(log, /verify-fidelity\.ts/);
@@ -376,6 +378,8 @@ test('验收：--case cases/legado --stages fidelity → PASS（100%）且报告
 
 function useRealFidelity(sandbox: string): void {
   cpSync(join(repoRoot, 'cli', 'verify-fidelity.ts'), join(sandbox, 'cli', 'verify-fidelity.ts'));
+  mkdirSync(join(sandbox, 'src', 'golden'), { recursive: true });
+  cpSync(join(repoRoot, 'src', 'golden', 'verify-fidelity.ts'), join(sandbox, 'src', 'golden', 'verify-fidelity.ts'));
 }
 
 function writeResultCase(sandbox: string, goldenValue: number, actualValue: number): void {
@@ -533,7 +537,7 @@ test('全链 all：7 个阶段全 PASS，子工具参数与环境变量映射正
 
   for (const stageName of ['analyze', 'adapt', 'diff', 'fidelity', 'lint', 'reach', 'build']) {
     const log = readFileSync(join(logsDir, stageName + '.log'), 'utf8');
-    assert.match(log, new RegExp('# arkts-port 阶段: ' + stageName));
+    assert.match(log, new RegExp('# apk2hap 阶段: ' + stageName));
   }
 });
 

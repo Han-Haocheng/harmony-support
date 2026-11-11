@@ -15,7 +15,7 @@
 
 ## 1. 方法与 v2 实测基准
 
-- 证据目录（只读）：`/mnt/d/Project/legado-with-MD3/.refs/`；工作区：`/mnt/d/Project/arkts-port`。
+- 证据目录（只读）：`/mnt/d/Project/legado-with-MD3/.refs/`；工作区：`/mnt/d/Project/apk2hap`（symlink；本地目录可能仍是 `arkts-port`）。
 - token 估算统一按 **3.8 B/token**（中英混排源码/日志；ASCII 代码约 4 B/token），误差 **±20%**；未采集 API 账单。
 - 「收益」= 单次触发可省的 token（不含一次性开发成本，后者见 §8）。
 

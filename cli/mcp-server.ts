@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * arkts-port MCP 薄包装（零依赖，JSON-RPC over stdio，newline-delimited JSON）。
+ * apk2hap MCP 薄包装（零依赖，JSON-RPC over stdio，newline-delimited JSON）。
  *
  * 目标：把现有 CLI 暴露成 MCP 工具，agent 直接调用；本文件只做参数映射与进程转发，
  * 不复制任何门禁/适配/分析逻辑（全部 spawn 现有 cli/*.ts 与 scripts/*.mjs）。
@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVER_NAME = 'arkts-port';
+const SERVER_NAME = 'apk2hap';
 const SERVER_VERSION = '0.1.0';
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18'];
 const DEFAULT_PROTOCOL = '2024-11-05';
@@ -602,7 +602,7 @@ function handleInitialize(params: unknown): Record<string, unknown> {
     protocolVersion: protocolVersion,
     capabilities: { tools: { listChanged: false } },
     serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-    instructions: 'arkts-port 薄包装：只转发 CLI；优先用 --json 拿结构化结果，避免回读长日志。',
+    instructions: 'apk2hap 薄包装：只转发 CLI；优先用 --json 拿结构化结果，避免回读长日志。',
   };
 }
 

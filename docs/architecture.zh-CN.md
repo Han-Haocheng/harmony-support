@@ -4,7 +4,7 @@
 
 ## 1. 范围与不变量
 
-arkts-port 把源码模块迁移到 HarmonyOS ArkTS。它围绕一个不变量构建：
+apk2hap 把 Android 源码模块迁移到 HarmonyOS（ArkTS 是当前语言适配器，流水线本身面向多语言）。它围绕一个不变量构建：
 
 > 只有可执行检查能证明的转换才会被接受。
 
@@ -149,7 +149,7 @@ legado case 测量了这一差距：
 | `cli/` | 供人类、CI 与 MCP 共用的确定性入口 |
 | `adapters/` | 语言契约与耦合规则 |
 | `rules/` | ArkTS 限制、陷阱、API 映射、conversion-share 与 UI 映射规则 |
-| `skills/arkts-port/` | 给 agent 的固定操作流程 |
+| `skills/apk2hap/` | 给 agent 的固定操作流程 |
 | `cases/` | 可复现的 harness、golden、actual 与 case 脚本 |
 | `scripts/` | 外部证据暂存与端到端验收 |
 | `templates/` | 各语言的 harness 脚手架 |

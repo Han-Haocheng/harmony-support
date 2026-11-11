@@ -1,8 +1,8 @@
-# arkts-port
+# apk2hap
 
 [Documentation index](../../docs/README.md) · [简体中文](SKILL.md)
 
-Verifiable migration: Android → HarmonyOS (ArkTS). A conversion without a golden comparison is not accepted; **the agent only makes judgments, mechanical actions go to the CLI**.
+**The agent procedure for apk2hap**: a source-level APK→HAP migration pipeline (current language adapter: ArkTS; tool names remain `arkts-*`). A conversion without a golden comparison is not accepted; **the agent only makes judgments, mechanical actions go to the CLI**.
 
 ## When to use / when not to
 - Use: pure logic modules; when you need to prove "it was converted correctly"; when upstream will sync repeatedly.

@@ -75,7 +75,7 @@ const MODULE_JSON5 = [
 ].join('\n');
 
 function makeTmp(t: TestHooks): string {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-doctor-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-doctor-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

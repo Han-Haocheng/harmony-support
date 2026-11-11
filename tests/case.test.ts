@@ -53,7 +53,7 @@ interface Report {
 }
 
 function makeTmp(t: TestHooks): string {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-case-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-case-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -134,6 +134,8 @@ function makeSandbox(t: TestHooks): { root: string; cases: string } {
   write(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   mkdirSync(join(root, 'cli'), { recursive: true });
   cpSync(casePath, join(root, 'cli', 'case.ts'));
+  mkdirSync(join(root, 'src', 'orchestration'), { recursive: true });
+  cpSync(join(repoRoot, 'src', 'orchestration', 'case.ts'), join(root, 'src', 'orchestration', 'case.ts'));
   write(join(root, 'tests', 'fixtures', 'case-runner', 'fake-cli.mjs'), FAKE_CLI);
   write(join(root, 'tests', 'fixtures', 'case-runner', 'fake-run.mjs'), FAKE_RUN);
   const cases = join(root, 'cases');

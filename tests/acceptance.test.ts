@@ -45,7 +45,7 @@ interface Report {
 }
 
 function makeTmp(t: TestHooks): string {
-  const dir = mkdtempSync(join(tmpdir(), 'arkts-port-acceptance-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-acceptance-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

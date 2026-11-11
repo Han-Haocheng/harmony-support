@@ -366,7 +366,7 @@ test('截图：snapshot_display + file recv 落盘，报告 bytes/remote，exit 
   const report = JSON.parse(res.stdout) as Record<string, any>;
   assert.equal(report.screenshot.status, 'captured');
   assert.equal(report.screenshot.path, shot);
-  assert.match(String(report.screenshot.remote), /^\/data\/local\/tmp\/arkts-port-device-test-\d+\.jpeg$/);
+  assert.match(String(report.screenshot.remote), /^\/data\/local\/tmp\/apk2hap-device-test-\d+\.jpeg$/);
   assert.equal(report.screenshot.bytes, Buffer.byteLength('FAKE_JPEG_BYTES'));
   assert.equal(statSync(shot).size, Buffer.byteLength('FAKE_JPEG_BYTES'));
   assert.ok(wasCalled(fake, 'snapshot_display -f'));

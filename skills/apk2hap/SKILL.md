@@ -1,8 +1,8 @@
-# arkts-port
+# apk2hap
 
 [文档索引](../../docs/README.md) · [English](SKILL.en.md)
 
-Android → HarmonyOS（ArkTS）的可验证迁移。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
+**apk2hap 的 agent 操作流程**：APK→HAP 源码级迁移流水线（当前语言适配器：ArkTS；工具名保留 `arkts-*`）。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
 
 ## 何时用 / 不用
 - 用：纯逻辑模块；需要证明「转对了」；上游会反复同步。

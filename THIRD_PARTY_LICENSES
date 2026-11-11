@@ -2,7 +2,7 @@
 
 This repository is licensed under the MIT License (see [LICENSE](LICENSE)).
 
-arkts-port does not bundle or commit third-party source code. Upstream projects
+apk2hap does not bundle or commit third-party source code. Upstream projects
 referenced by the case studies stay outside this repository and remain under
 their own licenses.
 

@@ -86,7 +86,7 @@ stage-case, acceptance
 Client configuration:
 
 ```json
-{"mcpServers":{"arkts-port":{"command":"node","args":["cli/mcp-server.ts","--cwd","<repo>"]}}}
+{"mcpServers":{"apk2hap":{"command":"node","args":["cli/mcp-server.ts","--cwd","<repo>"]}}}
 ```
 
 Error semantics: an unknown tool returns JSON-RPC `-32602`; a missing required parameter, a non-zero CLI exit, or a timeout returns `result.isError = true` with the CLI's exit code appended as `[exit N]`. `--allow` limits the exposed subset, and `--timeout` sets the per-call timeout in milliseconds.

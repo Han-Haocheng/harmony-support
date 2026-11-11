@@ -2,7 +2,7 @@
 
 [Documentation index](README.md) · [简体中文](cases.zh-CN.md)
 
-Three cases are committed as reproducible evidence. Each one keeps third-party source outside the repository: only harnesses, golden/actual data, and the scripts that drive them are committed.
+Three cases are committed as reproducible evidence. They exercise `apk2hap`'s source-level pipeline: the input is the upstream source (the APK belongs to the Android-side project), the output is HarmonyOS source plus evidence (the HAP is the target-side artifact). Each case keeps third-party source outside the repository: only harnesses, golden/actual data, and the scripts that drive them are committed.
 
 ## 1. Setup
 

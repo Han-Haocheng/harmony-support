@@ -20,7 +20,7 @@ const NL = String.fromCharCode(10);
 
 const SIGNED_CONTENT = 'SIGNED-HAP-CONTENT';
 const UNSIGNED_CONTENT = 'UNSIGNED-HAP';
-const REMOTE_SHOT = '/data/local/tmp/arkts-port-sign-hap.jpeg';
+const REMOTE_SHOT = '/data/local/tmp/apk2hap-sign-hap.jpeg';
 
 interface TestHooks {
   after(fn: () => void): void;

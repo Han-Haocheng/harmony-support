@@ -7,6 +7,7 @@ The root README only lists entry points; the complete documentation lives here. 
 
 | 文档 / Doc | English | 中文 | 讲什么 / What it covers |
 |---|---|---|---|
+| 定位 / Positioning | — | [positioning.md](positioning.md) | 项目定位、输入输出、语言适配器、流水线、门禁与不做清单。 / Positioning, inputs/outputs, adapters, pipeline, gates, and non-goals. |
 | 架构 / Architecture | [architecture.md](architecture.md) | [architecture.zh-CN.md](architecture.zh-CN.md) | 阶段模型、两段式设计、fail-closed 规则、确定性与边界。 / Stage model, two-phase design, fail-closed rules, determinism, and limits. |
 | 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 23 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 23 entrypoints. |
 | 案例证据 / Case evidence | [cases.md](cases.md) | [cases.zh-CN.md](cases.zh-CN.md) | 三个案例的可复跑证据与许可边界。 / Reproducible evidence and licensing boundaries for the three cases. |
@@ -38,7 +39,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | 踩坑清单 / Pitfalls | [pitfalls.en.md](../rules/pitfalls.en.md) | [pitfalls.md](../rules/pitfalls.md) | 构建工具链与类型检查的坑。 / Build-toolchain and type-checking pitfalls. |
 | 转换占比规则 / Conversion-share rules | — | [conversion-share.json](../rules/conversion-share.json) | 四类转换占比的规则、v1.1 conservative/broad profile 与版本。 / Rules, v1.1 conservative/broad profiles, and version for the four conversion shares. |
 | UI 映射规则 / UI mapping rules | — | [ui-mapping.json](../rules/ui-mapping.json) | UI 骨架白名单、safe/excluded 规则与 version 3 / sha256。 / UI skeleton allowlist, safe/excluded rules, and version 3 / sha256. |
-| Agent 流程 / Agent workflow | [SKILL.en.md](../skills/arkts-port/SKILL.en.md) | [SKILL.md](../skills/arkts-port/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
+| Agent 流程 / Agent workflow | [SKILL.en.md](../skills/apk2hap/SKILL.en.md) | [SKILL.md](../skills/apk2hap/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
 
 ## 案例与交接 / Cases and handoff
 
