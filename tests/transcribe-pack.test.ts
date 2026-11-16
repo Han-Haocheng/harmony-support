@@ -186,6 +186,11 @@ test('transcribe-pack：任务包含文件/符号/签名/风险/API/规则/golde
     assert.ok(!/Set<Set>|List<List>|Map<Map>/.test(slot.scaffold), '嵌套容器泛型不得丢参数：' + slot.symbol);
     assert.ok(!slot.scaffold.includes('->'), '函数类型必须映射为 =>：' + slot.symbol);
     assert.ok(!/\b\d[lLfFdD]\b/.test(slot.scaffold), '数字后缀必须去掉：' + slot.symbol);
+    // TS2355：非 void 返回必须有终止语句，否则壳不可编译。
+    // 与源码 isVoid 同口径：无显式返回标注即隐式 Unit（void），不需要终止语句。
+    if (/\)\s*:/.test(slot.scaffold) && !/\)\s*:\s*void\s*\{/.test(slot.scaffold)) {
+      assert.ok(/throw\s+new\s+Error\(|return\b/.test(slot.scaffold), '非 void 壳必须有 return/throw：' + slot.symbol);
+    }
   }
 
   assert.ok(task.tokenBudget.totalTokens > 0);
@@ -663,6 +668,12 @@ test('C5 scaffold：壳里的类型必须已映射成 ArkTS（原始数组/嵌�
     '',
     'fun later(ms: Long = 0L, ratio: Float = 1.0f, cb: () -> Unit) { cb() }',
     '',
+    'fun nested(run: (() -> Unit) -> Unit): Unit { run { } }',
+    '',
+    'fun withMap(cb: (Map<String, Int>) -> Unit): Unit { }',
+    '',
+    'fun twoParams(cb: (Map<String, Int>) -> Unit, n: Int): Unit { }',
+    '',
     'fun <T> generic(value: T): T { return value }',
     '',
     'fun List<String>.joined(): String { return "" }',
@@ -684,7 +695,19 @@ test('C5 scaffold：壳里的类型必须已映射成 ArkTS（原始数组/嵌�
   assert.ok(!later.includes('->'), later);
   assert.ok(byName('generic').scaffold.startsWith('// scaffold(C5)'), '泛型函数不生成 export 壳');
   assert.ok(!byName('generic').scaffold.includes('export function'));
+  const nested = byName('nested').scaffold;
+  assert.ok(nested.includes('run: (p0: () => void) => void'), '含括号参数的函数类型必须映射：' + nested);
+  assert.ok(!nested.includes('->'), nested);
+  // 函数类型参数内部含泛型逗号：只能按顶层逗号切分，不得撕成 p1 伪参数
+  const withMap = byName('withMap').scaffold;
+  assert.ok(withMap.includes('cb: (p0: Map<string, number>) => void'), '泛型逗号不得撕裂参数：' + withMap);
+  assert.ok(!withMap.includes('p1'), '泛型逗号不得产生 p1 伪参数：' + withMap);
+  const twoParams = byName('twoParams').scaffold;
+  assert.ok(twoParams.includes('cb: (p0: Map<string, number>) => void, n: number'), '顶层逗号仍应切分：' + twoParams);
+  assert.ok(!twoParams.includes('p1'), twoParams);
   assert.ok(byName('joined').scaffold.startsWith('// scaffold(C5)'), '扩展函数只给注释壳');
+  assert.ok(byName('flags').scaffold.includes("throw new Error('TODO(C5)')"), '非 void 壳必须有终止语句：' + byName('flags').scaffold);
+  assert.ok(!bytes.includes("throw new Error('TODO(C5)')"), 'void 壳不需要 throw：' + bytes);
 });
 
 test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {

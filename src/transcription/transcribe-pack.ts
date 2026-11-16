@@ -611,6 +611,65 @@ function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
 
 // ---------------------------------------------------------------- 类型映射 / auto 模板
 
+/**
+ * 按顶层逗号切分函数类型参数：只有 () 与 <> 嵌套深度为 0 的逗号才是参数分隔符。
+ * 否则 `(Map<String, Int>) -> Unit` 会被裸 split(',') 撕成两个参数（P2 边界）。
+ */
+function splitTopLevelParams(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let cursor = 0; cursor < text.length; cursor++) {
+    const ch = text[cursor];
+    if (ch === '(' || ch === '<') depth++;
+    else if (ch === ')') depth = depth > 0 ? depth - 1 : 0;
+    // 箭头 -> 与 => 的 '>' 不是泛型闭合
+    else if (ch === '>' && text[cursor - 1] !== '=' && text[cursor - 1] !== '-') depth = depth > 0 ? depth - 1 : 0;
+    else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, cursor));
+      start = cursor + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function mapFunctionTypes(text: string): string {
+  let out = text;
+  for (let guard = 0; guard < 8; guard++) {
+    let changed = false;
+    let index = 0;
+    while (index < out.length) {
+      if (out[index] !== '(') { index++; continue; }
+      let depth = 0;
+      let close = -1;
+      for (let cursor = index; cursor < out.length; cursor++) {
+        if (out[cursor] === '(') depth++;
+        else if (out[cursor] === ')') {
+          depth--;
+          if (depth === 0) { close = cursor; break; }
+        }
+      }
+      if (close < 0) break;
+      const arrow = /^\s*->\s*/.exec(out.slice(close + 1));
+      if (arrow === null) { index = close + 1; continue; }
+      const retStart = close + 1 + arrow[0].length;
+      const retMatch = /^[^,)]+/.exec(out.slice(retStart));
+      if (retMatch === null) { index = close + 1; continue; }
+      const params = mapFunctionTypes(out.slice(index + 1, close)).trim();
+      const mappedParams = params === '' ? '' : splitTopLevelParams(params)
+        .map((part, position) => (/^\s*\w+\s*:/.test(part) ? part.trim() : 'p' + position + ': ' + part.trim()))
+        .join(', ');
+      const ret = retMatch[0].trim();
+      out = out.slice(0, index) + '(' + mappedParams + ') => ' + ret + out.slice(retStart + retMatch[0].length);
+      changed = true;
+      index += mappedParams.length + 8;
+    }
+    if (!changed) break;
+  }
+  return out;
+}
+
 function mapType(text: string): string {
   let out = text.trim();
   for (let pass = 0; pass < 4; pass++) {
@@ -623,13 +682,9 @@ function mapType(text: string): string {
       .replace(/\b(MutableMap|HashMap|LinkedHashMap|Map)<([^<>]*)>/g, 'Map<$2>')
       .replace(/\b(MutableSet|HashSet|Set)<([^<>]*)>/g, 'Set<$2>')
       .replace(/\bPair<([^<>]*),\s*([^<>]*)>/g, '[$1, $2]')
-      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]')
-      // Kotlin 函数类型 `(A, B) -> R` -> `(a: A, b: B) => R`（先于标量替换，保证 R 后续映射）
-      .replace(/\(([^()]*)\)\s*->\s*([A-Za-z_][\w.<>,? ]*)/g, (_all, params: string, ret: string) => {
-        const list = params.trim() === '' ? '' : params.split(',')
-          .map((part, index) => 'p' + index + ': ' + part.trim()).join(', ');
-        return '(' + list + ') => ' + ret.trim();
-      });
+      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]');
+    // Kotlin 函数类型 `(A, B) -> R` / 嵌套 `(() -> Unit) -> Unit` -> `(p0: A) => R`
+    out = mapFunctionTypes(out);
   }
   out = out
     .replace(/\b(\d+(?:\.\d+)?)[lLfFdD]\b/g, '$1')
@@ -1082,6 +1137,8 @@ function buildAutoAction(src: string, symbol: SourceSymbol): AutoAction | null {
  */
 export function buildScaffold(symbol: SourceSymbol): string | null {
   const todo = '  // TODO(C5): 在此实现语义；scaffold 不计入 auto，验收仍走 lint + fidelity';
+  // 非 void 返回必须有终止语句，否则 TS2355；throw 对任意返回类型都合法，且不会被误当成实现
+  const stub = todo + '\n  throw new Error(\'TODO(C5)\');';
   if (symbol.kind === 'fun') {
     const signature = symbol.signature.trim();
     if (/^fun\s+[^()]*\.\w+\s*\(/.test(signature)) {
@@ -1095,7 +1152,10 @@ export function buildScaffold(symbol: SourceSymbol): string | null {
       return '// scaffold(C5): ' + signature + '\n// TODO(C5): 泛型函数签名由 agent 转写';
     }
     const mapped = mapSignature(signature, 'fun').replace(/,\s*\)/g, ')');
-    return 'export function ' + mapped.slice(0, -1) + ' {\n' + todo + '\n}';
+    // 无显式返回类型 = 隐式 Unit；显式 Unit 也映射成 void。两者都不需要终止语句。
+    const isVoid = /:\s*void\s*;$/.test(mapped) || !/\)\s*:/.test(mapped);
+    return 'export function ' + mapped.slice(0, -1) + ' {\n'
+      + (isVoid ? todo : stub) + '\n}';
   }
   if (symbol.kind === 'class' || symbol.kind === 'object') {
     return 'export class ' + symbol.name + ' {\n' + todo + '\n}';
