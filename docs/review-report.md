@@ -2893,7 +2893,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 - 复核时间：2026-11-11 18:20–19:05 +08:00；public docs/推送不在本卡；@legado/jsengine 缺失属上游依赖。
 - 测试：tests/transcribe-pack.test.ts **13/13**；scoped node --test tests/ = **532 总 / 530 通过 / 0 失败 / 2 跳过**。
-- 口径：C5 只增 `agentSlot.scaffold` 壳 + `TODO(C5)`，**不改 auto/agent 分类**，不承诺语义等价。
+- 口径：C5 只增 `agentSlot.scaffold` 壳 + `TODO(C5)`，**不改 auto/agent 分类**，不承诺语义等价；非 void 壳另补一行 `throw new Error('TODO(C5)')` 终止语句（见 B21.5）。
 - **过程说明**：C5 由插件自动派出的 implementer 子代理（task T-20261111153716）实现并自提交 `329141d`，**超出本卡（C2）授权范围**；Lead 按「不采信子代理自报」独立复跑，发现 3 类缺陷并修正后才定稿。
 
 ## B21.0 结论
@@ -2902,13 +2902,13 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 |---|---|---|
 | C5 bounded scaffold | **PASS（修正后）** | 真实 BookHelp：**284/367 槽**生成壳（class 132 = data-complex 85 + class-bounded 47 / object 56 / fun 96）；**83 槽 `scaffold=null`**（imports 53 / interface 10 / enum 7 / val 13）。 |
 | 计数不变 | **PASS** | auto **108** / agentSlots **367** / agentLines **15,831** / manualPoints **369** / agentSlotTokens **45,500**，与 B-20 逐项一致；C1/C3/C4 auto 仍 19/13/15/9/5。 |
-| 壳可被 ArkTS 接受 | **PASS（Lead 修正）** | 子代理初版有 12 处非法类型泄漏：`FloatArray` 未映射（2 处 export 壳）、`Set<Set>`（`Set<X>` 替换组写成 `$1` 的既有 bug）、函数类型 `() -> T` 未映射、`0L` 后缀遗留、`export function <T>` 非法泛型位置。修 `mapType`（原始数组/Set 替换组/函数类型/数字后缀）+ `buildScaffold`（泛型 fun 只出注释壳）后，实测 0 泄漏。 |
-| 不承诺 auto | **PASS** | 壳只有 `export class <Name> { // TODO(C5) }` 或 `export function <sig> { // TODO(C5) }`；方法体/集合链/空值控制流/copy/equals 仍 agent。扩展函数与泛型函数只输出原签名注释 + TODO，不伪造搬移。 |
-| 确定性/源码 | **PASS** | 两次 JSON sha `de6adb2e…`、prompt sha `772b3de9…` 逐字节相同；输入源码未写。 |
-| 文档对账 | **PASS** | docs/agent-slot-reduction.md §0.7/§1.1/§3.3/§7/§8 已对齐 284/367 + 83 null + promptChars 433,547 / taskJsonBytes 1,942,038。 |
+| 壳可被 ArkTS 接受 | **PASS（旧结论有误，更正见 B21.5）** | 子代理初版有 12 处非法类型泄漏：`FloatArray` 未映射（2 处 export 壳）、`Set<Set>`（`Set<X>` 替换组写成 `$1` 的既有 bug）、函数类型 `() -> T` 未映射、`0L` 后缀遗留、`export function <T>` 非法泛型位置。修 `mapType`（原始数组/Set 替换组/函数类型/数字后缀）+ `buildScaffold`（泛型 fun 只出注释壳）后，实测 0 泄漏。**该 PASS 只覆盖「无 Kotlin 类型泄漏」，未覆盖可编译性**：e6714cf 的 11 个非 void export 壳函数体只有 TODO 注释、缺 `return`/`throw`，按 TS2355 不可编译；修复在 e6714cf 之后的未提交改动里完成，详见 B21.5。 |
+| 不承诺 auto | **PASS** | 壳只有 `export class <Name> { // TODO(C5) }` 或 `export function <sig> { // TODO(C5) }`；非 void 签名在 TODO 行后追加一行 `throw new Error('TODO(C5)')` 作终止语句，void 壳（含无显式返回标注者）不含 throw，class/object 壳无返回标注也不含；方法体/集合链/空值控制流/copy/equals 仍 agent。扩展函数与泛型函数只输出原签名注释 + TODO，不伪造搬移。 |
+| 确定性/源码 | **PASS** | 两次 JSON sha256 `7672a3f0a415c949ce11e355c738f7613f2341c14967f33769f5f606a926fb5a`、prompt sha256 `64352aca2ec8616b438bf0b8b70a070d22284abff4c27fa37f8adb941a2fafd5` 逐字节相同；输入源码未写。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md §0.7/§1.1/§3.3/§7/§8 已对齐 284/367 + 83 null + promptChars 433,932 / taskJsonBytes 1,942,364（数值更正见 B21.5.4）。 |
 | 工作树 | **PASS** | 只改 src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts、docs/agent-slot-reduction.md、docs/review-report.md、docs/handoff-2026-11-11.md；README/package/GitHub 未改；无 push。 |
 
-总判定：**PASS（Lead 修正后）**。子代理初版「12/12 通过 + 计数零漂移」的自报为真，但「壳可直接用」为假——初版有 12 处非法 ArkTS 类型，若被 agent 照抄会产出编译不过的代码。修正后 13/13、0 泄漏。
+总判定：**PASS（Lead 修正后）**。子代理初版「12/12 通过 + 计数零漂移」的自报为真，但「壳可直接用」为假——初版有 12 处非法 ArkTS 类型，若被 agent 照抄会产出编译不过的代码。修正后 13/13、0 泄漏。**补记（更正见 B21.5）**：上述「壳可直接用」对**可编译性**不成立——11 个非 void export 壳缺终止语句、按 TS2355 编不过，修复在其后的未提交改动中完成。
 
 ## B21.1 真实 BookHelp（PASS）
 
@@ -2918,18 +2918,18 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     # autoLines 1280 / agentLines 15831 / manualPoints 369
     # tokenBudget.agentSlotTokens 45500
     # scaffold 284（class 132 / object 56 / fun 96）；null 83
-    # promptChars 433547 / taskJsonBytes 1942038
+    # promptChars 433,932 / taskJsonBytes 1,942,364
 
 - autoTemplates 与 B-20 完全一致：import-annotation 19、object-const 13、enum 15、data-class 47、const 9、interface-skeleton 5。
-- 两次 JSON sha `de6adb2e2193ec1f5a0545a6be0b75c597e855b18eb69e1c912239b0bd295936`；prompt sha `772b3de9425301b8c40d8e64372bb07afd552e6deb72db849eaaa01193455700`；逐字节相同。
-- prompt 体积代价：promptChars 390,944→**433,547**（+42,625），taskJsonBytes 1,890,488→**1,942,038**（+51,557）；这是「省 agent 起手结构」换 prompt 长度的显式取舍，**不宣称省 token**。
+- 两次 JSON sha `7672a3f0a415c949ce11e355c738f7613f2341c14967f33769f5f606a926fb5a`；prompt sha `64352aca2ec8616b438bf0b8b70a070d22284abff4c27fa37f8adb941a2fafd5`；逐字节相同。
+- prompt 体积代价：promptChars 390,944→**433,932**（+42,988），taskJsonBytes 1,890,488→**1,942,364**（+51,876）；这是「省 agent 起手结构」换 prompt 长度的显式取舍，**不宣称省 token**。
 
 ## B21.2 scaffold 生成规则（PASS）
 
 - `buildScaffold(symbol)`：
-  - `fun` 非扩展非泛型：`export function <mapSignature 后的签名> { TODO(C5) }`（去掉尾随逗号）。
+  - `fun` 非扩展非泛型：`export function <mapSignature 后的签名> { TODO(C5) }`（去掉尾随逗号）；非 void 返回的壳在 TODO 行后追加 `throw new Error('TODO(C5)')` 终止语句，void 返回（含无显式返回标注）不加。
   - 扩展函数 / 泛型 `fun <T>`：只输出 `// scaffold(C5) …` + 原签名 + TODO，不生成 export 壳。
-  - `class` / `object`：`export class <Name> { TODO(C5) }`。
+  - `class` / `object`：`export class <Name> { TODO(C5) }`；类壳没有返回标注，不追加 throw。
   - `imports` / `interface` / `enum` / `val`：`null`。
 - Lead 追加的 `mapType` 修正（防止壳泄漏 Kotlin 类型）：
   - `FloatArray/IntArray/LongArray/ShortArray/ByteArray/DoubleArray → Array<number>`；`CharArray → Array<string>`；`BooleanArray → Array<boolean>`。
@@ -2952,3 +2952,50 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     # 检查 counts.agentSlots 367 / auto 108 / agentLines 15831 / agentSlotTokens 45500
     # 检查 scaffold 284、null 83
     # 检查所有 export function 壳不含 FloatArray/Set<Set>/->/[lLfFdD] 后缀
+    # 检查非 void 壳含 throw new Error('TODO(C5)')、void 壳不含
+
+## B21.5 P1–P5 复核修正
+
+- 复核时间：2026-11-16。
+- 本节为**追加修正**：B20 / B21.0–B21.4 的历史正文不改写，与之冲突处以本节为准。
+- 触发原因：上一轮评审给出 P1–P5 整改项；代码侧已修好但**尚未提交**，文档侧数字整体过期。
+
+### B21.5.1 P1 非 void 壳补 throw（实测 11/11）
+
+- 缺陷：e6714cf 的 `buildScaffold` 只往壳里写 `// TODO(C5)` 注释，非 void 函数体没有任何终止语句，按 TS2355（函数缺少 return）不可编译；B21.0 当时判「壳可被 ArkTS 接受 PASS」是错的，那条 PASS 只证明了「不泄漏 Kotlin 类型」。
+- 修法：`buildScaffold` 分出 `stub = todo + "\n  throw new Error('TODO(C5)');"`；`fun` 分支按 `isVoid` 选择 `todo` 或 `stub`。throw 对任意返回类型都合法，也比占位 `return` 更不容易被误当成实现。
+- 实测：真实 BookHelp 闭包里 11 个 `export function` 壳全部非 void，**11/11** 含 `throw new Error('TODO(C5)')` 终止语句。
+- 更正指向：B21.0 表格「壳可被 ArkTS 接受」一行由此条更正；修复不在 e6714cf 内，而在其后的未提交改动里完成。
+
+### B21.5.2 P2 嵌套函数类型映射与泛型逗号边界
+
+- 嵌套函数类型：`mapFunctionTypes` 递归处理函数类型，`(() -> Unit) -> Unit` 映射为 `(p0: () => void) => void`，最多 8 轮直到不再变化；`->`/`=>` 的 `>` 不会被当成泛型闭合。
+- 边界缺陷：函数类型参数原先按裸逗号切分，`(Map<String, Int>) -> Unit` 会被撕成 `Map<String` 与 `Int>` 两个参数。新增 `splitTopLevelParams`，只在 `()` / `<>` 嵌套深度为 0 处切分，泛型内部的逗号保留。
+- 实测两种形态同时成立：`cb: (p0: Map<string, number>) => void` 不再撕裂；`(Map<String, Int>) -> Unit, n: Int` 的顶层逗号仍正确切成两个参数。
+
+### B21.5.3 P3 回归断言
+
+- 新增断言：非 void 壳必须含 `throw new Error(` 或 `return`；判定用正则 `)\s*:` 且排除 `)\s*:\s*void\s*{`。
+- void 判定与源码 `isVoid` 同口径：**无显式返回标注即视为 void**（Kotlin 隐式 Unit）；显式 `: Unit` 映射成 `: void` 后同样视为 void，不需要终止语句。
+- 用例覆盖：`flags`（非 void，断言含 throw）、`bytes`（void，断言不含 throw），外加嵌套函数类型、`(Map<String, Int>) -> Unit`、`(Map<String, Int>) -> Unit, n: Int` 三种映射形态。
+- 与旧断言互补：原有「0 泄漏」管类型合法性，本轮断言管可编译性，两者都不能省。
+
+### B21.5.4 P4 四项真值复核
+
+| 项 | 权威真值 |
+|---|---|
+| promptChars | **433,932** |
+| taskJsonBytes | **1,942,364** |
+| JSON sha256 | `7672a3f0a415c949ce11e355c738f7613f2341c14967f33769f5f606a926fb5a` |
+| prompt sha256 | `64352aca2ec8616b438bf0b8b70a070d22284abff4c27fa37f8adb941a2fafd5` |
+
+- 增量：promptChars **+42,988**（390,944→433,932）、taskJsonBytes **+51,876**（1,890,488→1,942,364）；旧文档的 +42,625 / +51,557 作废。
+- 确定性：P1/P2 修复后重跑真实闭包两次，JSON 与 prompt 均逐字节一致。
+- 计数不变项复核一致：185 files / auto 108 / agentSlots 367 / agentLines 15,831 / manualPoints 369 / scaffold 284（class 132 / object 56 / fun 96）/ null 83。
+- 口径：P1/P2 修复后的数值是 433,932 / 1,942,364，与评审当初建议的目标值 433,547、旧文档的 taskJsonBytes 1,942,038 都不同；这两枚旧值均为过期/错误基准，**「以后者为准」是错误的**，准值取本节实测值（重跑真实闭包两次、逐字节一致）。
+
+### B21.5.5 P5 当前状态
+
+- 代码与测试已修好但**未提交**：工作树为 `M src/transcription/transcribe-pack.ts`、`M tests/transcribe-pack.test.ts`；e6714cf 仍是旧实现。
+- docs 同步：本文件 B21.5 与上文过期数字、sha 已按实测值更新；`docs/agent-slot-reduction.md` 由并行任务同步，两文件数字口径一致（同源于本次复跑真值）；若两处有出入，以本文 B21.5.4 真值为准。
+- 无 push、未 `git add`/`commit`；`.agents/` 台账不入提交。
