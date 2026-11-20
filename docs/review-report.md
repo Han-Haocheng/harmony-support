@@ -2837,7 +2837,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 | 保守 guard | **PASS** | 12/12；泛型/类体/companion/init/@Entity/@PrimaryKey/List/自定义类型/非字面量默认值全部保留 agent；不生成 copy/equals/hashCode/componentN。 |
 | residual 口径 | **PASS** | 新增 `data-class-residual:` warning，扫闭包内 `.copy(` / `componentN`（本闭包 20 处 + 1 条汇总 = 21 条），只列 residual 不回退 auto。 |
 | 确定性/源码 | **PASS** | 两次 JSON sha `848f5f70…`、prompt sha `2b97141e…` 逐字节相同；输入源码未写（单测断言 + closure 未变）。 |
-| 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 367/47/377/6,405/108/1,280/15,831/369/45,500；86 个 data class 不 auto 按主因可复算（类体/继承 40、非标量 32、参数注解 7、非字面量默认值 7）；不再写 339/75/967/11,213 为当前值。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md 已对齐 367/47/377/6,405/108/1,280/15,831/369/45,500；86 个 data class 不 auto 按主因可复算（类体/继承 40、非标量 32、参数注解 7、非字面量默认值 7）；不再写 339/75/967/11,213 为当前值。（2026-11-20 映射表扩到 58 条后重算，当前真值见 B21.6） |
 | 工作树 | **PASS** | 只改 2 文件（src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts）+ 文档 1 文件；README/package/GitHub 未改；无 push。 |
 
 总判定：**PASS**。C2 保守落地 47/133 槽，未凑 75/339；guard、residual、确定性、文档口径一致。
@@ -2905,7 +2905,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 | 壳可被 ArkTS 接受 | **PASS（旧结论有误，更正见 B21.5）** | 子代理初版有 12 处非法类型泄漏：`FloatArray` 未映射（2 处 export 壳）、`Set<Set>`（`Set<X>` 替换组写成 `$1` 的既有 bug）、函数类型 `() -> T` 未映射、`0L` 后缀遗留、`export function <T>` 非法泛型位置。修 `mapType`（原始数组/Set 替换组/函数类型/数字后缀）+ `buildScaffold`（泛型 fun 只出注释壳）后，实测 0 泄漏。**该 PASS 只覆盖「无 Kotlin 类型泄漏」，未覆盖可编译性**：e6714cf 的 11 个非 void export 壳函数体只有 TODO 注释、缺 `return`/`throw`，按 TS2355 不可编译；修复在 e6714cf 之后的未提交改动里完成，详见 B21.5。 |
 | 不承诺 auto | **PASS** | 壳只有 `export class <Name> { // TODO(C5) }` 或 `export function <sig> { // TODO(C5) }`；非 void 签名在 TODO 行后追加一行 `throw new Error('TODO(C5)')` 作终止语句，void 壳（含无显式返回标注者）不含 throw，class/object 壳无返回标注也不含；方法体/集合链/空值控制流/copy/equals 仍 agent。扩展函数与泛型函数只输出原签名注释 + TODO，不伪造搬移。 |
 | 确定性/源码 | **PASS** | 两次 JSON sha256 `7672a3f0a415c949ce11e355c738f7613f2341c14967f33769f5f606a926fb5a`、prompt sha256 `64352aca2ec8616b438bf0b8b70a070d22284abff4c27fa37f8adb941a2fafd5` 逐字节相同；输入源码未写。 |
-| 文档对账 | **PASS** | docs/agent-slot-reduction.md §0.7/§1.1/§3.3/§7/§8 已对齐 284/367 + 83 null + promptChars 433,932 / taskJsonBytes 1,942,364（数值更正见 B21.5.4）。 |
+| 文档对账 | **PASS** | docs/agent-slot-reduction.md §0.7/§1.1/§3.3/§7/§8 已对齐 284/367 + 83 null + promptChars 433,932 / taskJsonBytes 1,942,364（数值更正见 B21.5.4；2026-11-20 映射扩表后重算见 B21.6）。 |
 | 工作树 | **PASS** | 只改 src/transcription/transcribe-pack.ts、tests/transcribe-pack.test.ts、docs/agent-slot-reduction.md、docs/review-report.md、docs/handoff-2026-11-11.md；README/package/GitHub 未改；无 push。 |
 
 总判定：**PASS（Lead 修正后）**。子代理初版「12/12 通过 + 计数零漂移」的自报为真，但「壳可直接用」为假——初版有 12 处非法 ArkTS 类型，若被 agent 照抄会产出编译不过的代码。修正后 13/13、0 泄漏。**补记（更正见 B21.5）**：上述「壳可直接用」对**可编译性**不成立——11 个非 void export 壳缺终止语句、按 TS2355 编不过，修复在其后的未提交改动中完成。
@@ -2949,8 +2949,8 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
     node --test tests/transcribe-pack.test.ts
     node --test tests/
     node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out out/review/b21-impl --rules /mnt/d/Project/arkts-port/rules --json
-    # 检查 counts.agentSlots 367 / auto 108 / agentLines 15831 / agentSlotTokens 45500
-    # 检查 scaffold 284、null 83
+    # 检查 counts.agentSlots 363 / auto 108 / agentLines 15798 / agentSlotTokens 44947（映射扩表后，见 B21.6）
+    # 检查 scaffold 284、null 79（imports 49 / interface 10 / enum 7 / val 13）
     # 检查所有 export function 壳不含 FloatArray/Set<Set>/->/[lLfFdD] 后缀
     # 检查非 void 壳含 throw new Error('TODO(C5)')、void 壳不含
 
@@ -2992,10 +2992,39 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 - 增量：promptChars **+42,988**（390,944→433,932）、taskJsonBytes **+51,876**（1,890,488→1,942,364）；旧文档的 +42,625 / +51,557 作废。
 - 确定性：P1/P2 修复后重跑真实闭包两次，JSON 与 prompt 均逐字节一致。
 - 计数不变项复核一致：185 files / auto 108 / agentSlots 367 / agentLines 15,831 / manualPoints 369 / scaffold 284（class 132 / object 56 / fun 96）/ null 83。
-- 口径：P1/P2 修复后的数值是 433,932 / 1,942,364，与评审当初建议的目标值 433,547、旧文档的 taskJsonBytes 1,942,038 都不同；这两枚旧值均为过期/错误基准，**「以后者为准」是错误的**，准值取本节实测值（重跑真实闭包两次、逐字节一致）。
+- 口径：P1/P2 修复后的数值是 433,932 / 1,942,364，与评审当初建议的目标值 433,547、旧文档的 taskJsonBytes 1,942,038 都不同；这两枚旧值均为过期/错误基准，**「以后者为准」是错误的**，准值取本节实测值（重跑真实闭包两次、逐字节一致）。**2026-11-20 起映射表扩到 58 条**，本节数字是 12 条映射口径的历史实测，当前真值见 B21.6。
 
 ### B21.5.5 P5 当前状态
 
 - 代码与测试已修好但**未提交**：工作树为 `M src/transcription/transcribe-pack.ts`、`M tests/transcribe-pack.test.ts`；e6714cf 仍是旧实现。
 - docs 同步：本文件 B21.5 与上文过期数字、sha 已按实测值更新；`docs/agent-slot-reduction.md` 由并行任务同步，两文件数字口径一致（同源于本次复跑真值）；若两处有出入，以本文 B21.5.4 真值为准。
 - 无 push、未 `git add`/`commit`；`.agents/` 台账不入提交。
+
+## B21.6 映射表扩容后的基线同步（2026-11-20）
+
+- 触发：`rules/api-mapping.md` 由 12 条映射扩到 **58 条**（symbol 18 / architecture 21 / method 7 / none 12；manualRules 12）。本节只同步真值与文档，不改 `src/`，不重写 B-20 / B-21.0–B-21.5 的历史正文。
+- 重跑命令（`--rules` 必须相对路径，否则绝对路径会被写进 `source.rulesDir`，导致 `taskJsonBytes` 与 JSON sha 漂移）：
+
+      node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out <tmp-dir> --rules rules --json
+
+- 权威真值（两次运行逐字节一致；对照列为同日代码 + HEAD 版 12 条映射）：
+
+| 项 | 12 条映射（同日代码） | **58 条映射（当前）** |
+|---|---:|---:|
+| files | 185 | **185** |
+| auto / blocked | 108 / 0 | **108 / 0** |
+| agentSlots | 367 | **363** |
+| agentLines | 15,831 | **15,798** |
+| manualPoints | 369 | **365** |
+| agentSlotTokens | 45,500 | **44,947** |
+| scaffold（class / object / fun） | 284（132 / 56 / 96） | **284（132 / 56 / 96）** |
+| `scaffold=null`（imports / interface / enum / val） | 83（53 / 10 / 7 / 13） | **79（49 / 10 / 7 / 13）** |
+| auto 模板（data-class / object-const / import-annotation） | 47 / 13 / 19 | **47 / 13 / 19** |
+| promptChars | 433,939 | **430,708** |
+| taskJsonBytes | 1,955,609 | **1,949,908** |
+
+- sha256：JSON `be6d420ae1a278d753b1cfd7f12cac30984d6cc27cb5be42c38c1cb6f065543e`、prompt `fcf0e921f6f8eaa6c5d767074d2f11195f87d7cc82cb12bb7ecc6db447f0362a`。
+- 变化原因：新增的 architecture 映射把 **4 个 imports 槽**收敛成可映射调用（`scaffold=null` 的 imports 由 53 降到 49），agentSlots / agentLines / manualPoints / token 同步下降；auto、blocked 与模板计数不受影响，scaffold 总数仍 284。
+- 与历史节的关系：B-20 / B-21.0–B-21.5 以及 `out/review/b20-impl`、`b21-impl` 产物记录都是 2026-11-11～11-16 **旧映射（12 条）口径**的实测，按本文件既有惯例不改写；B21.5.4 的 433,932 / 1,942,364 与两枚 sha 同属旧口径实测值，433,547 / 1,942,038 仍保留为刻意作废基准的警示，均不动。**当前口径以本节为准。**
+- 测试同步：`tests/transcribe-pack.test.ts` 的 BookHelp 用例改用 363 / 15,798 / slotIds 363 / manualPoints 365 / null 79（并锁定 imports 49 / interface 10 / enum 7 / val 13 分布）；`tests/arkts-query.test.ts` 不再写死映射条数（改为「> 50 条 + android 不重复 + manualRules 与 kind=none 等量」），以后扩表不必再改测试。
+- 全量测试：`node --test tests/*.test.ts` = **551 总 / 549 通过 / 0 失败 / 2 跳过**（连跑两次一致）。注：本机 Node v24.22.3 下 `node --test tests/`（目录形式）会以 MODULE_NOT_FOUND 报错，这是 Node 版本的目录发现行为差异，与本次改动无关，改用 glob 形式。

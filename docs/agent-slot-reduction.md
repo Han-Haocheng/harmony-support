@@ -16,13 +16,14 @@
    - 注解 import（已落 C1）：19 / 20 / 1,560（低风险快赢）；
    - enum + const + interface 骨架（已落 C4）：4 + 2 + 1 槽，81 行，759 token。
 6. **不可下沉（模板 blocked）**：复杂 data class 60/2,208、object 逻辑 46/5,437、函数逻辑 96/1,169、复杂 class 44/5,106、Room import 18/41、JDK import 35/171、val getter 13/119、复杂 enum 7/198、复杂 interface 6/284、C3 排除的 10 个 object（316 行/1,054 token）、C2 排除的 86 个 data class 槽、反射/JNI 15 槽（覆盖 1,976 行）。这些仍要 agent/人工。
-7. **优先级**：C1/C4/C3/C2 已完成；C5 有界 scaffold 已落（284/367 槽生成壳 + `TODO(C5)`，83 槽不生成；auto 108 / agentSlots 367 不变）。复杂 data/object/function 只做有界 scaffold，不承诺 auto。
+7. **优先级**：C1/C4/C3/C2 已完成；C5 有界 scaffold 已落（284/363 槽生成壳 + `TODO(C5)`，79 槽不生成；auto 108 / agentSlots 363 不变；映射扩表后重算，见第 10 条）。复杂 data/object/function 只做有界 scaffold，不承诺 auto。
 8. **口径**：
    - **默认方法体不 auto**：C4 只收纯签名 interface；默认实现体（fun body、属性 getter/setter body）、sealed interface 回退 agent。BaseRssArticle/PrivateUnlockTarget 因此从旧 auto 回到 agent，ReaderTextShaper（纯签名）才 auto；这解释 interface 3→1、C4 9→7、结果 427 而非 423。
    - **嵌套 annotation class/复杂初始化不 auto**：C3 只收纯 const/val 常量 object；@IntDef 嵌套 annotation class 4 个 + 复杂初始化/组合常量 6 个 = 10 槽排除；所以 23→13、427→414（不是 404）。
    - **类体/非标量/参数注解/非字面量默认值不 auto**：C2 只收顶层、无类体、无继承、字段全标量白名单（String/Char/Int/Long/Short/Byte/Float/Double/Boolean 及其可空）、默认值全字面量的 data class；泛型、`{ }` 类体、`@Entity`/`@PrimaryKey`/`@ColumnInfo`/`@SerialName`、`List/Map/Set/Flow/自定义类/枚举/函数类型`、`System.currentTimeMillis()` 等调用与引用前参的默认值一律留 agent。所以 75→47、414→367（不是 339）。
    - **编译期注解按 C1 同口径删除**：`@Keep`/`@Stable`/`@NonNull` 等 C1 allowlist 内的注解不阻断 C2，模板在 target 顶部写 `// 已删除编译期注解：@X`；`@Entity` 等承载 schema/序列化语义的注解仍拒绝。
 9. **换模板不等于零成本**：data class 的 copy/equals/componentN、注解语义、Room schema、nullability 控制流、JDK API 都要验证。C2 额外产出 `data-class-residual:` warning，列出闭包内 `.copy(`/`componentN` 调用点（本闭包 21 条 warning，含 1 条汇总行），不假装语义等价；当前 task JSON 缺 golden/harmony-project/SDK，fidelity/lint/reach 需后续补。
+10. **映射表扩容后的基线重算（2026-11-20）**：`rules/api-mapping.md` 从 12 条映射扩到 **58 条**（symbol 18 / architecture 21 / method 7 / none 12，manualRules 12），其中 architecture 映射把 **4 个 imports 槽**收敛成可映射调用，于是 agent 侧变 **agentSlots 363**（旧 367）、**agentLines 15,798**（旧 15,831）、**manualPoints 365**（旧 369）、**agentSlotTokens 44,947**（旧 45,500）；auto 仍 **108**、blocked 仍 0、模板计数不变（data-class 47 / object-const 13 / import-annotation 19）。scaffold 仍 **284** 槽（class 132 / object 56 / fun 96），`scaffold=null` 由 83 降到 **79**（imports **49** / interface 10 / enum 7 / val 13）。体积（`--rules rules` 相对路径、两次运行逐字节一致）：promptChars **430,708**（同日代码旧映射 433,939）、taskJsonBytes **1,949,908**（旧映射 1,955,609）；sha256 见 §8 末条。**本文数字分三代，勿混用**：**第一代**＝2026-11-11～11-16 旧映射（12 条）各阶段实测及其磁盘产物，即 451/427/414、b20 与 b21-impl 的 367/15,831/45,500，b21-impl 体积 433,547 / 1,942,038（sha 见 §8）；**第二代**＝P1/P2 修复后另行重跑（12 条映射，未存为 `out/review/b21-impl` 产物）的 433,932 / 1,942,364 与 sha `7672a3f0…`/`64352aca…`，只在「P1/P2 修复后实测」语境下成立，不能记到任何磁盘产物名下；**第三代**＝本条 58 条映射重算的 363/15,798/44,947 与 430,708 / 1,949,908。阶段差值不变，**当前口径以本条与 §8 末条为准**。
 
 ## 1. 数据与口径
 
@@ -34,13 +35,13 @@
 | out/review/b18-a/transcription-task.json | 同一闭包，C1/C4 后 | auto 48；agent 374；agentSlots 427；autoLines 206；agentLines 16,905；manualPoints 429；token 53,271 | C1/C4 结果；默认方法体回退 2 个旧 interface auto |
 | out/review/b19-a/transcription-task.json | 同一闭包，C1/C4/C3 后 | auto 61；agent 361；agentSlots 414；autoLines 903；agentLines 16,208；manualPoints 416；token 51,905 | C3 落地结果；object-const 13/23 |
 | out/review/b20-impl/transcription-task.json | 同一闭包，C1/C4/C3/C2 后 | auto 108；agent 314；agentSlots 367；autoLines 1,280；agentLines 15,831；manualPoints 369；token 45,500 | **C2 已落地结果**；data-class 47/133 |
-| out/review/b21-impl/transcription-task.json | 同一闭包，C1/C4/C3/C2 + C5 后 | auto 108；agent 314；agentSlots 367；agentLines 15,831；manualPoints 369；token 45,500；scaffold 284/367；promptChars 433,932；taskJsonBytes 1,942,364 | **C5 已落地结果**；计数不变，只增 scaffold 文本 |
+| out/review/b21-impl/transcription-task.json | 同一闭包，C1/C4/C3/C2 + C5 后 | auto 108；agent 314；agentSlots 367；agentLines 15,831；manualPoints 369；token 45,500；scaffold 284/367；promptChars 433,547；taskJsonBytes 1,942,038 | **C5 已落地结果**；计数不变，只增 scaffold 文本（第一代实测值，属该产物自身的真实内容；映射扩表前生成，非当前基线，当前真值见 §0 第 10 条与 §8 末条 / B21.6） |
 | out/review/b16-dep.json | 整个 legado（2,650 源文件） | 228 Gradle deps；status auto 3 / partial 5 / manual 207 / none 13；blocked 1 | 校准 import/JDK/Room 的不可模板化面 |
 | out/review/b16-resource.json | 整个 legado 资源 | strings 14,657；colors 907；drawables 231；manual 422；agentActions 100；conflicts 1；missing 1 | 说明资源工作独立于符号槽；BookHelp 闭包仅 1 个资源文件 |
 | out/review/b16-ui-skeleton.out | 3 个真实 UI 页面（About/List/Form） | 节点覆盖 47.8% / 66.7% / 68.8%；v0.5；19 tests | 校准 UI 层：机械骨架可模板化，绘制/复杂状态仍 agent |
 | 源文件 | /mnt/d/Project/legado-with-MD3（task JSON 的 source.closureDir 指向外部 .refs/closure-bookhelp） | — | 按 symbol line/endLine 截取源片段做形态判断 |
 
-**注意**：三份报告的分母与 BookHelp 闭包不同（dependency/resource 是全 legado，UI 是 3 页真实页面），不能把它们的数字加到 451/16,976 上；仅用于校准「哪些类别没有模板化路径」。BookHelp 闭包内 Compose/Canvas/WebView 文件为 0，资源文件 1，因此 UI/resource 不在本清单的 slot 统计内。当前实际口径是 b20 的 367/15,831/45,500；§2 的主桶统计仍以 C1/C4/C3 前 451 为基线，用于说明剩余类别。
+**注意**：三份报告的分母与 BookHelp 闭包不同（dependency/resource 是全 legado，UI 是 3 页真实页面），不能把它们的数字加到 451/16,976 上；仅用于校准「哪些类别没有模板化路径」。BookHelp 闭包内 Compose/Canvas/WebView 文件为 0，资源文件 1，因此 UI/resource 不在本清单的 slot 统计内。当前实际口径是 2026-11-20 映射扩表后的 363/15,798/44,947（见 §0 第 10 条），b20 的 367/15,831/45,500 属旧映射（12 条）口径；§2 的主桶统计仍以 C1/C4/C3 前 451 为基线，用于说明剩余类别。
 
 ### 1.2 统计口径
 
@@ -230,16 +231,16 @@ guard：顶层 const val，表达式为字面量/算术（含位运算/单位换
 
 ### 3.3 有界 scaffold（不算 auto；C5 已落）
 
-C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示不生成壳），**不改变 auto/agentSlots 计数**（仍 108/367），也**不承诺语义等价**：壳里只有签名/类名 + `// TODO(C5)`；非 void 的壳另追加一行 `throw new Error('TODO(C5)')` 作为终止语句，void 壳不含。方法体、集合链、空值控制流、`copy`/`equals` 仍由 agent 填。prompt.md 对应槽下多出 `- scaffold（C5，只生成壳，不算 auto）` 段。
+C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示不生成壳），**不改变 auto/agentSlots 计数**（仍 108/363；映射扩表后重算，见 §0 第 10 条），也**不承诺语义等价**：壳里只有签名/类名 + `// TODO(C5)`；非 void 的壳另追加一行 `throw new Error('TODO(C5)')` 作为终止语句，void 壳不含。方法体、集合链、空值控制流、`copy`/`equals` 仍由 agent 填。prompt.md 对应槽下多出 `- scaffold（C5，只生成壳，不算 auto）` 段。
 
 - T7 data-complex：**85 槽/2,109 行/14,349 token 全部生成 `export class <Name> { TODO(C5) }` 壳**，agent 填字段/构造器/copy/companion/默认调用/集合。
 - T8 object-logic：**56 槽/5,753 行/5,961 token 全部生成类壳**；函数体、Regex、状态逻辑仍 agent。
 - T8b class-bounded：**47 槽/5,795 行/5,524 token 全部生成类壳**；方法/companion/异常传播仍 agent。
 - T9 function-logic：**96 槽/1,169 行/11,416 token 全部为 agent 槽，其中 85 个只出注释壳、11 个出可编译壳**。85 个注释壳按 `buildScaffold` 的分支归属拆分：50 个命中扩展分支；34 个因 `private`/`internal`/`inline` 等修饰符前缀整体回退（其中 20 个语义上仍是扩展函数）；1 个因泛型签名回退。语义视角另计：85 个注释壳中有接收者 70、无接收者 15。另 11 个输出可编译的 `export function <name>(...): T { ... }` 壳，非 void 壳追加一行 `throw new Error('TODO(C5)')` 作为终止语句，void 壳不含。评审曾给的「53 扩展 + 32 回退」按任何自然定义都无法复现，本文不采用该口径。
-- **合计 284/367 槽生成壳**；剩余 **83 槽 scaffold=null**：imports 53（imports 槽本来就不是单个符号，生成壳无意义）、interface 10（既有 `interface-skeleton` auto 已覆盖纯签名，其余是 sealed/默认实现，壳会掩盖语义）、enum 7（复杂 enum 构造/方法链）、val 13（getter/委托求值时机）。
+- **合计 284/363 槽生成壳**；剩余 **79 槽 scaffold=null**：imports 49（映射扩表后由 53 降为 49，4 个 imports 槽收敛成可映射调用；imports 槽本来就不是单个符号，生成壳无意义）、interface 10（既有 `interface-skeleton` auto 已覆盖纯签名，其余是 sealed/默认实现，壳会掩盖语义）、enum 7（复杂 enum 构造/方法链）、val 13（getter/委托求值时机）。
 - T10 import-room / import-jdk：只生成待办清单，不生成 import；18+35 槽/212 行。
 - T11 null/when/sealed/collections/coroutines/JDK interop：生成检查清单/类型提示，不自动改控制流。
-- 计数影响：`editPlan.counts` 与 `summary` 不变（auto 108 / agentSlots 367 / agentLines 15,831 / token 45,500）；只有 `tokenBudget.promptChars` 从 390,944 涨到 **433,932**（壳文本进 prompt，+42,988），`taskJsonBytes` 1,890,488→**1,942,364**（+51,876）。这是"省 agent 起手结构"换 prompt 长度的显式取舍，不再宣称省 token。注：评审最初给出的 promptChars 目标值是加入 `throw` 终止语句之前的中间值，不是基线，已作废；本文一律以 433,932 为准。
+- 计数影响：`editPlan.counts` 与 `summary` 不变（auto 108 / agentSlots 363 / agentLines 15,798 / token 44,947；映射扩表后重算）；`tokenBudget.promptChars` **430,708**、`taskJsonBytes` **1,949,908**（2026-11-20，58 条映射、`--rules rules`）。C5 落地当时（2026-11-11，12 条映射，即 b21-impl 磁盘产物）实测 promptChars 390,944→**433,547**（+42,603）、taskJsonBytes 1,890,488→**1,942,038**（+51,550）；P1/P2 修复后另行重跑（未存为该产物）的 433,932 / 1,942,364（+42,988 / +51,876）属第二代口径，不与磁盘产物混用；映射扩表后绝对值已被本节新值取代，跨口径不再直接相减（同日代码在 12 条映射下为 433,939 / 1,955,609）。这是"省 agent 起手结构"换 prompt 长度的显式取舍，不再宣称省 token。注：评审最初给出的 promptChars 目标值是加入 `throw` 终止语句之前的中间值，不是基线，已作废；本文以 **430,708 / 1,949,908** 为准（2026-11-20 重算）。
 
 ## 4. 有界 agent / 不可下沉清单
 
@@ -261,7 +262,7 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
 | UI 自绘/WebView/AndroidView | 0（本闭包） | 0 | 本闭包无 Compose；平台层仍 blocked，不能模板化 |
 | null/when/coroutines/JDK 横切 | 覆盖 158/40/8/78 | — | 只能有界改写，不能按槽 auto |
 
-**不可下沉的定义**：不存在「输入符号片段 → 输出 ArkTS 片段」的可信总函数，或必须知道调用点/运行时/数据库 schema 才能决定。C1/C4/C3/C2 后 agentSlots **367**；其中 C2 已落 47 槽，剩 86 个 data class 槽仍要 agent。表中类别可与其他桶重叠，不能直接相加；其中 import-jdk 35、反射 15、Room 18 属 blocked，其余为 bounded agent。
+**不可下沉的定义**：不存在「输入符号片段 → 输出 ArkTS 片段」的可信总函数，或必须知道调用点/运行时/数据库 schema 才能决定。C1/C4/C3/C2 后 agentSlots **363**（映射扩表后重算，旧映射口径 367）；其中 C2 已落 47 槽，剩 86 个 data class 槽仍要 agent。表中类别可与其他桶重叠，不能直接相加；其中 import-jdk 35、反射 15、Room 18 属 blocked，其余为 bounded agent。
 
 ## 5. 收益估算
 
@@ -279,6 +280,8 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
 | 被移出 token | 0 | **3,465**（6.3%） | **9,870**（17.8%） |
 | 剩余 tokenEstimate | 55,370 | **51,905** | **45,500** |
 | manualPoints（453） | 453 | **416** | **369** |
+
+> 本表是 2026-11-11 旧映射（12 条）口径的阶段实测；映射扩到 58 条后终点为 **363/15,798/44,947**（见 §0 第 10 条）。旧口径各阶段数字与当前口径终点不可跨口径相减；净增 auto 仍 84。
 
 ### 5.2 口径与敏感性
 
@@ -310,7 +313,7 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
 | 编译 | ArkTS fixture 工程 lint-arkts | 0 ERROR + 0 WARN 级 arkts-* |
 | 可达 | reachability-probe | 0 ERROR/0 WARN；生成文件全部可达 |
 | 行为 | gen-golden + verify-fidelity（BookHelp 固定入口/场景） | fidelity 100%，MISSING=0；当前缺 golden，需先补 |
-| 计数 | 重新生成 transcription-task.json | C1/C4/C3 后 414；C2 后 **367**；净增 auto 37→**84**；blocked 不增加；token 下降 |
+| 计数 | 重新生成 transcription-task.json | C2 后 **363**（映射扩表后重算；表中 414 等中间阶段值是旧映射口径，不与 363 相减）；净增 auto 37→**84**；blocked 不增加；token 下降（旧口径 45,500 → 当前 44,947） |
 | 回归 | 已有 24 auto + 3 份报告 | 旧 auto 不变；dependency/resource/UI 分类不恶化 |
 
 ## 7. 可转 codemod 任务拆分（建议）
@@ -319,7 +322,7 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
 2. **C2 data-simple（已完成，task-122）**：原桶估 75，实际 **47 槽/377 行/6,405 token**；86 个 data class 槽不 auto（类体/继承 40、非标量类型 32、参数注解 7、非字面量默认值 7）；净增 47/377/6,405，agentSlots 414→**367**。模板只生成字段+构造器，不生成 copy/equals/componentN；闭包内 `.copy(`/`componentN` 调用点以 `data-class-residual:` warning 列出（20 处 + 1 条汇总），不假装 auto。
 3. **C3 object-const（已完成）**：原桶 23，实际 **13 槽/697 行/1,366 token**；10 个 @IntDef/复杂初始化不 auto；净增 13/697/1,366，agentSlots 427→414。
 4. **C4 enum/interface/const（已完成）**：**7 槽/81 行/759 token**（enum4/const2/interface1）；默认方法体不 auto；2 个旧 interface auto 回退，净增 24 槽/71 行/2,099 token。
-5. **C5 bounded scaffold（已完成，不做 auto）**：284/367 槽生成 `scaffold` 壳（data-complex 85、object-logic 56、class-bounded 47、function-logic 96），83 槽为 `scaffold=null`（imports 53、interface 10、enum 7、val 13）；壳只含签名/类名 + `// TODO(C5)`（非 void 壳另追加一行 `throw new Error('TODO(C5)')` 作为终止语句，void 壳不含），不计入 C1/C4/C3/C2 的净 84 槽，auto 108 / agentSlots 367 不变。
+5. **C5 bounded scaffold（已完成，不做 auto）**：284/363 槽生成 `scaffold` 壳（data-complex 85、object-logic 56、class-bounded 47、function-logic 96），79 槽为 `scaffold=null`（imports 49、interface 10、enum 7、val 13）；壳只含签名/类名 + `// TODO(C5)`（非 void 壳另追加一行 `throw new Error('TODO(C5)')` 作为终止语句，void 壳不含），不计入 C1/C4/C3/C2 的净 84 槽，auto 108 / agentSlots 363 不变（映射扩表后重算）。
 
 ## 8. 来源、计数与复跑
 
@@ -327,7 +330,8 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
 - C1/C4 中间结果：out/review/b18-a/transcription-task.json；summary：auto **48** / agent **374** / agentSlots **427** / autoLines **206** / agentLines **16,905** / manualPoints **429**；agent tokenEstimate 求和 **53,271**。C1/C4 26 个新 auto 条目（101 行/2,319 token），2 个旧 interface auto 回退（30 行/220 token），净 24/71/2,099。
 - C3 已落结果：out/review/b19-a/transcription-task.json；summary：auto **61** / agent **361** / agentSlots **414** / autoLines **903** / agentLines **16,208** / manualPoints **416**；agent tokenEstimate 求和 **51,905**。C3 13 个新 auto 条目（697 行/1,366 token）；原 object 桶 23，10 个（316 行/1,054 token）留 agent。
 - C2 已落结果：out/review/b20-impl/transcription-task.json；summary：auto **108** / agent **314** / agentSlots **367** / autoLines **1,280** / agentLines **15,831** / manualPoints **369**；agent tokenEstimate 求和 **45,500**。C2 47 个新 auto 条目（377 行/6,405 token）；闭包内 data class 槽 133，86 个（2,115 行/14,467 token）留 agent。
-- C5 已落结果：out/review/b21-impl/transcription-task.json；summary 与 b20 **完全一致**（auto **108** / agent **314** / agentSlots **367** / autoLines **1,280** / agentLines **15,831** / manualPoints **369** / agent tokenEstimate 求和 **45,500**）；新增 284 条 `agentSlot.scaffold`（data-complex 85 / object-logic 56 / class-bounded 47 / function-logic 96），83 条为 `null`（imports 53 / interface 10 / enum 7 / val 13）；promptChars 390,944→**433,932**（+42,988）、taskJsonBytes 1,890,488→**1,942,364**（+51,876）；两次运行 sha256 JSON `7672a3f0a415c949ce11e355c738f7613f2341c14967f33769f5f606a926fb5a`、prompt `64352aca2ec8616b438bf0b8b70a070d22284abff4c27fa37f8adb941a2fafd5` 逐字节相同；旧文引用的 sha 前缀与 promptChars 中间值均已作废（复核于 2026-11-16）。
+- C5 已落结果（**第一代**实测，就是该磁盘产物本身）：out/review/b21-impl/transcription-task.json；summary 与 b20 **完全一致**（auto **108** / agent **314** / agentSlots **367** / autoLines **1,280** / agentLines **15,831** / manualPoints **369** / agent tokenEstimate 求和 **45,500**）；新增 284 条 `agentSlot.scaffold`（data-complex 85 / object-logic 56 / class-bounded 47 / function-logic 96），83 条为 `null`（imports 53 / interface 10 / enum 7 / val 13）；promptChars 390,944→**433,547**（+42,603）、taskJsonBytes 1,890,488→**1,942,038**（+51,550）；该产物 sha256 JSON `de6adb2e2193ec1f5a0545a6be0b75c597e855b18eb69e1c912239b0bd295936`、prompt `772b3de9425301b8c40d8e64372bb07afd552e6deb72db849eaaa01193455700`（2026-11-20 按磁盘重算，取代此前版本）。P1/P2 修复后曾另跑一次（12 条映射，未存为该产物）得 promptChars **433,932** / taskJsonBytes **1,942,364**、sha256 JSON `7672a3f0…` / prompt `64352aca…`，那是**第二代**实测值，只在「P1/P2 修复后重跑」语境下成立，不得记到 b21-impl 产物名下；映射扩表后的**第三代**见下一条。
+- 2026-11-20 映射扩表重算（rules/api-mapping.md 12→58 条，`--rules rules`）：summary：files 185 / symbols 403 / risks 1631 / auto **108** / agent **314** / blocked 0 / agentSlots **363** / autoLines **1,280** / agentLines **15,798** / manualPoints **365**；agent tokenEstimate 求和 **44,947**；scaffold **284**（class 132 = data-complex 85 + class-bounded 47 / object 56 / fun 96），`scaffold=null` **79**（imports **49** / interface 10 / enum 7 / val 13）；promptChars **430,708**、taskJsonBytes **1,949,908**；两次运行 sha256 JSON `be6d420ae1a278d753b1cfd7f12cac30984d6cc27cb5be42c38c1cb6f065543e`、prompt `fcf0e921f6f8eaa6c5d767074d2f11195f87d7cc82cb12bb7ecc6db447f0362a` 逐字节相同。对照（同日代码、旧映射 12 条）：agentSlots 367→363、agentLines 15,831→15,798、manualPoints 369→365、agentSlotTokens 45,500→44,947、promptChars 433,939→430,708、taskJsonBytes 1,955,609→1,949,908。
 - 三份报告：out/review/b16-dep.json（228 deps；auto 3/partial 5/manual 207/none 13/blocked 1）、out/review/b16-resource.json（strings 14657/colors 907/drawables 231/manual 422/agentActions 100/conflicts 1/missing 1）、out/review/b16-ui-skeleton.out（About 47.8%、List 66.7%、Form 68.8%；v0.5）。
 - 源片段：/mnt/d/Project/legado-with-MD3/<task.file> line..endLine；closureDir 为外部 .refs/closure-bookhelp（当前仓库无 .refs，按 task JSON 为准）。
 - 复跑核心：
@@ -339,6 +343,6 @@ C5 在任务包里为每个 agentSlot 增加 `scaffold` 字段（`null` 表示�
   node -e "const j=require('./out/review/b16-dep.json');console.log(j.summary)"
   node -e "const j=require('./out/review/b16-resource.json');console.log(j.summary)"
   ~~~
-- 复跑陷阱：重跑真实闭包时 `--rules` **必须写相对路径 `--rules rules`**；若写成绝对路径，该字符串会被原样写进转录任务 JSON 的 `source.rulesDir`，导致 `taskJsonBytes` 与 JSON sha 漂移（实测绝对路径下 1,942,390，正确相对路径下 1,942,364），极易被误判成代码回归。
-- 口径限制：主桶是启发式分类（kind/源片段/risk IDs），边界槽可能有 ±几槽误差；关键数字已按 summary 对账（基线 451/16,976/55,370；C1/C4 后 427/16,905/53,271；C3 后 414/16,208/51,905；C2 后 367/15,831/45,500）。若要作为 codemod 输入，先用 C1/C3/C2 的 fixture 复核分类，再把 residual 回写 task JSON。
+- 复跑陷阱：重跑真实闭包时 `--rules` **必须写相对路径 `--rules rules`**；若写成绝对路径，该字符串会被原样写进转录任务 JSON 的 `source.rulesDir`，导致 `taskJsonBytes` 与 JSON sha 漂移（58 条映射下实测绝对路径 1,949,934、正确相对路径 1,949,908；旧映射口径为 1,942,390 / 1,942,364，后者即 P1/P2 修复后重跑值；b21-impl 磁盘产物本身为 1,942,038），极易被误判成代码回归。
+- 口径限制：主桶是启发式分类（kind/源片段/risk IDs），边界槽可能有 ±几槽误差；关键数字已按 summary 对账（基线 451/16,976/55,370；C1/C4 后 427/16,905/53,271；C3 后 414/16,208/51,905；C2 后 367/15,831/45,500，以上均为旧映射口径；2026-11-20 映射扩表后重算为 363/15,798/44,947）。若要作为 codemod 输入，先用 C1/C3/C2 的 fixture 复核分类，再把 residual 回写 task JSON。
 - 只分析：本文没有生成/修改任何代码；后续 codemod 需另立任务并遵守 fail-closed 门禁。
