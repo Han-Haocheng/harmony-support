@@ -1012,6 +1012,8 @@ interface Worklist {
   offline: boolean;
   ai: boolean;
   root: string;
+  /** 规则/数据层面的可诊断告警（非致命，不影响退出码）：空数组表示无。 */
+  warnings: string[];
   summary: {
     gradleFiles: number;
     versionCatalogs: number;
@@ -1024,7 +1026,7 @@ interface Worklist {
   dependencies: WorkItem[];
 }
 
-function loadEquivalence(): EquivalenceRow[] {
+function loadEquivalence(warnings: string[]): EquivalenceRow[] {
   try {
     const path = fileURLToPath(new URL('../../rules/android-equivalence.json', import.meta.url));
     if (!existsSync(path)) return [];
@@ -1052,10 +1054,17 @@ function loadEquivalence(): EquivalenceRow[] {
     for (const mapping of parsed.mappings ?? []) {
       if (typeof mapping.android !== 'string' || typeof mapping.harmony !== 'string') continue;
       if (manualKeys.has(mapping.android)) continue;
+      // 与 transcribe-pack 对齐：非法 kind 仍按 symbol 兜底（不抛），但必须留一条可诊断告警。
+      const kind = typeof mapping.kind === 'string' && EQUIVALENCE_KINDS.includes(mapping.kind) ? mapping.kind : null;
+      if (kind === null) {
+        warnings.push('android-mapping-kind-invalid：' + mapping.android + ' kind=' +
+          (mapping.kind === undefined ? '<缺失>' : JSON.stringify(mapping.kind)) +
+          '，按 symbol 兜底（无法识别的 kind 不参与分流）');
+      }
       rows.push({
         android: mapping.android,
         harmony: mapping.harmony,
-        kind: typeof mapping.kind === 'string' && EQUIVALENCE_KINDS.includes(mapping.kind) ? mapping.kind : 'symbol',
+        kind: kind === null ? 'symbol' : kind,
         automation: typeof mapping.automation === 'string' && EQUIVALENCE_AUTOMATIONS.includes(mapping.automation)
           ? mapping.automation
           : (mapping.confidence === 'measured' ? 'measured' : 'inferred'),
@@ -1188,7 +1197,8 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
     gradleDeps.push(...parseGradleFile(relOf(rootAbs, path), text, catalog));
   }
   const imports = scanImports(rootAbs, sourcePaths).imports;
-  const equivalence = loadEquivalence();
+  const warnings: string[] = [];
+  const equivalence = loadEquivalence(warnings);
   const items = new Map<string, WorkItem>();
 
   for (const dep of gradleDeps) {
@@ -1298,6 +1308,7 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
     offline: true,
     ai: false,
     root: rootDisplay,
+    warnings,
     summary: {
       gradleFiles: gradlePaths.length,
       versionCatalogs: tomlPaths.length,
@@ -1337,6 +1348,12 @@ function renderMarkdown(worklist: Worklist): string {
   lines.push('| blocked（manual 中无法转） | ' + worklist.summary.blocked + ' |');
   lines.push('| 使用行合计 | ' + worklist.summary.usageLines + ' |');
   lines.push('');
+  if (worklist.warnings.length > 0) {
+    lines.push('## 诊断告警（非致命）');
+    lines.push('');
+    for (const warning of worklist.warnings) lines.push('- ' + warning);
+    lines.push('');
+  }
   for (const status of STATUS_ORDER) {
     const group = worklist.dependencies.filter((item) => item.status === status);
     if (group.length === 0) continue;
@@ -1391,6 +1408,7 @@ function renderHuman(worklist: Worklist): string {
       (item.candidates.length > 0 ? '  → ' + item.candidates[0].name : ''));
   }
   if (worklist.dependencies.length > shown.length) lines.push('  … 其余 ' + (worklist.dependencies.length - shown.length) + ' 项见工作单文件');
+  if (worklist.warnings.length > 0) lines.push('告警：' + worklist.warnings.length + ' 条（详见工作单 JSON 的 warnings 字段）');
   lines.push('输出：见 --out 目录（dependency-worklist.json / dependency-worklist.md）');
   return lines.join('\n') + '\n';
 }

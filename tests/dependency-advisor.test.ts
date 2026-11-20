@@ -47,6 +47,7 @@ interface Worklist {
   offline: boolean;
   ai: boolean;
   root: string;
+  warnings: string[];
   summary: {
     gradleFiles: number;
     versionCatalogs: number;
@@ -303,6 +304,51 @@ test('dependency-advisor：kind=none / manual-only 的等价证据写明「必�
   assert.equal(manual.length, 1, 'kind=none / manual-only 证据必须写明「必须人工迁移」：' + JSON.stringify(room.evidence));
   assert.match(manual[0], /kind=none/);
   assert.match(manual[0], /RoomDatabase 加密/);
+});
+
+test('dependency-advisor：rules 里的非法 kind 仍按 symbol 兜底，但必须出现在 warnings 诊断里', (t) => {
+  // 非法 kind 不能炸掉 advisor（fail-open 按 symbol），但也不能静默：warnings 字段 + md 报告都要可诊断。
+  const dir = mkdtempSync(join(tmpdir(), 'dep-advisor-kind-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(REPO, 'src'), join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'cli'), { recursive: true });
+  copyFileSync(join(REPO, 'cli', 'dependency-advisor.ts'), join(dir, 'cli', 'dependency-advisor.ts'));
+  copyFileSync(join(REPO, 'package.json'), join(dir, 'package.json'));
+  mkdirSync(join(dir, 'rules'), { recursive: true });
+  writeFileSync(join(dir, 'rules', 'android-equivalence.json'), JSON.stringify({
+    schema: 2,
+    source: 'api-mapping.md',
+    sourceSha256: '0'.repeat(64),
+    mappings: [{ android: 'RoomDatabase', harmony: 'relationalStore.RdbStore', kind: 'symbol2', automation: 'measured', note: '', source: 'api-mapping.md#数据', deprecated: false }],
+    manualRules: [],
+  }, null, 2) + '\n', 'utf8');
+  const project = join(dir, 'proj');
+  mkdirSync(join(project, 'app'), { recursive: true });
+  writeFileSync(join(project, 'app', 'build.gradle'), "dependencies {\n    implementation 'androidx.room:room-runtime:2.8.5'\n}\n", 'utf8');
+  mkdirSync(join(project, 'app', 'src', 'main', 'java', 'com', 'demo'), { recursive: true });
+  writeFileSync(join(project, 'app', 'src', 'main', 'java', 'com', 'demo', 'Repo.kt'), [
+    'package com.demo',
+    '',
+    'import androidx.room.RoomDatabase',
+    '',
+    'class Repo {',
+    '    val db: RoomDatabase? = null',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const result = spawnSync(process.execPath, [join(dir, 'cli', 'dependency-advisor.ts'), '--root', project, '--out', join(dir, 'out'), '--json'], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(result.status, 0, '非法 kind 不能导致失败：' + (result.stderr ?? ''));
+  const worklist = JSON.parse(result.stdout) as Worklist;
+  assert.ok(Array.isArray(worklist.warnings), 'worklist 必须带 warnings 数组');
+  const bad = worklist.warnings.filter((warning) => warning.includes('android-mapping-kind-invalid'));
+  assert.equal(bad.length, 1, '非法 kind 必须留一条可诊断告警：' + JSON.stringify(worklist.warnings));
+  assert.match(bad[0], /RoomDatabase/);
+  assert.match(bad[0], /symbol2/);
+  assert.match(bad[0], /symbol 兜底/);
+  const md = spawnSync(process.execPath, [join(dir, 'cli', 'dependency-advisor.ts'), '--root', project, '--out', join(dir, 'out'), '--md'], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(md.status, 0, md.stderr ?? '');
+  assert.match(md.stdout, /诊断告警/);
+  assert.match(md.stdout, /android-mapping-kind-invalid/);
 });
 
 test('dependency-advisor：OHPM 无等价明确 none（不假装可转）+ 需法务分组 + manual agentAction/blocked', () => {

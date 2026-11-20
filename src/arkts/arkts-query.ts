@@ -439,8 +439,15 @@ const CJK_TEXT = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\u
 const NO_HARMONY = '—';
 /** note 以此前缀开头表示映射已废弃；解析时剥离前缀并置 deprecated=true（不新增列）。 */
 const DEPRECATED_PREFIX = 'DEPRECATED:';
-/** manual 节的表头（首列）写法：`Android` / `Android API` / `平台` 等都要跳过，不能当数据行。 */
-const MANUAL_HEADER = /^(?:android(?:\s*api)?|android\s*侧|android\s*端|平台)$/i;
+/** 表格分隔行（`|---|` / `|:---:|---|`）：表头识别的结构性判据（表头 = 紧邻分隔行的上一行）。 */
+function isTableSeparatorRow(line: string | undefined): boolean {
+  if (line === undefined) return false;
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return false;
+  const cells = trimmed.slice(1, -1).split('|');
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s/g, '')));
+}
+
 const MANUAL_SECTION = /manual|无对应/i;
 
 function stripCell(cell: string): string {
@@ -455,6 +462,12 @@ function sectionSlug(section: string): string {
     .toLowerCase();
 }
 
+/** 同节内同一 android 重复：保留首条并留一条可诊断告警（文案与跨节重复区分）。 */
+function warnSameSectionDuplicate(android: string, where: string): void {
+  console.error('arkts-query: warning: android-mapping-duplicate：' + android + where +
+    '（同节重复，保留首条并丢弃后续行）');
+}
+
 function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRules: ManualRule[] } {
   const mappings: AndroidMapping[] = [];
   // 与 mappings 一一对应：true = 该条由 manual 节生成（manual 节是「无对应」的权威来源）。
@@ -463,8 +476,13 @@ function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRule
   let section = '';
   let lineNo = 0;
   const reject = (message: string): never => fail('api-mapping.md:' + lineNo + ' ' + message, 1);
-  for (const line of text.split('\n')) {
-    lineNo++;
+  // 同节去重：manual 节与数据表各自只保留首条，同节重复行在解析阶段丢弃并告警。
+  const manualSeen = new Set<string>();
+  const dataSeen = new Set<string>();
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    lineNo = index + 1;
+    const line = lines[index];
     const heading = /^##\s+(.+)$/.exec(line.trim());
     if (heading !== null) { section = heading[1].trim(); continue; }
     const row = /^\|(.+)\|$/.exec(line.trim());
@@ -472,14 +490,20 @@ function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRule
     const cells = row[1].split('|').map(stripCell);
     if (cells.length < 2) continue;
     if (cells[0] === '' || /^:?-{3,}:?$/.test(cells[0].replace(/\s/g, ''))) continue;
+    // 表头判定用结构性位置：只有「下一行是 |---| 分隔行」的行才是表头（Markdown 表格第一行），
+    // 不再靠首列词表——否则 `API` / `平台` / `侧` / `端` 这类真实数据行会被静默吞掉。
+    if (isTableSeparatorRow(lines[index + 1])) continue;
     if (/Android/i.test(cells[0]) && /Harmony/i.test(cells[1] ?? '')) continue;
-    // manual 节表头不保证精确的 `Android`（如 `Android API` / `平台`）：按正则跳过，避免把表头当数据行生成 manualRule。
-    if (MANUAL_HEADER.test(cells[0])) continue;
     const source = 'api-mapping.md#' + sectionSlug(section);
     if (MANUAL_SECTION.test(section)) {
       // manual 节：每行同时生成 kind=none 的 mapping 与 manualRules 记录，避免同一原因写两遍。
       const reason = cells[1] ?? '';
       if (reason === '') reject('manual 行的原因列不能为空：' + cells[0]);
+      if (manualSeen.has(cells[0])) {
+        warnSameSectionDuplicate(cells[0], ' 在 manual 节内重复出现');
+        continue;
+      }
+      manualSeen.add(cells[0]);
       mappings.push({
         android: cells[0], harmony: NO_HARMONY, kind: 'none', automation: 'manual-only',
         note: reason, source, deprecated: false,
@@ -508,22 +532,34 @@ function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRule
     if (MAPPING_KINDS.indexOf(kind) < 0) reject('kind 非法（' + cells[2] + '）：只允许 symbol | method | architecture | none');
     if (MAPPING_AUTOMATIONS.indexOf(automation) < 0) reject('automation 非法（' + cells[3] + '）：只允许 measured | inferred | manual-only');
     if (kind === 'none' && harmony !== NO_HARMONY) reject('kind=none 的 harmony 必须记为 ' + NO_HARMONY + '：' + android);
+    if (dataSeen.has(android)) {
+      warnSameSectionDuplicate(android, ' 在数据表内重复出现');
+      continue;
+    }
+    dataSeen.add(android);
     mappings.push({
       android, harmony, kind: kind as MappingKind, automation: automation as MappingAutomation,
       note, source, deprecated,
     });
     manualFlags.push(false);
   }
-  // 去重：同一 android 只保留一条。manual 节是权威来源——数据表重复写了 manual 节的行时丢弃数据表那条；
+  // 去重：统一按 android 建 Map<android, 记录>，manual 优先。同节重复在解析阶段已「保留首条 + 告警」丢弃，
+  // 这里处理跨节重复：manual 节是权威来源——数据表重复写了 manual 节的行时丢弃数据表那条；
   // 与 manual 记录等价（kind=none + manual-only + harmony 占位 + 同一原因）视为同一条且不告警；
   // 不一致说明两侧描述冲突，告警但仍以 manual 为准（同一 android 不允许在两处各记一条）。
   const manualByAndroid = new Map(manualRules.map((rule) => [rule.android, rule]));
-  const deduped: AndroidMapping[] = [];
+  const byAndroid = new Map<string, { mapping: AndroidMapping; manual: boolean }>();
   for (let index = 0; index < mappings.length; index++) {
     const mapping = mappings[index];
+    const isManual = manualFlags[index];
+    const existing = byAndroid.get(mapping.android);
+    if (existing === undefined) {
+      byAndroid.set(mapping.android, { mapping, manual: isManual });
+      continue;
+    }
     const manualRule = manualByAndroid.get(mapping.android);
-    if (manualRule !== undefined && !manualFlags[index]) {
-      const equivalent = mapping.kind === 'none' && mapping.automation === 'manual-only' &&
+    if (existing.manual && !isManual) {
+      const equivalent = manualRule !== undefined && mapping.kind === 'none' && mapping.automation === 'manual-only' &&
         mapping.harmony === NO_HARMONY && mapping.note === manualRule.reason;
       if (!equivalent) {
         console.error('arkts-query: warning: android-mapping-duplicate：' + mapping.android +
@@ -531,8 +567,22 @@ function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRule
       }
       continue;
     }
-    deduped.push(mapping);
+    if (!existing.manual && isManual) {
+      const equivalent = manualRule !== undefined && existing.mapping.kind === 'none' &&
+        existing.mapping.automation === 'manual-only' && existing.mapping.harmony === NO_HARMONY &&
+        existing.mapping.note === manualRule.reason;
+      if (!equivalent) {
+        console.error('arkts-query: warning: android-mapping-duplicate：' + mapping.android +
+          ' 同时出现在数据表与 manual 节（数据表 kind=' + existing.mapping.kind + '），已按 manual 节记为 kind=none 并丢弃数据表重复行');
+      }
+      // manual 记录按解析位置保留（与旧实现一致），内容以 manual 为准。
+      byAndroid.delete(mapping.android);
+      byAndroid.set(mapping.android, { mapping, manual: true });
+      continue;
+    }
+    // 同节重复已在解析阶段丢弃，这里只剩防御性保留首条。
   }
+  const deduped: AndroidMapping[] = Array.from(byAndroid.values()).map((entry) => entry.mapping);
   const manualAndroid = new Set(manualRules.map((rule) => rule.android));
   for (const mapping of deduped) {
     if (mapping.kind === 'none' && !manualAndroid.has(mapping.android)) {

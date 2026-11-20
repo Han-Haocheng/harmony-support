@@ -613,6 +613,135 @@ test('manual 节表头容忍 Android / Android API / 平台 等写法，不生�
   }
 });
 
+test('manual 节表头覆盖 平台 API / android（平台）/ Android 侧 / Android API 等组合写法', (t) => {
+  const headers = ['| 平台 API | 说明 |', '| android（平台） | 原因 |', '| Android 侧 | 原因 |', '| Android API | 原因 |'];
+  for (const header of headers) {
+    const dir = makeTmp(t);
+    const sdk = makeSdk(join(dir, 'sdk'));
+    const rules = join(dir, 'rules');
+    mkdirSync(rules, { recursive: true });
+    writeFileSync(join(rules, 'api-mapping.md'), [
+      '## 数据', '',
+      '| Android | HarmonyOS | kind | automation | note |',
+      '|---|---|---|---|---|',
+      '| `KeepApi` | `keepApi` | symbol | measured | |',
+      '', '## 无对应（manual）', '',
+      header, '|---|---|',
+      '| `Compose Text` | 布局模型不同，不能自动转 |',
+      '| `BroadcastReceiver` | 需改为 EventHub |', '',
+    ].join('\n'), 'utf8');
+    runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+    const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+    assert.deepEqual(doc.manualRules.map((rule: Record<string, any>) => rule.android).sort(), ['BroadcastReceiver', 'Compose Text'], '表头不能进 manualRules：' + header);
+    assert.deepEqual(doc.mappings.map((item: Record<string, any>) => item.android), ['KeepApi', 'Compose Text', 'BroadcastReceiver'], '表头不能进 mappings：' + header);
+    assert.equal(doc.manualRules.some((rule: Record<string, any>) => /平台|android|api|侧/i.test(rule.android)), false, '表头文本不能变成规则：' + header);
+  }
+});
+
+test('同节重复：manual 节或数据表内同一 android 出现两行 → 去重为一条并告警', (t) => {
+  // manual 节内同一 android 两行：保留首条 + 告警。
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `KeepApi` | `keepApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    '| `TwiceManual` | 第一次原因 |',
+    '| `TwiceManual` | 第二次原因 |', '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build', '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  const manualRows = doc.mappings.filter((item: Record<string, any>) => item.android === 'TwiceManual');
+  assert.equal(manualRows.length, 1, 'manual 节同 android 两行只能生成一条 mapping');
+  assert.equal(manualRows[0].note, '第一次原因', '同节重复保留首条');
+  const manualRules = doc.manualRules.filter((rule: Record<string, any>) => rule.android === 'TwiceManual');
+  assert.equal(manualRules.length, 1, 'manualRules 必须同步去重');
+  assert.equal(manualRules[0].reason, '第一次原因');
+  const manualDups = res.stderr.split('\n').filter((line) => line.includes('android-mapping-duplicate'));
+  assert.equal(manualDups.length, 1, 'manual 节同节重复必须告警：' + res.stderr);
+  assert.match(manualDups[0], /TwiceManual/);
+  assert.match(manualDups[0], /同节重复/);
+  assert.match(manualDups[0], / 在 manual 节内重复出现/);
+
+  // 数据表内同一 android 两行：保留首条 + 告警。
+  const dir2 = makeTmp(t);
+  const sdk2 = makeSdk(join(dir2, 'sdk'));
+  const rules2 = join(dir2, 'rules');
+  mkdirSync(rules2, { recursive: true });
+  writeFileSync(join(rules2, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `TwiceData` | `twiceData` | symbol | measured | 第一行 |',
+    '| `TwiceData` | `twiceData` | symbol | measured | 第二行 |',
+    '| `KeepApi` | `keepApi` | symbol | measured | |', '',
+  ].join('\n'), 'utf8');
+  const res2 = run(['--sdk', sdk2, '--index', join(dir2, 'index'), '--rules-dir', rules2, '--build', '--json']);
+  assert.equal(res2.code, 0, res2.stderr);
+  const doc2 = JSON.parse(readFileSync(join(rules2, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  const dataRows = doc2.mappings.filter((item: Record<string, any>) => item.android === 'TwiceData');
+  assert.equal(dataRows.length, 1, '数据表同 android 两行只能生成一条 mapping');
+  assert.equal(dataRows[0].note, '第一行', '同节重复保留首条');
+  const dataDups = res2.stderr.split('\n').filter((line) => line.includes('android-mapping-duplicate'));
+  assert.equal(dataDups.length, 1, '数据表同节重复必须告警：' + res2.stderr);
+  assert.match(dataDups[0], /TwiceData/);
+  assert.match(dataDups[0], /同节重复/);
+  assert.match(dataDups[0], / 在数据表内重复出现/);
+});
+
+test('表头误判防护：API / 平台 / 侧 / 端 / android 作为数据行不得被当表头吞掉', (t) => {
+  const values = ['API', '平台', '侧', '端', 'android'];
+  // ① manual 节：五个首列值各一行，都必须保留为 manualRules + kind=none mapping。
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    ...values.map((value) => '| `' + value + '` | 原因 ' + value + ' |'),
+    '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build', '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  assert.deepEqual(doc.manualRules.map((rule: Record<string, any>) => rule.android).sort(), values.slice().sort(), 'manual 节数据行不得被当表头吞掉');
+  for (const value of values) {
+    const rows = doc.mappings.filter((item: Record<string, any>) => item.android === value);
+    assert.equal(rows.length, 1, 'manual 节数据行必须保留：' + value);
+    assert.equal(rows[0].kind, 'none');
+    assert.equal(rows[0].automation, 'manual-only');
+  }
+
+  // ② 数据表：五个首列值各一行，都必须保留为 symbol mapping。
+  const dir2 = makeTmp(t);
+  const sdk2 = makeSdk(join(dir2, 'sdk'));
+  const rules2 = join(dir2, 'rules');
+  mkdirSync(rules2, { recursive: true });
+  writeFileSync(join(rules2, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    ...values.map((value, index) => '| `' + value + '` | `sym' + index + '` | symbol | measured | |'),
+    '',
+  ].join('\n'), 'utf8');
+  const res2 = run(['--sdk', sdk2, '--index', join(dir2, 'index'), '--rules-dir', rules2, '--build', '--json']);
+  assert.equal(res2.code, 0, res2.stderr);
+  const doc2 = JSON.parse(readFileSync(join(rules2, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  assert.deepEqual(doc2.mappings.map((item: Record<string, any>) => item.android).sort(), values.slice().sort(), '数据表数据行不得被当表头吞掉');
+  for (const value of values) {
+    const rows = doc2.mappings.filter((item: Record<string, any>) => item.android === value);
+    assert.equal(rows.length, 1, '数据表数据行必须保留：' + value);
+    assert.equal(rows[0].kind, 'symbol');
+  }
+});
+
 test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));
