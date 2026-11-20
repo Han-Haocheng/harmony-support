@@ -988,3 +988,26 @@ test('mappings：md 被改而 JSON 未重新生成 → android-mapping-stale 告
   assert.equal(quiet.warnings.some((warning: string) => warning.startsWith('android-mapping-stale：')), false, 'md 缺失时不告警');
 });
 
+test('mappings：未知 kind 按 symbol 兜底且留 android-mapping-kind-invalid 告警（含原始值）', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/K.kt': [
+      'package com.acme',
+      '',
+      'import android.util.Log',
+      '',
+      'class K {',
+      '    fun d() { Log.d("x", "y") }',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'Log', harmony: 'hilog', kind: 'symbol2', automation: 'measured', note: '', source: 'api-mapping.md#其他', deprecated: false },
+  ]));
+  const task = runWithRules(data);
+  const log = apiHit(task, 'android.util.Log');
+  assert.ok(log, '未知 kind 不能让该映射丢命中');
+  assert.equal(log.status, 'mapped', '未知 kind 按 symbol 兜底：不抛异常、仍参与匹配');
+  const invalid = task.warnings.filter((warning: string) => warning.startsWith('android-mapping-kind-invalid：'));
+  assert.equal(invalid.length, 1, '未知 kind 必须留一条可诊断 warning：' + JSON.stringify(task.warnings));
+  assert.match(invalid[0], /symbol2/, 'warning 必须含原始非法值');
+});
+

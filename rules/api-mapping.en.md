@@ -7,8 +7,8 @@
 
 - One mapping per row; columns are fixed as `Android | HarmonyOS | kind | automation | note`.
 - The `HarmonyOS` column holds only a bare symbol, a kit path, or an architecture-level target expression — **no prose**; put explanations in `note` (the parser rejects prose there).
-- `kind` describes the **Android-side shape**, not the target side: `symbol` (importable symbol, matched at import level by import path/simpleName) / `method` (call form, matched only at call sites, never at import level) / `architecture` (needs an architecture-level replacement) / `none` (no counterpart).
-  - Example: the Android side of `SharedPreferences` is a class name → `symbol`; tagging it `method` would lose the import-level hit, so the Android-side shape decides. The Android side of `Charset.forName("GBK")` is a call form → `method`.
+- `kind` describes the **Android-side shape**, not the target side: `symbol` (importable symbol, matched at import level by import path/simpleName) / `method` (call form: entries containing `(` match only at call sites and never at import level; if the Android side is written as a bare symbol without `(`, it still participates in the simpleName fallback at import level — deliberate defensive behaviour so a weak mapping never hides an importable symbol) / `architecture` (needs an architecture-level replacement) / `none` (no counterpart).
+  - Example: the Android side of `SharedPreferences` is a class name → `symbol`; tagging it `method` would lose the import-path hit and leave only the simpleName fallback, so the Android-side shape decides. The Android side of `Charset.forName("GBK")` is a call form → `method`.
 - `automation` enum: `measured` (verified by real runs) / `inferred` (inferred, not measured) / `manual-only` (manual work only).
 - A `note` starting with `DEPRECATED:` marks a deprecated mapping: the parser sets `deprecated=true` and strips the prefix (no extra column).
 - Tables produced by the generator carry no `match` field; `match` (`exact` | `regex`) is for hand-written temporary mappings only and is not a stable contract.

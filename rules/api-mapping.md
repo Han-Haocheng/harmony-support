@@ -7,8 +7,8 @@
 
 - 一行一条；表格列固定为 `Android | HarmonyOS | kind | automation | note`。
 - `HarmonyOS` 列只写纯净符号、kit 路径或架构级目标表达式，**禁止中文散文**；说明文字一律写进 `note`（解析器遇到中文散文直接报错）。
-- `kind` 按 **Android 侧形态** 判定，不看目标侧：`symbol`（可导入符号，按 import 路径/simpleName 参与 import 级匹配）/ `method`（调用形态，只在调用点匹配，import 级不命中）/ `architecture`（需架构级替换）/ `none`（无对应）。
-  - 例：`SharedPreferences` 的 Android 侧是类名 → `symbol`；标成 `method` 会让它丢掉 import 级命中，所以这里必须按 Android 侧形态判。`Charset.forName("GBK")` 的 Android 侧是调用形态 → `method`。
+- `kind` 按 **Android 侧形态** 判定，不看目标侧：`symbol`（可导入符号，按 import 路径/simpleName 参与 import 级匹配）/ `method`（调用形态：含 `(` 的条目只在调用点命中，不参与 import 级匹配；若 Android 侧写成裸符号（不含 `(`），仍按 simpleName 参与 import 兜底——这是刻意保留的防御性设计：标错 kind 也不会让可导入符号彻底失去 import 兜底）/ `architecture`（需架构级替换）/ `none`（无对应）。
+  - 例：`SharedPreferences` 的 Android 侧是类名 → `symbol`；标成 `method` 会让它丢掉 import 路径级命中、只靠 simpleName 兜底，所以这里必须按 Android 侧形态判。`Charset.forName("GBK")` 的 Android 侧是调用形态 → `method`。
 - `automation` 枚举：`measured`（实测验证）/ `inferred`（推断，未经实测）/ `manual-only`（只能人工）。
 - `note` 以 `DEPRECATED:` 开头表示该映射已废弃：解析器置 `deprecated=true` 并去掉该前缀（不新增列）。
 - 生成器写出的表不产生 `match` 字段；`match`（`exact` | `regex`）仅供人工临时手写映射时使用，不构成稳定契约。

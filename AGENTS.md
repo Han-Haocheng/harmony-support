@@ -29,7 +29,7 @@
 | id | 阶段 | 作用 |
 |---|---|---|
 | `precommit` | commit | 空白字符、决策阻塞、任务归档、描述漂移 |
-| `tests` | commit | `node --test tests/`（532 项，约 40 秒） |
+| `tests` | commit | `node --test tests/`（当前 547 项，约 40–45 秒；以实测为准，不在文档里追写死数字） |
 | `staged-files` | commit | 暂存区必须落在允许路径前缀内 |
 | `session-open` | manual | 要求会话心跳活跃 |
 | `release` | release | 占位：未定义发布基线标记，保持关闭 |

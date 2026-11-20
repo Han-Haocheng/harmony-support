@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -210,6 +210,8 @@ test('dependency-advisor：Gradle + version catalog + imports → 工作单状�
     assert.ok(room.usage.usageLines >= 1);
     assert.ok(room.candidates.some((candidate) => candidate.name.includes('relationalStore')));
     assert.ok(room.evidence.some((line) => line.includes('RoomDatabase')));
+    assert.ok(room.evidence.some((line) => line.includes('实测验证')), 'measured 必须写明「实测验证」：' + JSON.stringify(room.evidence));
+    assert.ok(room.evidence.some((line) => line.includes('@Entity 字段') && line.includes('推断') && line.includes('落地前需实测验证')), 'inferred 必须写明「推断」与「落地前需实测验证」：' + JSON.stringify(room.evidence));
 
     const gson = find(worklist, 'com.google.code.gson');
     assert.equal(gson.status, 'none');
@@ -259,6 +261,48 @@ test('dependency-advisor：Gradle + version catalog + imports → 工作单状�
   } finally {
     cleanup(root, out);
   }
+});
+
+test('dependency-advisor：kind=none / manual-only 的等价证据写明「必须人工迁移」', (t) => {
+  // 真实规则的 catalog keyword 不会命中 manual 行：把 cli/src 复制到临时目录并配一份自定义规则，
+  // 以覆盖 addEquivalenceEvidence 的 kind=none 分支（不改仓库规则）。
+  const dir = mkdtempSync(join(tmpdir(), 'dep-advisor-manual-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(REPO, 'src'), join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'cli'), { recursive: true });
+  copyFileSync(join(REPO, 'cli', 'dependency-advisor.ts'), join(dir, 'cli', 'dependency-advisor.ts'));
+  copyFileSync(join(REPO, 'package.json'), join(dir, 'package.json'));
+  mkdirSync(join(dir, 'rules'), { recursive: true });
+  writeFileSync(join(dir, 'rules', 'android-equivalence.json'), JSON.stringify({
+    schema: 2,
+    source: 'api-mapping.md',
+    sourceSha256: '0'.repeat(64),
+    mappings: [{ android: 'RoomDatabase 加密', harmony: '—', kind: 'none', automation: 'manual-only', note: '无对应', source: 'api-mapping.md#无对应-manual', deprecated: false }],
+    manualRules: [{ android: 'RoomDatabase 加密', reason: '无对应', source: 'api-mapping.md#无对应-manual' }],
+  }, null, 2) + '\n', 'utf8');
+  const project = join(dir, 'proj');
+  mkdirSync(join(project, 'app'), { recursive: true });
+  writeFileSync(join(project, 'app', 'build.gradle'), "dependencies {\n    implementation 'androidx.room:room-runtime:2.8.5'\n}\n", 'utf8');
+  mkdirSync(join(project, 'app', 'src', 'main', 'java', 'com', 'demo'), { recursive: true });
+  writeFileSync(join(project, 'app', 'src', 'main', 'java', 'com', 'demo', 'Repo.kt'), [
+    'package com.demo',
+    '',
+    'import androidx.room.RoomDatabase',
+    '',
+    'class Repo {',
+    '    val db: RoomDatabase? = null',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const result = spawnSync(process.execPath, [join(dir, 'cli', 'dependency-advisor.ts'), '--root', project, '--out', join(dir, 'out'), '--json'], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(result.status, 0, result.stderr ?? '');
+  const worklist = JSON.parse(result.stdout) as Worklist;
+  const room = worklist.dependencies.find((dep) => dep.id === 'androidx.room');
+  assert.ok(room, '必须有 androidx.room 条目');
+  const manual = room.evidence.filter((line) => line.includes('必须人工迁移'));
+  assert.equal(manual.length, 1, 'kind=none / manual-only 证据必须写明「必须人工迁移」：' + JSON.stringify(room.evidence));
+  assert.match(manual[0], /kind=none/);
+  assert.match(manual[0], /RoomDatabase 加密/);
 });
 
 test('dependency-advisor：OHPM 无等价明确 none（不假装可转）+ 需法务分组 + manual agentAction/blocked', () => {

@@ -409,8 +409,12 @@ function splitAlternatives(android: string): string[] {
   return android.split('/').map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
-function normalizeKind(value: unknown): MappingKind {
-  return typeof value === 'string' && MAPPING_KINDS.includes(value) ? value as MappingKind : 'symbol';
+/** 未知 kind 仍按 symbol 兜底（消费方 fail-open，坏数据不能炸掉转写），但必须留一条可诊断的 warning。 */
+function normalizeKind(value: unknown, warnings: string[]): MappingKind {
+  if (typeof value === 'string' && MAPPING_KINDS.includes(value)) return value as MappingKind;
+  warnings.push('android-mapping-kind-invalid：kind=' + (value === undefined ? '<缺失>' : JSON.stringify(value)) +
+    '，按 symbol 兜底（无法识别的 kind 不参与分流）');
+  return 'symbol';
 }
 
 /** 旧契约只有 confidence；缺失时按 inferred（保守：不当实测用）。 */
@@ -492,7 +496,7 @@ function loadMappings(rulesDir: string): MappingCatalog {
         const row = item as Record<string, unknown>;
         if (typeof row.android !== 'string') continue;
         const android = row.android;
-        const kind = normalizeKind(row.kind);
+        const kind = normalizeKind(row.kind, warnings);
         if (manualKeys.has(android)) {
           if (kind !== 'none') warnings.push('android-mapping-conflict：' + android + ' 同时出现在 mappings 与 manualRules（按 manualRules 记为人工）');
           continue;

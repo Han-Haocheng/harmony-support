@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "source": "api-mapping.md",
-  "sourceSha256": "7c97b16ac6391f6118bea3abe580f9ff0187d20028eb5d90b7254a4de41875cf",
+  "sourceSha256": "10a8f68acc163235e6223a64e1b2dd97b555783499a78177371ae39cc0507889",
   "mappings": [
     {
       "android": "RoomDatabase",

@@ -554,6 +554,65 @@ test('note 前缀 DEPRECATED: → deprecated=true 且剥离前缀（生成物不
   }
 });
 
+test('数据表与 manual 节重复同一 android → 去重为一条，manual 节为权威', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `DupApi` | — | none | manual-only | 无对应 |',
+    '| `SameApi` | — | none | manual-only | 无对应 |',
+    '| `KeepApi` | `keepApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    '| `DupApi` | 无直接对应，需人工 |',
+    '| `SameApi` | 无对应 |', '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build', '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  for (const api of ['DupApi', 'SameApi']) {
+    const rows = doc.mappings.filter((item: Record<string, any>) => item.android === api);
+    assert.equal(rows.length, 1, '同一 android 在 JSON 中只能出现一次：' + api);
+    assert.equal(rows[0].kind, 'none');
+    assert.equal(rows[0].automation, 'manual-only');
+    assert.equal(rows[0].harmony, '—');
+    assert.equal(doc.manualRules.filter((rule: Record<string, any>) => rule.android === api).length, 1);
+  }
+  const dup = doc.mappings.find((item: Record<string, any>) => item.android === 'DupApi');
+  assert.equal(dup.note, '无直接对应，需人工', 'manual 节为权威：note 取 manual 原因');
+  assert.equal(doc.mappings.length, 3);
+  const duplicates = res.stderr.split('\n').filter((line) => line.includes('android-mapping-duplicate'));
+  assert.equal(duplicates.length, 1, '只在两侧描述不一致时告警（等价重复静默合并）：' + res.stderr);
+  assert.match(duplicates[0], /DupApi/);
+});
+
+test('manual 节表头容忍 Android / Android API / 平台 等写法，不生成垃圾 manualRule', (t) => {
+  const headers = ['| Android | 原因 |', '| Android API | 原因 |', '| 平台 | 说明 |'];
+  for (const header of headers) {
+    const dir = makeTmp(t);
+    const sdk = makeSdk(join(dir, 'sdk'));
+    const rules = join(dir, 'rules');
+    mkdirSync(rules, { recursive: true });
+    writeFileSync(join(rules, 'api-mapping.md'), [
+      '## 数据', '',
+      '| Android | HarmonyOS | kind | automation | note |',
+      '|---|---|---|---|---|',
+      '| `KeepApi` | `keepApi` | symbol | measured | |',
+      '', '## 无对应（manual）', '',
+      header, '|---|---|',
+      '| `GoneApi` | 无直接对应，需人工 |', '',
+    ].join('\n'), 'utf8');
+    runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+    const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+    assert.deepEqual(doc.manualRules.map((rule: Record<string, any>) => rule.android), ['GoneApi'], '表头不能进 manualRules：' + header);
+    assert.deepEqual(doc.mappings.map((item: Record<string, any>) => item.android), ['KeepApi', 'GoneApi'], '表头不能进 mappings：' + header);
+  }
+});
+
 test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));
