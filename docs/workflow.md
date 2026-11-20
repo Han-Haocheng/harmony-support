@@ -9,7 +9,7 @@ An executable end-to-end procedure: Android sources in, signed and installed HAP
 | Requirement | Checked by | Notes |
 |---|---|---|
 | Node >= 22 | `package.json` `engines` | CLIs use Node type stripping; there is no build step |
-| OpenHarmony SDK with `<sdk>/26.0.0/ets` | `port` stage prereq, `build-hap` | `src/orchestration/port.ts:49`, `src/build/build-hap.ts:143` |
+| OpenHarmony SDK with `<sdk>/26.0.0/ets` | `port` stage prereq, `build-hap` | `src/orchestration/port.ts:578` (version constant at `49`), `src/build/build-hap.ts:143` |
 | hvigor node_modules containing `@ohos/hvigor/bin/hvigor.js` | `port` stage prereq | `src/orchestration/port.ts:51` |
 | HarmonyOS project skeleton (`--project`) with an entry page | `reach` stage prereq | Default `entry/src/main/ets/pages/Index.ets` |
 | JDK 17+ `java` and `hap-sign-tool.jar` | `sign-hap` | Jar default `<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar` |
@@ -43,15 +43,15 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 Boundary rules, verified in code:
 
-- `STAGE_ORDER` is `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device` (`src/orchestration/port.ts:22`). `STAGE_TOOL` maps `analyze` to `analyze-coupling` only (`src/orchestration/port.ts:36`). No prepare-chain tool is mapped.
+- `STAGE_ORDER` is `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device` (`src/orchestration/port.ts:22`). `STAGE_TOOL` maps all nine stages: `analyze`→`analyze-coupling`, `adapt`→`adapt-arkts`, `autofix`→`arkts-fix`, `diff`→`diff-gate`, `fidelity`→`verify-fidelity`, `lint`→`lint-arkts`, `reach`→`reachability-probe`, `build`→`build-hap`, `device`→`device-test` (`src/orchestration/port.ts:36-46`). Only one of them belongs to the prepare chain (`analyze-coupling`); `extract-closure`, `pack-context`, `gen-golden`, and the rest are not in the map.
 - `extract-closure`, `pack-context`, `triage-boundary`, `assess-conversion`, and `gen-golden` never run inside `port`. The `fidelity` stage can pass only if `cases/<case>/golden.json` already exists; otherwise the stage is `SKIP` (`src/orchestration/port.ts:554`).
-- The single exception is opt-in: with `--transcribe-pack`, `port` runs `transcribe-pack` after `analyze` and before `adapt` (`src/orchestration/port.ts:1631`). It still does not extract the closure; it reuses `--src`/`--adapt-src` as the closure directory.
+- The single exception is opt-in: with `--transcribe-pack`, `port` runs `transcribe-pack` before the first non-`analyze` stage — in the default sequence that is between `analyze` and `adapt`, and if only `analyze` is selected it runs after the loop (`src/orchestration/port.ts:1630-1638`). It still does not extract the closure; it reuses `--src`/`--adapt-src` as the closure directory.
 - Stages exchange **files on disk**, never in-memory objects.
 
 | Artifact | Producer | Consumer |
 |---|---|---|
-| `out/port-report.json` | `port` (`src/orchestration/port.ts:1569`) | Agents, CI, reviewers |
-| `out/logs/<stage>.log` | `port` per stage (`src/orchestration/port.ts:1569`) | Error triage, `explain-errors` |
+| `out/port-report.json` | `port` (`src/orchestration/port.ts:1646`; `writeReport` at `1454`) | Agents, CI, reviewers |
+| `out/logs/<stage>.log` | `port` per stage (`src/orchestration/port.ts:1308`) | Error triage, `explain-errors` |
 | `out/logs/adapt-report.json` | `adapt-arkts` via `--report` (`src/orchestration/port.ts:1604`) | `port` summary; residual adjudication |
 | `out/logs/fidelity-replay.json` | `port` replay of `cases/<case>/replay.ts` (`src/orchestration/port.ts:1603`) | `verify-fidelity --actual` |
 | `out/logs/autofix-report.json` | `arkts-fix` via `--report` (`src/orchestration/port.ts:1609`) | `port` summary; fixed-copy decision |
@@ -67,7 +67,7 @@ Each row is what `port` actually spawns. "Failure" is the child's non-zero exit;
 | 2 | `adapt` | `node cli/adapt-arkts.ts --src <adapt-src> --out <adapted> --report <logs>/adapt-report.json [--ets] [--fail-on-residual]` | `--adapt-src` or `--src` | `.ts`/`.ets` copy plus `adapt-report.json` | Residual > 0 is `FAIL` (the stage passes `--fail-on-residual` by default); zero files scanned is `FAIL`; `SKIP` when the tool or inputs are missing | 3 with residue, 1 otherwise |
 | 3 | `autofix` | `node cli/arkts-fix.ts --src <adapted> --out <logs>/autofix --json --report <logs>/autofix-report.json` | `--adapted` | Fixed copy plus report | Opt-in; `FAIL` when the stage is enabled and the CLI is absent; 0 transforms still passes | 2 (usage), 1 (failure) |
 | 4 | `diff` | `node cli/diff-gate.ts --before <adapt-src> --after <adapted or fixed> --json` | Both trees | `counts.typeOnly/importPath/needsReview/cannotPair` | Exit 3 is `WARN` and never blocks; `--strict-diff` promotes it to `FAIL`; `SKIP` when inputs are missing | 3 (warn), 1 (read error) |
-| 5 | `fidelity` | `node cli/verify-fidelity.ts --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | Golden, plus `--actual`, else replay, else `<case>/actual.json` | Fidelity percentage, missing-scenario count | Anything short of 100% with zero missing scenarios is `FAIL`; a missing golden or actual is `SKIP` | 1 |
+| 5 | `fidelity` | `node cli/verify-fidelity.ts --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | Golden, plus `--actual`, else replay, else `<case>/actual.json` | Fidelity percentage, missing-scenario count | `FAIL` unless fidelity is 100% **and** no scenario is missing; a missing golden or actual is `SKIP`, not `FAIL` | 1 |
 | 6 | `lint` | `node cli/lint-arkts.ts --project <project> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Project build plus rule counts | `0 ERROR + 0 WARN-level arkts-*` is required; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
 | 7 | `reach` | `node cli/reachability-probe.ts --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Probe build over all reachable modules | Same counting rule; `SKIP` without prerequisites or entry page | 1 (2 for prerequisites) |
 | 8 | `build` | `node cli/build-hap.ts --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`, full log, unsigned HAP | `FAIL` on build error; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
@@ -81,7 +81,7 @@ Rules that hold for the whole table:
 
 ## 4. Manual and agent intervention points
 
-Mechanical steps are CLI calls. These nine steps are not, and each has an artifact that proves they were done.
+Mechanical steps are CLI calls. Of the eleven intervention points below, nine cannot be mechanized; the other two (#10, #11) are CLI calls that still need materials from a person or a human reading of the evidence.
 
 | # | Point | Input artifact | Expected output | Verification |
 |---|---|---|---|---|
@@ -115,7 +115,7 @@ Mechanical steps are CLI calls. These nine steps are not, and each has an artifa
 | `sign-hap` | Local signing | Exit 0 | Exit 2: missing material or jar; exit 1: signing failure | Fix the named input; never substitute a self-signed cert for a device profile |
 | `device-test` | Install, launch, screenshot | All requested steps succeed | Exit 1: device or install failure; 2: missing `hdc` | Map the install error code (§7); `check-only` without a signed HAP proves only connectivity |
 
-Two counting rules are easy to get wrong: `lint-arkts` and `reachability-probe` count ERROR **plus** WARN-level `arkts-*` (`src/arkts/lint-arkts.ts:306`), and `--strict` (on `diff-gate`) is a different flag from `--strict-diff` (on `port`). `port` never passes `--strict`; it classifies exit 3 itself (`src/orchestration/port.ts:735`).
+Two counting rules are easy to get wrong: `lint-arkts` and `reachability-probe` count ERROR **plus** WARN-level `arkts-*` (`src/arkts/lint-arkts.ts:304`, `:308`), and `--strict` (on `diff-gate`) is a different flag from `--strict-diff` (on `port`). `port` never passes `--strict`; it classifies exit 3 itself (`src/orchestration/port.ts:735`).
 
 ## 6. Runbook: zero to an installed HAP
 

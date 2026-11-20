@@ -9,7 +9,7 @@
 | 前置 | 由谁校验 | 说明 |
 |---|---|---|
 | Node >= 22 | `package.json` 的 `engines` | CLI 依赖 Node 类型擦除，无构建步骤 |
-| OpenHarmony SDK，含 `<sdk>/26.0.0/ets` | `port` 阶段前置、`build-hap` | `src/orchestration/port.ts:49`、`src/build/build-hap.ts:143` |
+| OpenHarmony SDK，含 `<sdk>/26.0.0/ets` | `port` 阶段前置、`build-hap` | `src/orchestration/port.ts:578`（版本常量在 `49`）、`src/build/build-hap.ts:143` |
 | hvigor node_modules，含 `@ohos/hvigor/bin/hvigor.js` | `port` 阶段前置 | `src/orchestration/port.ts:51` |
 | 鸿蒙工程骨架（`--project`）与入口页 | `reach` 阶段前置 | 默认 `entry/src/main/ets/pages/Index.ets` |
 | JDK 17+ 的 `java` 与 `hap-sign-tool.jar` | `sign-hap` | jar 默认在 `<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar` |
@@ -43,15 +43,15 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 代码里可核对的边界规则：
 
-- `STAGE_ORDER` 为 `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device`（`src/orchestration/port.ts:22`）。`STAGE_TOOL` 只把 `analyze` 映射到 `analyze-coupling`（`src/orchestration/port.ts:36`），没有任何 prepare 链工具被映射。
+- `STAGE_ORDER` 为 `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device`（`src/orchestration/port.ts:22`）。`STAGE_TOOL` 是完整的九项映射：`analyze`→`analyze-coupling`、`adapt`→`adapt-arkts`、`autofix`→`arkts-fix`、`diff`→`diff-gate`、`fidelity`→`verify-fidelity`、`lint`→`lint-arkts`、`reach`→`reachability-probe`、`build`→`build-hap`、`device`→`device-test`（`src/orchestration/port.ts:36-46`）。其中只有一项属于 prepare 链（`analyze-coupling`）；`extract-closure`、`pack-context`、`gen-golden` 等都不在映射内。
 - `extract-closure`、`pack-context`、`triage-boundary`、`assess-conversion`、`gen-golden` 不会在 `port` 内运行。`fidelity` 阶段只有在 `cases/<case>/golden.json` 已存在时才可能通过，否则阶段为 `SKIP`（`src/orchestration/port.ts:554`）。
-- 唯一例外是可选开关：给 `--transcribe-pack` 时，`port` 会在 `analyze` 之后、`adapt` 之前运行 `transcribe-pack`（`src/orchestration/port.ts:1631`）。它仍不抽闭包，而是把 `--src`/`--adapt-src` 当作闭包目录复用。
+- 唯一例外是可选开关：给 `--transcribe-pack` 时，`port` 会在第一个非 `analyze` 阶段之前运行 `transcribe-pack`——默认序列里就是 `analyze` 与 `adapt` 之间；若只选 `analyze`，则在循环结束后执行（`src/orchestration/port.ts:1630-1638`）。它仍不抽闭包，而是把 `--src`/`--adapt-src` 当作闭包目录复用。
 - 阶段之间只通过**磁盘产物**交接，不传内存对象。
 
 | 产物 | 生产者 | 消费者 |
 |---|---|---|
-| `out/port-report.json` | `port`（`src/orchestration/port.ts:1569`） | agent、CI、复核者 |
-| `out/logs/<stage>.log` | `port` 每阶段一份（`src/orchestration/port.ts:1569`） | 错误定位、`explain-errors` |
+| `out/port-report.json` | `port`（`src/orchestration/port.ts:1646`；`writeReport` 在 `1454`） | agent、CI、复核者 |
+| `out/logs/<stage>.log` | `port` 每阶段一份（`src/orchestration/port.ts:1308`） | 错误定位、`explain-errors` |
 | `out/logs/adapt-report.json` | `adapt-arkts` 的 `--report`（`src/orchestration/port.ts:1604`） | `port` 摘要、残留裁决 |
 | `out/logs/fidelity-replay.json` | `port` 重放 `cases/<case>/replay.ts`（`src/orchestration/port.ts:1603`） | `verify-fidelity --actual` |
 | `out/logs/autofix-report.json` | `arkts-fix` 的 `--report`（`src/orchestration/port.ts:1609`） | `port` 摘要、fixed 目录取舍 |
@@ -81,7 +81,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 ## 4. 人工 / agent 介入点
 
-机械步骤都是 CLI 调用。下面九处不是，且每处都有可验证的产物。
+机械步骤都是 CLI 调用。下面十一处介入点里，九处无法机械化；另两处（#10、#11）虽是 CLI 调用，但仍需人提供材料或由人判读证据。
 
 | # | 介入点 | 输入产物 | 期望产出 | 验证方式 |
 |---|---|---|---|---|
@@ -115,7 +115,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | `sign-hap` | 本地签名 | exit 0 | exit 2 缺材料或 jar；exit 1 签名失败 | 补齐被点名的输入；不要用自签证书替代设备 profile |
 | `device-test` | 安装、启动、截图 | 所有请求步骤成功 | exit 1 设备或安装失败；2 缺 `hdc` | 按 §7 的安装错误码处理；无签名 HAP 时 check-only 只证明连通性 |
 
-两条最容易搞错的计数口径：`lint-arkts` 与 `reachability-probe` 统计的是 ERROR **加上** WARN 级 `arkts-*`（`src/arkts/lint-arkts.ts:306`）；`--strict`（`diff-gate` 自己的）与 `--strict-diff`（`port` 的）是两个不同参数。`port` 从不传 `--strict`，它自己判定 exit 3（`src/orchestration/port.ts:735`）。
+两条最容易搞错的计数口径：`lint-arkts` 与 `reachability-probe` 统计的是 ERROR **加上** WARN 级 `arkts-*`（`src/arkts/lint-arkts.ts:304`、`:308`）；`--strict`（`diff-gate` 自己的）与 `--strict-diff`（`port` 的）是两个不同参数。`port` 从不传 `--strict`，它自己判定 exit 3（`src/orchestration/port.ts:735`）。
 
 ## 6. 完整 runbook：从零到可安装 HAP
 
