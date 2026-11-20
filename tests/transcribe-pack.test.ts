@@ -710,7 +710,7 @@ test('C5 scaffold：壳里的类型必须已映射成 ArkTS（原始数组/嵌�
   assert.ok(!bytes.includes("throw new Error('TODO(C5)')"), 'void 壳不需要 throw：' + bytes);
 });
 
-test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -720,12 +720,12 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots
   const task = JSON.parse(first.stdout);
   assert.equal(task.summary.files, 185);
   assert.equal(task.summary.auto, 108);
-  assert.equal(task.editPlan.counts.agentSlots, 367);
+  assert.equal(task.editPlan.counts.agentSlots, 363);
   assert.equal(task.editPlan.counts.blocked, 0, 'blocked 不得增加');
-  assert.equal(task.editPlan.counts.agentLines, 15831);
-  assert.equal(task.editPlan.batch.slotIds.length, 367);
-  assert.equal(new Set(task.editPlan.batch.slotIds).size, 367, '真实闭包 slotIds 必须 367 唯一');
-  assert.equal(task.manualPoints.length, 369);
+  assert.equal(task.editPlan.counts.agentLines, 15798);
+  assert.equal(task.editPlan.batch.slotIds.length, 363);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 363, '真实闭包 slotIds 必须 363 唯一');
+  assert.equal(task.manualPoints.length, 365);
   const templates = task.editPlan.files.flatMap((file: any) => file.auto.map((action: any) => action.template));
   assert.equal(templates.filter((name: string) => name === 'data-class').length, 47, 'C2 data-class 47 槽');
   assert.equal(templates.filter((name: string) => name === 'object-const').length, 13, 'C3 13 槽不变');
@@ -734,7 +734,11 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots
   const realSlots = task.editPlan.files.flatMap((file: any) => file.agent);
   const scaffolded = realSlots.filter((slot: any) => slot.scaffold !== null);
   assert.equal(scaffolded.length, 284, 'C5 bounded scaffold 284 槽（class 132 + object 56 + fun 96）');
-  assert.equal(realSlots.filter((slot: any) => slot.scaffold === null).length, 83, 'imports/interface/enum/val 不生成壳');
+  const nullSlots = realSlots.filter((slot: any) => slot.scaffold === null);
+  assert.equal(nullSlots.length, 79, 'imports 49 / interface 10 / enum 7 / val 13 不生成壳');
+  const nullByKind: Record<string, number> = {};
+  for (const slot of nullSlots) nullByKind[slot.kind] = (nullByKind[slot.kind] || 0) + 1;
+  assert.deepEqual(nullByKind, { imports: 49, interface: 10, enum: 7, val: 13 }, 'null 槽分布：映射扩到 58 条后 4 个 imports 槽收敛成可映射调用');
   for (const slot of scaffolded) assert.ok(slot.scaffold.includes('TODO(C5)'), slot.id);
   const epilogue = realSlots.find((slot: any) => slot.kind === 'fun' && !slot.signature.includes('.'));
   assert.ok(epilogue && epilogue.scaffold.startsWith('export function '), '普通 fun 生成签名壳');

@@ -487,8 +487,11 @@ test('真实 rules：android-equivalence schema 2 契约自洽、可复现、与
     if (item.kind !== 'none') continue;
     assert.ok(doc.manualRules.some((rule: Record<string, any>) => rule.android === item.android), 'kind=none 必须进 manualRules：' + item.android);
   }
-  assert.equal(doc.mappings.length, 12);
-  assert.equal(doc.manualRules.length, 2);
+  // 条数不写死：映射表已扩到 50+ 条（含 manualRules），以后继续扩表不应再改这条测试。
+  // 只校验结构自洽：android 不重复，manualRules 与 kind=none 一一对应（上方两个循环已逐条校验双向成员关系）。
+  assert.ok(doc.mappings.length > 50, '映射表应已扩到 50 条以上，实际 ' + doc.mappings.length);
+  assert.equal(doc.mappings.length, new Set(doc.mappings.map((item: Record<string, any>) => item.android)).size, 'mappings.android 不得重复');
+  assert.equal(doc.manualRules.length, doc.mappings.filter((item: Record<string, any>) => item.kind === 'none').length, 'manualRules 条数必须等于 kind=none 条数');
 
   runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
   assert.equal(readFileSync(jsonPath, 'utf8'), first, '同一 md 两次生成必须逐字节一致');
