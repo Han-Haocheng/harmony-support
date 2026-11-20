@@ -157,7 +157,11 @@ interface ApiHit {
   confidence: string;
   note: string;
   symbol: string | null;
-  status: 'mapped' | 'unmapped';
+  /** mapped=可机械替换；manual=kind=none / manual-only，必须人工处理；unmapped=未收录 */
+  status: 'mapped' | 'manual' | 'unmapped';
+  kind: MappingKind | null;
+  automation: MappingAutomation | null;
+  deprecated: boolean;
 }
 
 interface AutoAction {
@@ -395,18 +399,56 @@ function loadRules(rulesDir: string): RuleCatalog {
   }
 }
 
+type MappingKind = 'symbol' | 'method' | 'architecture' | 'none';
+type MappingAutomation = 'measured' | 'inferred' | 'manual-only';
+
+const MAPPING_KINDS: string[] = ['symbol', 'method', 'architecture', 'none'];
+const MAPPING_AUTOMATIONS: string[] = ['measured', 'inferred', 'manual-only'];
+
+function splitAlternatives(android: string): string[] {
+  return android.split('/').map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+function normalizeKind(value: unknown): MappingKind {
+  return typeof value === 'string' && MAPPING_KINDS.includes(value) ? value as MappingKind : 'symbol';
+}
+
+/** 旧契约只有 confidence；缺失时按 inferred（保守：不当实测用）。 */
+function normalizeAutomation(value: unknown, legacyConfidence: unknown): MappingAutomation {
+  if (typeof value === 'string' && MAPPING_AUTOMATIONS.includes(value)) return value as MappingAutomation;
+  if (legacyConfidence === 'measured') return 'measured';
+  if (legacyConfidence === 'manual-only') return 'manual-only';
+  return 'inferred';
+}
+
 interface MappingRow {
   android: string;
   alternatives: string[];
   harmony: string;
+  kind: MappingKind;
+  automation: MappingAutomation;
   note: string;
-  confidence: string;
   source: string;
+  deprecated: boolean;
+  /** 内部约定（不是 api-mapping.md 的契约字段）：只给人工手写映射用，生成物不写；exact=只认全路径/短名相等，regex=android 当正则。 */
+  match: 'default' | 'exact' | 'regex';
 }
 
 interface MappingCatalog {
   mappings: MappingRow[];
   warnings: string[];
+}
+
+/** 消费者侧只告警不失败：JSON 的 sourceSha256 与当前 api-mapping.md 不符时提示规则可能过期。
+ *  md 缺失（只装 JSON 的旧部署）静默跳过，不当成异常。 */
+function mappingStaleWarning(rulesDir: string, declared: string): string | null {
+  const mappingMd = join(rulesDir, 'api-mapping.md');
+  if (!existsSync(mappingMd)) return null;
+  const actual = createHash('sha256').update(readFileSync(mappingMd, 'utf8'), 'utf8').digest('hex');
+  if (declared === actual) return null;
+  return 'android-mapping-stale：' + mappingMd + ':1 的 sha256 与 ' + join(rulesDir, 'android-equivalence.json') +
+    ' 的 sourceSha256 不一致（' + (declared === '' ? '缺失' : declared) + ' ≠ ' + actual +
+    '）：android 映射规则可能已过期，建议重跑 node cli/arkts-query.ts --refresh 重新生成';
 }
 
 function loadMappings(rulesDir: string): MappingCatalog {
@@ -415,44 +457,145 @@ function loadMappings(rulesDir: string): MappingCatalog {
     return { mappings: [], warnings: ['android-mapping-missing：未找到 ' + path + '（Android API 全部标 unmapped）'] };
   }
   try {
-    const parsed = JSON.parse(stripBom(readText(path, 'Android 映射文件'))) as { mappings?: unknown };
+    const parsed = JSON.parse(stripBom(readText(path, 'Android 映射文件'))) as {
+      schema?: unknown;
+      mappings?: unknown;
+      manualRules?: unknown;
+    };
     const mappings: MappingRow[] = [];
+    const warnings: string[] = [];
+    const manualKeys = new Set<string>();
+    // manualRules 先入：即使 mappings 里漏了 kind=none，也要落成人工类别，不允许被当成可用映射。
+    if (Array.isArray(parsed.manualRules)) {
+      for (const item of parsed.manualRules) {
+        if (item === null || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        if (typeof row.android !== 'string' || row.android.trim() === '') continue;
+        const android = row.android.trim();
+        manualKeys.add(android);
+        mappings.push({
+          android,
+          alternatives: splitAlternatives(android),
+          harmony: '',
+          kind: 'none',
+          automation: 'manual-only',
+          note: String(row.reason ?? row.note ?? ''),
+          source: String(row.source ?? ''),
+          deprecated: false,
+          match: 'default',
+        });
+      }
+    }
     if (Array.isArray(parsed.mappings)) {
       for (const item of parsed.mappings) {
         if (item === null || typeof item !== 'object') continue;
         const row = item as Record<string, unknown>;
         if (typeof row.android !== 'string') continue;
+        const android = row.android;
+        const kind = normalizeKind(row.kind);
+        if (manualKeys.has(android)) {
+          if (kind !== 'none') warnings.push('android-mapping-conflict：' + android + ' 同时出现在 mappings 与 manualRules（按 manualRules 记为人工）');
+          continue;
+        }
+        if (kind === 'none') warnings.push('android-mapping-manual-missing：kind=none 的 ' + android + ' 未在 manualRules 登记');
+        const match: MappingRow['match'] = row.match === 'regex' ? 'regex' : row.match === 'exact' ? 'exact' : 'default';
+        if (match === 'regex') {
+          // 非法正则不能抛未捕获异常：记 warning 后保留条目，匹配阶段降级为「永不命中」。
+          try {
+            new RegExp(android);
+          } catch (error) {
+            warnings.push('android-mapping-regex-invalid：' + android + '：' + (error as Error).message);
+          }
+        }
         mappings.push({
-          android: row.android,
-          alternatives: row.android.split('/').map((part) => part.trim()).filter((part) => part.length > 0),
-          harmony: String(row.harmony ?? ''),
+          android,
+          alternatives: splitAlternatives(android),
+          harmony: kind === 'none' ? '' : String(row.harmony ?? ''),
+          kind,
+          automation: normalizeAutomation(row.automation, row.confidence),
           note: String(row.note ?? ''),
-          confidence: String(row.confidence ?? 'unknown'),
           source: String(row.source ?? ''),
+          deprecated: row.deprecated === true,
+          match,
         });
       }
     }
+    if (typeof parsed.schema === 'number' && parsed.schema !== 2) {
+      warnings.push('android-mapping-schema：期望 schema 2，实际 ' + String(parsed.schema) + '（按兼容模式解析）');
+    }
+    const stale = mappingStaleWarning(rulesDir, typeof parsed.sourceSha256 === 'string' ? parsed.sourceSha256 : '');
+    if (stale !== null) warnings.push(stale);
     mappings.sort((a, b) => a.android.localeCompare(b.android));
-    return { mappings, warnings: [] };
+    return { mappings, warnings };
   } catch (error) {
     return { mappings: [], warnings: ['android-mapping-parse-failed：' + path + '：' + (error as Error).message] };
   }
 }
 
-function matchMapping(importPath: string, mappings: MappingRow[]): MappingRow | null {
+// 匹配优先级：exact(4) > path 后缀(3) > simpleName(2) > method 调用形态(1)。
+// method 级条目只在调用点扫源码，不参与 import 匹配，避免抢走 exact/path/simple 的命中。
+const MATCH_RANK_EXACT = 4;
+const MATCH_RANK_PATH = 3;
+const MATCH_RANK_SIMPLE = 2;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function importMatchRank(mapping: MappingRow, importPath: string, simpleName: string): number {
+  let best = 0;
+  for (const alternative of mapping.alternatives) {
+    const bare = alternative.replace(/^@/, '').trim();
+    if (bare === '') continue;
+    if (mapping.match === 'exact') {
+      if (bare === importPath || bare === simpleName) best = Math.max(best, MATCH_RANK_EXACT);
+      continue;
+    }
+    if (bare === importPath) best = Math.max(best, MATCH_RANK_EXACT);
+    else if (bare.includes('.') && importPath.endsWith('.' + bare)) best = Math.max(best, MATCH_RANK_PATH);
+    else if (!bare.includes('.') && simpleName === bare) best = Math.max(best, MATCH_RANK_SIMPLE);
+  }
+  return best;
+}
+
+/** 带调用形态（含 '(' / regex）的条目只在调用点匹配；裸符号即使 kind=method 仍按 import 的 simpleName 兜底。 */
+function isCallShapeMapping(mapping: MappingRow): boolean {
+  return mapping.match === 'regex' || mapping.android.includes('(');
+}
+
+function matchMappingRanked(importPath: string, mappings: MappingRow[]): { mapping: MappingRow; rank: number } | null {
   const simpleName = importPath.split('.').pop() ?? importPath;
+  let best: { mapping: MappingRow; rank: number } | null = null;
   for (const mapping of mappings) {
-    for (const alternative of mapping.alternatives) {
-      const bare = alternative.replace(/^@/, '');
-      if (alternative === importPath) return mapping;
-      if (bare.includes('.')) {
-        if (importPath === bare || importPath.endsWith('.' + bare)) return mapping;
-      } else if (simpleName === bare) {
-        return mapping;
-      }
+    if (isCallShapeMapping(mapping)) continue;
+    const rank = importMatchRank(mapping, importPath, simpleName);
+    if (rank === 0) continue;
+    if (best === null || rank > best.rank) best = { mapping, rank };
+  }
+  return best;
+}
+
+function matchMapping(importPath: string, mappings: MappingRow[]): MappingRow | null {
+  return matchMappingRanked(importPath, mappings)?.mapping ?? null;
+}
+
+/**
+ * 方法级条目：android 写成调用形态（如 Charset.forName("GBK")），参数不强制匹配，只锚定被调符号。
+ * regex 维度是内部约定（非契约字段）；非法正则在 loadMappings 已记 android-mapping-regex-invalid，
+ * 这里 catch 后返回 null 表示「永不命中」，不向调用方抛异常。
+ */
+function methodPattern(mapping: MappingRow): RegExp | null {
+  if (mapping.match === 'regex') {
+    try {
+      return new RegExp(mapping.android);
+    } catch {
+      return null;
     }
   }
-  return null;
+  const open = mapping.android.indexOf('(');
+  const callee = (open >= 0 ? mapping.android.slice(0, open) : mapping.android).trim();
+  if (callee === '') return null;
+  return new RegExp('\\b' + escapeRegExp(callee) + '\\s*\\(');
 }
 
 // ---------------------------------------------------------------- 文件模型
@@ -570,6 +713,20 @@ function detectRisks(file: SourceFileModel): RiskHit[] {
   });
 }
 
+function classifyMapping(mapping: MappingRow): { status: 'mapped' | 'manual'; harmony: string | null; note: string } {
+  const manual = mapping.kind === 'none' || mapping.automation === 'manual-only';
+  const notes: string[] = [];
+  if (mapping.kind === 'none') notes.push('kind=none：无直接对应，需人工迁移');
+  else if (mapping.automation === 'manual-only') notes.push('automation=manual-only：需人工迁移，不能按机械替换处理');
+  if (mapping.deprecated) notes.push('deprecated：该映射已废弃，落地前需复核');
+  if (mapping.note !== '') notes.push(mapping.note);
+  return {
+    status: manual ? 'manual' : 'mapped',
+    harmony: mapping.kind === 'none' ? null : mapping.harmony,
+    note: notes.join('；'),
+  };
+}
+
 function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
   const hits: ApiHit[] = [];
   for (const imported of file.imports) {
@@ -580,7 +737,7 @@ function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
     let symbol: string | null = null;
     const simpleName = imported.path.split('.').pop() ?? '';
     if (simpleName !== '*' && simpleName.length > 0) {
-      const usagePattern = new RegExp('\\b' + simpleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b');
+      const usagePattern = new RegExp('\\b' + escapeRegExp(simpleName) + '\\b');
       const maskedLines = file.masked.split('\n');
       for (const candidate of file.symbols) {
         for (let line = candidate.line; line <= candidate.endLine; line++) {
@@ -591,17 +748,46 @@ function detectApis(file: SourceFileModel, mappings: MappingRow[]): ApiHit[] {
       }
     }
     if (mapping !== null) {
+      const classified = classifyMapping(mapping);
       hits.push({
-        file: file.rel, line: imported.line, api: imported.path, harmony: mapping.harmony,
-        confidence: mapping.confidence, note: mapping.note, symbol,
-        status: 'mapped',
+        file: file.rel, line: imported.line, api: imported.path, harmony: classified.harmony,
+        confidence: mapping.automation, note: classified.note, symbol,
+        status: classified.status, kind: mapping.kind, automation: mapping.automation, deprecated: mapping.deprecated,
       });
     } else {
       hits.push({
         file: file.rel, line: imported.line, api: imported.path, harmony: null,
         confidence: 'unmapped', note: '未命中 rules/android-equivalence.json 的实测映射；用 arkts-query --android <api> 查', symbol,
-        status: 'unmapped',
+        status: 'unmapped', kind: null, automation: null, deprecated: false,
       });
+    }
+  }
+  // 方法级条目：import 匹配不到，按调用形态扫原始源码行（跳过整行注释）。
+  const methodEntries: { mapping: MappingRow; re: RegExp }[] = [];
+  for (const mapping of mappings) {
+    if (!isCallShapeMapping(mapping)) continue;
+    const re = methodPattern(mapping);
+    if (re !== null) methodEntries.push({ mapping, re });
+  }
+  if (methodEntries.length > 0) {
+    const srcLines = file.src.split('\n');
+    for (let index = 0; index < srcLines.length; index++) {
+      const line = srcLines[index];
+      const trimmed = line.trim();
+      if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+      for (const entry of methodEntries) {
+        if (!entry.re.test(line)) continue;
+        const lineNo = index + 1;
+        const classified = classifyMapping(entry.mapping);
+        const owner = file.symbols.find((item) => lineNo >= item.line && lineNo <= item.endLine) ?? null;
+        hits.push({
+          file: file.rel, line: lineNo, api: entry.mapping.android, harmony: classified.harmony,
+          confidence: entry.mapping.automation, note: classified.note,
+          symbol: owner === null ? null : owner.name,
+          status: classified.status, kind: entry.mapping.kind,
+          automation: entry.mapping.automation, deprecated: entry.mapping.deprecated,
+        });
+      }
     }
   }
   return hits
@@ -1673,7 +1859,11 @@ export function renderPromptMd(pack: TranscribePack): string {
   lines.push('');
   if (pack.androidApis.length === 0) lines.push('（无）');
   for (const api of pack.androidApis) {
-    lines.push('- ' + api.file + ':' + api.line + '  ' + api.api + ' → ' + (api.harmony ?? '未映射') + '（' + api.status + '）' + (api.note !== '' ? '：' + api.note : ''));
+    const target = api.status === 'manual'
+      ? '人工迁移' + (api.harmony !== null ? '（参考 ' + api.harmony + '）' : '')
+      : (api.harmony ?? '未映射');
+    const deprecated = api.deprecated ? '（deprecated：映射已废弃，需复核）' : '';
+    lines.push('- ' + api.file + ':' + api.line + '  ' + api.api + ' → ' + target + '（' + api.status + '）' + deprecated + (api.note !== '' ? '：' + api.note : ''));
   }
   lines.push('');
   lines.push('## ArkTS 规则（必须遵守）');

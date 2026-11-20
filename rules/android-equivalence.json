@@ -1,92 +1,127 @@
 {
-  "schema": 1,
+  "schema": 2,
   "source": "api-mapping.md",
-  "confidence": "measured",
-  "note": "由 cli/arkts-query.ts 从 rules/api-mapping.md 生成；只收录文档里已实测的映射。",
+  "sourceSha256": "7c97b16ac6391f6118bea3abe580f9ff0187d20028eb5d90b7254a4de41875cf",
   "mappings": [
     {
       "android": "RoomDatabase",
       "harmony": "relationalStore.RdbStore",
+      "kind": "symbol",
+      "automation": "measured",
       "note": "用 executeSql/querySql 的 Promise 版最省事",
-      "confidence": "measured",
-      "source": "api-mapping.md#数据"
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "@Entity 字段",
       "harmony": "CREATE TABLE DDL",
-      "note": "Room 实体可脚本转 SQL",
-      "confidence": "measured",
-      "source": "api-mapping.md#数据"
+      "kind": "architecture",
+      "automation": "inferred",
+      "note": "Room 实体可脚本转 SQL，字段类型/索引仍需人工核对",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "SharedPreferences",
-      "harmony": "preferences.getPreferences(context, name)",
+      "harmony": "preferences.getPreferences",
+      "kind": "symbol",
+      "automation": "measured",
       "note": "记得 flush()",
-      "confidence": "measured",
-      "source": "api-mapping.md#数据"
-    },
-    {
-      "android": "ContentProvider / MediaStore",
-      "harmony": "无直接对应",
-      "note": "走 picker + 沙箱复制",
-      "confidence": "measured",
-      "source": "api-mapping.md#数据"
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "java.io.File",
-      "harmony": "@kit.CoreFileKit 的 fileIo",
-      "note": "kit 导出名是 fileIo，不是 fs",
-      "confidence": "measured",
-      "source": "api-mapping.md#文件与解析"
+      "harmony": "fileIo",
+      "kind": "symbol",
+      "automation": "measured",
+      "note": "来自 @kit.CoreFileKit；kit 导出名是 fileIo，不是 fs",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "ZipInputStream",
       "harmony": "zlib.decompressFile",
+      "kind": "symbol",
+      "automation": "measured",
       "note": "只能整包解压",
-      "confidence": "measured",
-      "source": "api-mapping.md#文件与解析"
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "XmlPullParser",
-      "harmony": "@kit.ArkTS 的 xml.XmlPullParser",
-      "note": "见 pitfalls",
-      "confidence": "measured",
-      "source": "api-mapping.md#文件与解析"
+      "harmony": "xml.XmlPullParser",
+      "kind": "symbol",
+      "automation": "measured",
+      "note": "来自 @kit.ArkTS；见 pitfalls",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "Charset.forName(\"GBK\")",
-      "harmony": "util.TextDecoder.create('gbk')",
-      "note": "入参是 Uint8Array",
-      "confidence": "measured",
-      "source": "api-mapping.md#文件与解析"
+      "harmony": "util.TextDecoder.create",
+      "kind": "method",
+      "automation": "inferred",
+      "note": "入参是 Uint8Array，编码名以参数传入（如 'gbk'），替换需人工确认",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "Activity",
-      "harmony": "UIAbility + windowStage.loadContent",
-      "note": "",
-      "confidence": "measured",
-      "source": "api-mapping.md#ui"
+      "harmony": "UIAbility",
+      "kind": "symbol",
+      "automation": "measured",
+      "note": "还需 windowStage.loadContent 与生命周期改造",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "Intent 跳转",
       "harmony": "Navigation + NavPathStack",
+      "kind": "architecture",
+      "automation": "measured",
       "note": "router 已废弃",
-      "confidence": "measured",
-      "source": "api-mapping.md#ui"
-    },
-    {
-      "android": "Compose Text",
-      "harmony": "ArkUI Text",
-      "note": "声明式但布局/测量模型不同，**不能自动转**",
-      "confidence": "measured",
-      "source": "api-mapping.md#ui"
+      "source": "api-mapping.md#数据",
+      "deprecated": false
     },
     {
       "android": "Compose LazyColumn",
       "harmony": "List + LazyForEach + IDataSource",
+      "kind": "architecture",
+      "automation": "measured",
       "note": "大数据量必须用 LazyForEach",
-      "confidence": "measured",
-      "source": "api-mapping.md#ui"
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "ContentProvider / MediaStore",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "无直接对应，需 picker + 沙箱复制",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "Compose Text",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "声明式但布局/测量模型不同，**不能自动转**",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    }
+  ],
+  "manualRules": [
+    {
+      "android": "ContentProvider / MediaStore",
+      "reason": "无直接对应，需 picker + 沙箱复制",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "Compose Text",
+      "reason": "声明式但布局/测量模型不同，**不能自动转**",
+      "source": "api-mapping.md#无对应-manual"
     }
   ]
 }

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,16 +160,17 @@ const MAPPING_MD = [
   '',
   '## 数据',
   '',
-  '| Android | HarmonyOS | 备注 |',
-  '|---|---|---|',
-  '| ' + String.fromCharCode(96) + 'RoomDatabase' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'relationalStore.RdbStore' + String.fromCharCode(96) + ' | 用 executeSql 的 Promise 版 |',
-  '| ' + String.fromCharCode(96) + 'SharedPreferences' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'preferences.getPreferences(context, name)' + String.fromCharCode(96) + ' | 记得 flush |',
+  '| Android | HarmonyOS | kind | automation | note |',
+  '|---|---|---|---|---|',
+  '| `RoomDatabase` | `relationalStore.RdbStore` | symbol | measured | 用 executeSql 的 Promise 版 |',
+  '| `SharedPreferences` | `preferences.getPreferences` | method | inferred | 记得 flush |',
+  '| `Activity` | `UIAbility` | symbol | measured | windowStage.loadContent |',
   '',
-  '## UI',
+  '## 无对应（manual）',
   '',
-  '| Android | HarmonyOS | 备注 |',
-  '|---|---|---|',
-  '| ' + String.fromCharCode(96) + 'Activity' + String.fromCharCode(96) + ' | ' + String.fromCharCode(96) + 'UIAbility' + String.fromCharCode(96) + ' | windowStage.loadContent |',
+  '| Android | 原因 |',
+  '|---|---|',
+  '| `ContentProvider` | 无直接对应，需 picker + 沙箱复制 |',
   '',
 ].join('\n');
 
@@ -313,7 +315,7 @@ test('--module 过滤；--kind api/rule/android/all 分别生效', (t) => {
   assert.ok(all.results.some((row) => row.kind === 'api'));
 });
 
-test('--rule / --android 查询：保留 source/confidence；warn/error 来自文档', (t) => {
+test('--rule / --android 查询：保留 source/automation；warn/error 来自文档', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));
   const rules = makeRules(join(dir, 'rules'));
@@ -332,20 +334,27 @@ test('--rule / --android 查询：保留 source/confidence；warn/error 来自�
   assert.equal(android.results.length, 1);
   assert.equal(android.results[0].android, 'RoomDatabase');
   assert.equal(android.results[0].harmony, 'relationalStore.RdbStore');
-  assert.equal(android.results[0].confidence, 'measured');
+  assert.equal(android.results[0].automation, 'measured');
+  assert.equal(android.results[0].mappingKind, 'symbol');
+  assert.equal(android.results[0].deprecated, false);
   assert.match(String(android.results[0].source), /api-mapping\.md/);
 });
 
-test('--rules-dir 生成 rules/*.json：schema/source/confidence 齐全，确定性', (t) => {
+test('--rules-dir 生成 rules/*.json：schema/source/sourceSha256 齐全，确定性', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));
   const rules = makeRules(join(dir, 'rules'));
   runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
   const mappings = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
   const ruleDoc = JSON.parse(readFileSync(join(rules, 'arkts-rules.json'), 'utf8')) as Record<string, any>;
-  assert.equal(mappings.schema, 1);
-  assert.equal(mappings.confidence, 'measured');
-  assert.equal(mappings.mappings.length, 3);
+  assert.equal(mappings.schema, 2);
+  assert.equal(mappings.sourceSha256, createHash('sha256').update(MAPPING_MD, 'utf8').digest('hex'));
+  assert.equal(mappings.mappings.length, 4);
+  assert.equal(mappings.manualRules.length, 1);
+  assert.deepEqual(mappings.mappings.find((item: Record<string, any>) => item.kind === 'none'), {
+    android: 'ContentProvider', harmony: '—', kind: 'none', automation: 'manual-only',
+    note: '无直接对应，需 picker + 沙箱复制', source: 'api-mapping.md#无对应-manual', deprecated: false,
+  });
   assert.equal(ruleDoc.schema, 1);
   assert.equal(ruleDoc.rules.length, 6);
   assert.equal(ruleDoc.rules.filter((item: Record<string, any>) => item.kind === 'platform').length, 4);
@@ -436,6 +445,115 @@ test('真实 rules：7 条编译器 + 4 条平台，--build 确定性', (t) => {
   assert.deepEqual(appfreeze.results.map((item) => item.id), ['main-thread-js']);
 });
 
+test('真实 rules：android-equivalence schema 2 契约自洽、可复现、与仓库生成物一致', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  copyFileSync(join(repoRoot, 'rules', 'api-mapping.md'), join(rules, 'api-mapping.md'));
+  copyFileSync(join(repoRoot, 'rules', 'arkts-restrictions.md'), join(rules, 'arkts-restrictions.md'));
+  const index = join(dir, 'index');
+  const jsonPath = join(rules, 'android-equivalence.json');
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  const first = readFileSync(jsonPath, 'utf8');
+  const doc = JSON.parse(first) as Record<string, any>;
+  const md = readFileSync(join(repoRoot, 'rules', 'api-mapping.md'), 'utf8');
+
+  assert.equal(doc.schema, 2);
+  assert.equal(doc.source, 'api-mapping.md');
+  assert.deepEqual(Object.keys(doc).sort(), ['manualRules', 'mappings', 'schema', 'source', 'sourceSha256']);
+  assert.equal(doc.sourceSha256, createHash('sha256').update(md, 'utf8').digest('hex'), 'sourceSha256 必须等于 md 实际哈希');
+  assert.match(String(doc.sourceSha256), /^[0-9a-f]{64}$/);
+
+  const kinds = new Set(['symbol', 'method', 'architecture', 'none']);
+  const automations = new Set(['measured', 'inferred', 'manual-only']);
+  const cjk = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+  for (const item of doc.mappings) {
+    assert.equal(typeof item.android, 'string');
+    assert.ok(String(item.harmony).length > 0, 'harmony 不能为空：' + item.android);
+    assert.equal(cjk.test(String(item.harmony)), false, 'harmony 不能含中文散文：' + item.harmony);
+    assert.ok(kinds.has(item.kind), 'kind 非法：' + item.kind);
+    assert.ok(automations.has(item.automation), 'automation 非法：' + item.automation);
+    assert.equal(typeof item.deprecated, 'boolean');
+    assert.match(String(item.source), /^api-mapping\.md#/);
+    assert.deepEqual(Object.keys(item).sort(), ['android', 'automation', 'deprecated', 'harmony', 'kind', 'note', 'source'], '生成物不写 match 等额外字段：' + item.android);
+  }
+  for (const rule of doc.manualRules) {
+    assert.ok(String(rule.reason).length > 0, 'manualRules.reason 不能为空：' + rule.android);
+    assert.match(String(rule.source), /^api-mapping\.md#/);
+    assert.ok(doc.mappings.some((item: Record<string, any>) => item.android === rule.android && item.kind === 'none'), 'manualRules 必须有 kind=none 对应：' + rule.android);
+  }
+  for (const item of doc.mappings) {
+    if (item.kind !== 'none') continue;
+    assert.ok(doc.manualRules.some((rule: Record<string, any>) => rule.android === item.android), 'kind=none 必须进 manualRules：' + item.android);
+  }
+  assert.equal(doc.mappings.length, 12);
+  assert.equal(doc.manualRules.length, 2);
+
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+  assert.equal(readFileSync(jsonPath, 'utf8'), first, '同一 md 两次生成必须逐字节一致');
+  assert.equal(first, readFileSync(join(repoRoot, 'rules', 'android-equivalence.json'), 'utf8'), '仓库内 JSON 必须与当前 md 重新生成的结果一致');
+});
+
+test('api-mapping.md 数据质量门禁：harmony 中文散文 / 非枚举 / 列数不足 / none 缺 manual 一律 exit 1', (t) => {
+  const header = ['## 数据', '', '| Android | HarmonyOS | kind | automation | note |', '|---|---|---|---|---|'];
+  const cases = [
+    { name: 'harmony 中文散文', row: '| File | @kit.CoreFileKit 的 fileIo | symbol | measured | |', pattern: /中文散文/ },
+    { name: 'kind 非法', row: '| File | fileIo | symbolx | measured | |', pattern: /kind 非法/ },
+    { name: 'automation 非法', row: '| File | fileIo | symbol | maybe | |', pattern: /automation 非法/ },
+    { name: '列数不足', row: '| File | fileIo | symbol |', pattern: /列数必须为 5/ },
+  ];
+  for (const item of cases) {
+    const dir = makeTmp(t);
+    const sdk = makeSdk(join(dir, 'sdk'));
+    const rules = join(dir, 'rules');
+    mkdirSync(rules, { recursive: true });
+    writeFileSync(join(rules, 'api-mapping.md'), header.concat([item.row, '']).join('\n'), 'utf8');
+    const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+    assert.equal(res.code, 1, item.name + ' 应 exit 1，实际 ' + res.code + '：' + res.stderr);
+    assert.match(res.stderr, item.pattern, item.name);
+    assert.equal(existsSync(join(rules, 'android-equivalence.json')), false, item.name + ' 失败时不应写出 JSON');
+  }
+
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), header.concat(['| File | — | none | manual-only | 无对应 |', '']).join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+  assert.equal(res.code, 1, 'kind=none 缺 manual 记录应 exit 1：' + res.stderr);
+  assert.match(res.stderr, /manual/);
+});
+
+test('note 前缀 DEPRECATED: → deprecated=true 且剥离前缀（生成物不写 match）', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `OldApi` | `oldApi` | symbol | inferred | DEPRECATED: API 12 起不再推荐，改用 newApi |',
+    '| `NewApi` | `newApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    '| `Gone` | 无对应，需人工 |', '',
+  ].join('\n'), 'utf8');
+  runJson(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  const old = doc.mappings.find((item: Record<string, any>) => item.android === 'OldApi');
+  assert.equal(old.deprecated, true);
+  assert.equal(old.note, 'API 12 起不再推荐，改用 newApi', 'DEPRECATED: 前缀必须从 note 剥离');
+  const fresh = doc.mappings.find((item: Record<string, any>) => item.android === 'NewApi');
+  assert.equal(fresh.deprecated, false);
+  const gone = doc.mappings.find((item: Record<string, any>) => item.android === 'Gone');
+  assert.equal(gone.deprecated, false);
+  for (const item of doc.mappings) {
+    assert.equal('match' in item, false, '生成物不写 match 字段：' + item.android);
+  }
+});
+
 test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));
@@ -519,4 +637,33 @@ test('真实 SDK smoke：build 后查 relationalStore/UIAbility/preferences，26
 
   const indexText = readFileSync(join(index, 'index.json'), 'utf8');
   assert.equal(indexText.includes(REAL_SDK), false, '真实索引也不能包含绝对路径');
+});
+
+test('sourceSha256 校验：md 被改而 JSON 未重新生成 → exit 1；md 缺失只警告不失败', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = makeRules(join(dir, 'rules'));
+  const index = join(dir, 'index');
+  const mappingMd = join(rules, 'api-mapping.md');
+  runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--build']);
+
+  // 篡改真源 md，但不重新生成 android-equivalence.json
+  writeFileSync(mappingMd, MAPPING_MD.replace('记得 flush', '记得 flush（已改）'), 'utf8');
+  const stale = run(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--android', 'RoomDatabase', '--json']);
+  assert.equal(stale.code, 1, 'md 改动后陈旧 JSON 必须 exit 1：' + stale.stderr);
+  assert.match(stale.stderr, /android-mapping-stale/);
+  assert.match(stale.stderr, /android-equivalence\.json:\d+/);
+  assert.match(stale.stderr, /--build|--refresh/);
+
+  // 恢复 md 后同一索引必须放行
+  writeFileSync(mappingMd, MAPPING_MD, 'utf8');
+  const fresh = runJson(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--android', 'RoomDatabase']);
+  assert.equal(fresh.counts.mappings, 4);
+
+  // md 缺失（只装 JSON 的部署）：只警告，不硬失败
+  rmSync(mappingMd);
+  const noMd = run(['--sdk', sdk, '--index', index, '--rules-dir', rules, '--android', 'RoomDatabase', '--json']);
+  assert.equal(noMd.code, 0, 'md 缺失不得硬失败：' + noMd.stderr);
+  assert.match(noMd.stderr, /android-mapping-unverified/);
+  assert.equal((JSON.parse(noMd.stdout) as { counts: { mappings: number } }).counts.mappings, 4);
 });

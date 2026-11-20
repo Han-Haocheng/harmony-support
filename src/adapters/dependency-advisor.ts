@@ -996,9 +996,15 @@ const BT = String.fromCharCode(96);
 interface EquivalenceRow {
   android: string;
   harmony: string;
+  kind: string;
+  automation: string;
   note: string;
   source: string;
+  deprecated: boolean;
 }
+
+const EQUIVALENCE_KINDS: string[] = ['symbol', 'method', 'architecture', 'none'];
+const EQUIVALENCE_AUTOMATIONS: string[] = ['measured', 'inferred', 'manual-only'];
 
 interface Worklist {
   schema: number;
@@ -1022,15 +1028,40 @@ function loadEquivalence(): EquivalenceRow[] {
   try {
     const path = fileURLToPath(new URL('../../rules/android-equivalence.json', import.meta.url));
     if (!existsSync(path)) return [];
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { mappings?: Array<Record<string, unknown>> };
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      mappings?: Array<Record<string, unknown>>;
+      manualRules?: Array<Record<string, unknown>>;
+    };
     const rows: EquivalenceRow[] = [];
+    const manualKeys = new Set<string>();
+    // manualRules 是「无自动映射」的权威登记：即使 mappings 漏写，也按人工处理。
+    for (const rule of parsed.manualRules ?? []) {
+      if (typeof rule.android !== 'string') continue;
+      const android = rule.android;
+      manualKeys.add(android);
+      rows.push({
+        android,
+        harmony: '',
+        kind: 'none',
+        automation: 'manual-only',
+        note: typeof rule.reason === 'string' ? rule.reason : (typeof rule.note === 'string' ? rule.note : ''),
+        source: typeof rule.source === 'string' ? rule.source : 'api-mapping.md',
+        deprecated: false,
+      });
+    }
     for (const mapping of parsed.mappings ?? []) {
       if (typeof mapping.android !== 'string' || typeof mapping.harmony !== 'string') continue;
+      if (manualKeys.has(mapping.android)) continue;
       rows.push({
         android: mapping.android,
         harmony: mapping.harmony,
+        kind: typeof mapping.kind === 'string' && EQUIVALENCE_KINDS.includes(mapping.kind) ? mapping.kind : 'symbol',
+        automation: typeof mapping.automation === 'string' && EQUIVALENCE_AUTOMATIONS.includes(mapping.automation)
+          ? mapping.automation
+          : (mapping.confidence === 'measured' ? 'measured' : 'inferred'),
         note: typeof mapping.note === 'string' ? mapping.note : '',
         source: typeof mapping.source === 'string' ? mapping.source : 'api-mapping.md',
+        deprecated: mapping.deprecated === true,
       });
     }
     return rows;
@@ -1121,7 +1152,19 @@ function addEquivalenceEvidence(item: WorkItem, entry: CatalogEntry | null, rows
   for (const row of rows) {
     const hit = entry.equivalenceKeywords.some((keyword) => row.android === keyword || row.android.includes(keyword));
     if (!hit) continue;
-    const text = 'rules/android-equivalence.json：' + row.android + ' → ' + row.harmony + (row.note === '' ? '' : '（' + row.note + '）');
+    const base = 'rules/android-equivalence.json：' + row.android;
+    const suffix = row.note === '' ? '' : '（' + row.note + '）';
+    let text: string;
+    if (row.kind === 'none' || row.automation === 'manual-only') {
+      // 不能表述成可用映射：明确写「无自动映射 / 必须人工迁移」。
+      const why = row.kind === 'none' ? 'kind=none' : 'automation=manual-only';
+      text = base + ' 无可用自动映射（' + why + '），必须人工迁移' + suffix;
+    } else if (row.automation === 'measured') {
+      text = base + ' → ' + row.harmony + '（measured：实测验证）' + suffix;
+    } else {
+      text = base + ' → ' + row.harmony + '（inferred：推断，未经实测，落地前需实测验证）' + suffix;
+    }
+    if (row.deprecated) text += '（deprecated：该映射已废弃，需复核）';
     if (!item.evidence.includes(text)) item.evidence.push(text);
   }
 }

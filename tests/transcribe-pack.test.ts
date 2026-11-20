@@ -747,3 +747,244 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 367 agentSlots
   assert.equal(second.stdout, first.stdout);
 });
 
+// ---------------------------------------------------------------------------
+// 消费者域：android-equivalence schema 2 契约（kind / automation / deprecated / method 匹配）
+// ---------------------------------------------------------------------------
+
+interface MappingFixture {
+  dir: string;
+  root: string;
+  entry: string;
+  golden: string;
+  harmony: string;
+  rules: string;
+}
+
+function equivalenceDoc(mappings: unknown[], manualRules: unknown[] = []): unknown {
+  return {
+    schema: 2,
+    source: 'api-mapping.md',
+    sourceSha256: '0'.repeat(64),
+    mappings,
+    manualRules,
+  };
+}
+
+function mappingFixture(t: { after(fn: () => void): void }, sources: Record<string, string[]>, equivalence: unknown): MappingFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'arkts-transcribe-mapping-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'proj');
+  const files = Object.keys(sources);
+  for (const rel of files) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, sources[rel].join('\n') + '\n', 'utf8');
+  }
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'android-equivalence.json'), JSON.stringify(equivalence, null, 2) + '\n', 'utf8');
+  writeFileSync(join(rules, 'arkts-rules.json'), JSON.stringify({ schema: 1, rules: [] }) + '\n', 'utf8');
+  const golden = join(dir, 'golden.json');
+  writeFileSync(golden, JSON.stringify([{ scenario: 's1', pages: [{ text: 'a' }] }]) + '\n', 'utf8');
+  const harmony = join(dir, 'harmony');
+  mkdirSync(harmony, { recursive: true });
+  return { dir, root, entry: files[0], golden, harmony, rules };
+}
+
+function runWithRules(data: MappingFixture): any {
+  const outDir = join(data.dir, 'out');
+  return jsonOf(run(['--root', data.root, '--entry', data.entry, '--out', outDir,
+    '--golden', data.golden, '--fidelity-key', 'slice-map', '--harmony-project', data.harmony,
+    '--rules', data.rules, '--json']));
+}
+
+function apiHit(task: any, api: string): any {
+  return task.androidApis.find((item: any) => item.api === api) ?? null;
+}
+
+test('mappings：automation=manual-only 与 kind=none 不进 mapped，统一记 manual', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/Prefs.kt': [
+      'package com.acme',
+      '',
+      'import android.content.SharedPreferences',
+      'import android.content.ContentProvider',
+      'import android.util.Log',
+      '',
+      'class Prefs {',
+      '    fun read(prefs: SharedPreferences): String = "x"',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'SharedPreferences', harmony: 'preferences.getPreferences', kind: 'symbol', automation: 'manual-only', note: '需手工建 preferences', source: 'api-mapping.md#数据', deprecated: false },
+    { android: 'ContentProvider', harmony: '', kind: 'none', automation: 'manual-only', note: '', source: 'api-mapping.md#数据', deprecated: false },
+    { android: 'Log', harmony: 'hilog', kind: 'symbol', automation: 'inferred', note: '', source: 'api-mapping.md#其他', deprecated: false },
+  ], [
+    { android: 'ContentProvider', reason: '无直接对应，需 picker + 沙箱复制', source: 'api-mapping.md#数据' },
+  ]));
+  const task = runWithRules(data);
+  assert.equal(task.summary.androidApis, 3);
+  const prefs = apiHit(task, 'android.content.SharedPreferences');
+  assert.ok(prefs, 'SharedPreferences 必须有命中');
+  assert.equal(prefs.status, 'manual', 'manual-only 不得记为 mapped');
+  assert.equal(prefs.automation, 'manual-only');
+  assert.equal(prefs.kind, 'symbol');
+  assert.equal(prefs.harmony, 'preferences.getPreferences', '人工条目仍保留参考实现');
+  assert.ok(prefs.note.includes('需手工建 preferences'));
+
+  const provider = apiHit(task, 'android.content.ContentProvider');
+  assert.ok(provider, 'kind=none 必须有命中');
+  assert.equal(provider.status, 'manual', 'kind=none 必须进人工类别');
+  assert.equal(provider.kind, 'none');
+  assert.equal(provider.automation, 'manual-only');
+  assert.equal(provider.harmony, null, 'kind=none 不得给出 harmony');
+  assert.ok(provider.note.includes('picker + 沙箱复制'), 'manualRules 的 reason 必须带出');
+
+  const log = apiHit(task, 'android.util.Log');
+  assert.ok(log);
+  assert.equal(log.status, 'mapped');
+  assert.equal(log.automation, 'inferred');
+  assert.ok(!task.androidApis.some((item: any) => item.status === 'manual' && item.api === 'android.util.Log'));
+});
+
+test('mappings：manualRules 单独登记（mappings 漏 kind=none）也进 manual', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/P.kt': [
+      'package com.acme',
+      '',
+      'import android.content.ContentProvider',
+      'import android.util.Log',
+      '',
+      'class P {}',
+    ],
+  }, equivalenceDoc([
+    { android: 'Log', harmony: 'hilog', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#其他', deprecated: false },
+  ], [
+    { android: 'ContentProvider', reason: '无直接对应', source: 'api-mapping.md#数据' },
+  ]));
+  const task = runWithRules(data);
+  const provider = apiHit(task, 'android.content.ContentProvider');
+  assert.ok(provider);
+  assert.equal(provider.status, 'manual');
+  assert.equal(provider.automation, 'manual-only');
+  assert.equal(provider.note.includes('无直接对应'), true);
+});
+
+test('mappings：kind=method 的方法级条目按调用形态命中', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/Decoder.kt': [
+      'package com.acme',
+      '',
+      'import java.nio.charset.Charset',
+      '',
+      'class Decoder {',
+      '    fun name(): String = Charset.forName("GBK").name()',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'Charset.forName("GBK")', harmony: "util.TextDecoder.create('gbk')", kind: 'method', automation: 'measured', note: '入参是 Uint8Array', source: 'api-mapping.md#文件与解析', deprecated: false },
+  ]));
+  const task = runWithRules(data);
+  const call = apiHit(task, 'Charset.forName("GBK")');
+  assert.ok(call, '方法级条目必须按调用形态命中，而不是按 import 匹配');
+  assert.equal(call.status, 'mapped');
+  assert.equal(call.kind, 'method');
+  assert.equal(call.automation, 'measured');
+  assert.equal(call.line, 6, '命中的是调用行');
+  assert.ok(call.note.includes('Uint8Array'));
+
+  const charsetImport = apiHit(task, 'java.nio.charset.Charset');
+  assert.ok(charsetImport, 'JDK import 仍单独记一条');
+  assert.equal(charsetImport.status, 'unmapped', '方法级条目不抢 import 的映射');
+});
+
+test('mappings：deprecated 条目有可辨识标记（JSON 字段 + prompt 正文）', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/L.kt': [
+      'package com.acme',
+      '',
+      'import android.util.Log',
+      '',
+      'class L {',
+      '    fun d() { Log.d("x", "y") }',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'Log', harmony: 'hilog', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#其他', deprecated: true },
+  ]));
+  const task = runWithRules(data);
+  const log = apiHit(task, 'android.util.Log');
+  assert.ok(log);
+  assert.equal(log.deprecated, true);
+  assert.equal(log.status, 'mapped');
+  assert.ok(log.note.includes('deprecated'), 'note 必须带 deprecated 标记');
+  const prompt = readFileSync(join(data.dir, 'out', 'prompt.md'), 'utf8');
+  assert.ok(prompt.includes('android.util.Log'));
+  assert.ok(prompt.includes('deprecated'), 'prompt 正文必须能看出该映射已废弃');
+});
+
+test('mappings：匹配优先级 exact > path > simpleName', (t) => {
+  const sources = {
+    'src/main/java/com/acme/Use.kt': [
+      'package com.acme',
+      '',
+      'import androidx.example.Target',
+      '',
+      'class Use {',
+      '    fun f(t: Target) {}',
+      '}',
+    ],
+  };
+  const exactRow = { android: 'androidx.example.Target', harmony: 'exactTarget', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#x', deprecated: false };
+  const pathRow = { android: 'example.Target', harmony: 'pathTarget', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#x', deprecated: false };
+  const simpleRow = { android: 'Target', harmony: 'simpleTarget', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#x', deprecated: false };
+
+  const all = runWithRules(mappingFixture(t, sources, equivalenceDoc([exactRow, pathRow, simpleRow])));
+  assert.equal(apiHit(all, 'androidx.example.Target').harmony, 'exactTarget', 'exact 必须优先');
+
+  const noExact = runWithRules(mappingFixture(t, sources, equivalenceDoc([pathRow, simpleRow])));
+  assert.equal(apiHit(noExact, 'androidx.example.Target').harmony, 'pathTarget', 'path 优先于 simpleName');
+
+  const simpleOnly = runWithRules(mappingFixture(t, sources, equivalenceDoc([simpleRow])));
+  assert.equal(apiHit(simpleOnly, 'androidx.example.Target').harmony, 'simpleTarget', '只剩 simpleName 时才退到 simple');
+});
+
+test('mappings：非法 regex 条目降级为不匹配并在 warnings 中可诊断', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/R.kt': [
+      'package com.acme',
+      '',
+      'import android.util.Log',
+      '',
+      'class R {}',
+    ],
+  }, equivalenceDoc([
+    { android: 'Log', harmony: 'hilog', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#其他', deprecated: false },
+    { android: '[unclosed', harmony: 'x', kind: 'method', automation: 'inferred', note: '', source: 'manual', deprecated: false, match: 'regex' },
+  ]));
+  const task = runWithRules(data);
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('android-mapping-regex-invalid：')), '非法正则必须留可诊断 warning');
+  assert.ok(!task.androidApis.some((item: any) => item.api === '[unclosed'), '非法正则不得产生命中');
+  assert.equal(apiHit(task, 'android.util.Log').status, 'mapped', '坏条目不能拖垮其余映射');
+});
+
+test('mappings：md 被改而 JSON 未重新生成 → android-mapping-stale 告警且不抛异常', (t) => {
+  const row = { android: 'Log', harmony: 'hilog', kind: 'symbol', automation: 'measured', note: '', source: 'api-mapping.md#其他', deprecated: false };
+  const source = {
+    'src/main/java/com/acme/R.kt': ['package com.acme', '', 'import android.util.Log', '', 'class R {}'],
+  };
+  const data = mappingFixture(t, source, equivalenceDoc([row]));
+  writeFileSync(join(data.rules, 'api-mapping.md'), '# Android → ArkTS API 映射\n', 'utf8');
+  const task = runWithRules(data);
+  const stale = task.warnings.filter((warning: string) => warning.startsWith('android-mapping-stale：'));
+  assert.equal(stale.length, 1, '必须留一条可诊断的 stale 告警：' + JSON.stringify(task.warnings));
+  assert.match(stale[0], /api-mapping\.md/);
+  assert.match(stale[0], /--refresh/);
+  assert.equal(apiHit(task, 'android.util.Log').status, 'mapped', '过期规则不得拖垮转写');
+
+  // md 缺失时静默跳过（旧部署只装 JSON）
+  const noMd = mappingFixture(t, source, equivalenceDoc([row]));
+  const quiet = runWithRules(noMd);
+  assert.equal(quiet.warnings.some((warning: string) => warning.startsWith('android-mapping-stale：')), false, 'md 缺失时不告警');
+});
+
