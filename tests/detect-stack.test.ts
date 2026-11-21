@@ -21,7 +21,15 @@ import { spawnSync } from 'node:child_process';
  *   g) 只有 index.html、无构建器 → 2 分 low → route=null + exit 2（禁止为可达性放宽规则）
  *   h) source 2 vs arkweb 2 hybrid → tiebreak 生效，但规则 C 仍置空 route（exit 2）
  *   i) 判定器与注册表同源：limits 来自注册表、--routes 改 selectable 行为随之变化、缺文件 exit 1
- *   k) 注册表 migration-route/2：版本门（/2 接受、/1 弃用提示、其它 exit 1）、passCriteria 校验、handoff 直用
+ *   k) 注册表 migration-route/3：版本门（/3 正式、/2 与 /1 弃用提示、其它 exit 1）、passCriteria 校验、handoff 直用
+ *   l) Cordova 最小夹具 → recompile-cordova / exit 5 / handoff 组织与命令
+ *   m) Ionic/Capacitor 最小夹具 → recompile-ionic / exit 5
+ *   n) 只有 www/index.html 的弱信号 → 2 分 low → route=null + exit 2（防放宽）
+ *   o) cordova 栈命中但注册表缺路线 → E_ROUTES_REGISTRY + exit 1（不静默降级）
+ *   p) stack-input/4 互斥自查（ionic 优先 / electron 排除 cordova·ionic / web 排除）+ 嵌套 config.xml 不识别
+ *   q) config.xml root-only：一级子目录 config.xml 不识别 → unknown/exit 2
+ *   r) Cordova APK 指纹（assets/www/config.xml）→ recompile-cordova / exit 5
+ *   s) Ionic APK 指纹（assets/www/capacitor.config.json）→ recompile-ionic / exit 5；同包内 cordova+ionic 优先判 ionic
  * 另加：作用域为空、deny/--include-vendor、APK 拒绝路径、--help。
  */
 
@@ -95,6 +103,8 @@ const ROUTE_IDS = new Set([
   'electron-desktop',
   'arkweb-host',
   'cannot-recover',
+  'recompile-cordova',
+  'recompile-ionic',
 ]);
 
 function makeTmp(t: TestHooks, prefix = 'arkts-detect-stack-'): string {
@@ -131,7 +141,7 @@ function updateFixtureVerdict(t: TestHooks, name: string, extra: string[] = []):
 /** stack-verdict.md §4 的机械断言（服务端/契约侧要求，测试内固化）。 */
 function assertVerdictContract(v: Verdict): void {
   assert.equal(v.schemaVersion, 'stack-verdict/3');
-  assert.equal(v.input.schemaVersion, 'stack-input/3');
+  assert.equal(v.input.schemaVersion, 'stack-input/4');
   // schema 3：顶层 scope/stacks 必填，input 与 inputRef 至少给一个（本实现两者都给）
   assert.ok(Array.isArray(v.stacks), '顶层 stacks 必填');
   assert.equal(typeof v.scope.resolvedBy, 'string');
@@ -597,9 +607,9 @@ test('detect-stack j: 零描述符输入的 contentHash 唯一且稳定（root/s
 });
 
 // ---------------------------------------------------------------------------
-// k) 注册表 migration-route/2：版本门、passCriteria 校验、handoff 直用（T1–T3）
+// k) 注册表 migration-route/3：版本门、passCriteria 校验、handoff 直用
 // ---------------------------------------------------------------------------
-test('detect-stack k: 注册表 /2 版本门 + passCriteria 校验 + handoff 直用', (t) => {
+test('detect-stack k: 注册表 /3 版本门 + /2 弃用提示 + passCriteria 校验 + handoff 直用', (t) => {
   const cwd = makeTmp(t);
   interface RegPre { id: string; check: string; passCriteria?: string; blocking?: boolean }
   interface RegRoute2 { id: string; preconditions: RegPre[] }
@@ -607,12 +617,12 @@ test('detect-stack k: 注册表 /2 版本门 + passCriteria 校验 + handoff 直
 
   const baseText = readFileSync(join(repoRoot, 'rules', 'migration-routes.json'), 'utf8');
   const upgraded = JSON.parse(baseText) as Reg2;
-  upgraded.schemaVersion = 'migration-route/2';
+  upgraded.schemaVersion = 'migration-route/3';
   for (const route of upgraded.routes) for (const p of route.preconditions) p.passCriteria = '通过条件：' + p.check;
-  const reg2Path = join(cwd, 'registry-v2.json');
+  const reg2Path = join(cwd, 'registry-v3.json');
   writeFileSync(reg2Path, JSON.stringify(upgraded, null, 2), 'utf8');
 
-  // ① /2 正常加载；③ handoff.preconditions 直用注册表 passCriteria（不得与 check 相同）
+  // ① /3 正式版本正常加载；③ handoff.preconditions 直用注册表 passCriteria（不得与 check 相同）
   const ok = runCli(['--root', join(FIX, 'pure-web'), '--json', '--routes', reg2Path], cwd);
   assert.equal(ok.code, 5, ok.stderr);
   const verdict = JSON.parse(ok.stdout) as Verdict;
@@ -637,7 +647,18 @@ test('detect-stack k: 注册表 /2 版本门 + passCriteria 校验 + handoff 直
   // verdict 侧只带 path/schemaVersion/limits，不重复 pack 的 preconditions
   assert.equal(verdict.handoffPack?.schemaVersion, 'handoff-pack/2');
 
-  // ① 旧版 /1：允许加载，但 stderr 必须有弃用提示
+  // ① /2 兼容加载，但 stderr 必须提示升级到 /3
+  const deprecated2 = JSON.parse(JSON.stringify(upgraded)) as Reg2;
+  deprecated2.schemaVersion = 'migration-route/2';
+  const reg2DeprecatedPath = join(cwd, 'registry-v2-deprecated.json');
+  writeFileSync(reg2DeprecatedPath, JSON.stringify(deprecated2, null, 2), 'utf8');
+  const v2Run = runCli(['--root', join(FIX, 'pure-web'), '--json', '--routes', reg2DeprecatedPath], cwd);
+  assert.equal(v2Run.code, 5, v2Run.stderr);
+  assert.ok(v2Run.stderr.includes('migration-route/2'), '/2 必须给弃用提示');
+  assert.ok(v2Run.stderr.includes('migration-route/3'), '弃用提示必须指向 /3');
+  assert.ok(v2Run.stderr.includes('已弃用'));
+
+  // ① 更老的 /1：兼容加载（历史 schema 允许缺 passCriteria），stderr 同样提示升级到 /3
   const legacy = JSON.parse(baseText) as Reg2;
   legacy.schemaVersion = 'migration-route/1';
   for (const route of legacy.routes) for (const p of route.preconditions) delete p.passCriteria;
@@ -645,7 +666,8 @@ test('detect-stack k: 注册表 /2 版本门 + passCriteria 校验 + handoff 直
   writeFileSync(legacyPath, JSON.stringify(legacy, null, 2), 'utf8');
   const legacyRun = runCli(['--root', join(FIX, 'pure-web'), '--json', '--routes', legacyPath], cwd);
   assert.equal(legacyRun.code, 5, legacyRun.stderr);
-  assert.ok(legacyRun.stderr.includes('migration-route/1'), '旧版必须给弃用提示');
+  assert.ok(legacyRun.stderr.includes('migration-route/1'), '/1 必须给弃用提示');
+  assert.ok(legacyRun.stderr.includes('migration-route/3'), '/1 弃用提示必须指向 /3');
   assert.ok(legacyRun.stderr.includes('已弃用'));
 
   // ① 未支持版本 → E_ROUTES_REGISTRY + exit 1
@@ -682,6 +704,320 @@ test('detect-stack k: 注册表 /2 版本门 + passCriteria 校验 + handoff 直
   const samePayload = JSON.parse(sameRun.stdout) as { error: string; message: string };
   assert.equal(samePayload.error, 'E_ROUTES_REGISTRY');
   assert.ok(samePayload.message.includes('不得与 check 全文相同'));
+});
+
+// ---------------------------------------------------------------------------
+// l) Cordova 工程（config.xml + www/index.html + www/cordova.js）⇒ recompile-cordova / exit 5
+// ---------------------------------------------------------------------------
+/**
+ * 注册表辅助：真实注册表补齐 recompile-cordova / recompile-ionic 时直接用它；
+ * 尚未补齐时（本卡落地时注册表还是 8 条）在临时副本里补两条最小条目，
+ * 用 --routes 注入——判定器本身的"读注册表"路径不变，缺路线时仍然 exit 1。
+ */
+function registryWithCordovaIonic(cwd: string): string | null {
+  const realPath = join(repoRoot, 'rules', 'migration-routes.json');
+  const reg = JSON.parse(readFileSync(realPath, 'utf8')) as { schemaVersion: string; routes: Array<{ id: string }> };
+  const stubs: Record<string, Record<string, unknown>> = {
+    'recompile-cordova': {
+      id: 'recompile-cordova',
+      title: 'Cordova 工程重编译（CPF-Cordova）',
+      selectable: true,
+      evidenceLevel: 'ecosystem',
+      lastVerified: '2026-11-21',
+      detect: {
+        source: [{ id: 'cordova-project', check: 'config.xml 含 <widget> 或 cordova 依赖或 www/index.html', evidenceRefs: ['out/research/cordova-ionic-ohos.md'] }],
+        apk: [],
+        apkUnavailableReason: 'APK 侧只看 assets/www/config.xml 指纹',
+      },
+      preconditions: [
+        { id: 'sdk-api12', check: 'SDK API12+ / DevEco 5.0+', passCriteria: 'DevEco 工程能导入并同步通过', blocking: true },
+        { id: 'openssl-vendor', check: '编译前手工集成 openssl', passCriteria: '链接阶段无 openssl 符号缺失', blocking: true },
+      ],
+      handoff: {
+        kind: 'external',
+        exitCode: 5,
+        packSchema: 'handoff-pack/2',
+        steps: [
+          { order: 1, title: 'hcordova create / platform add ohos / plugin add --platform ohos', successCriteria: 'DevEco 工程生成且插件就位' },
+          { order: 2, title: 'DevEco 编译签名出 HAP', successCriteria: 'HAP 可安装启动、cordova.js 注入生效' },
+        ],
+      },
+      limits: [
+        { id: 'plugins-ohos-only', text: '原生能力只认已鸿蒙化的 @cordova-ohos/* 插件（77 个），未鸿蒙化插件不能直接用，需自写 ArkTS/C++ 插件。' },
+        { id: 'rawfile-www', text: 'h5 资源必须落到 entry/src/main/resources/rawfile/www，index.html + cordova.js + cordova_plugins.js 齐备。' },
+        { id: 'no-cli-build', text: '组织 https://gitcode.com/CPF-Cordova；CLI hcordova（无 OHOS build/run）；框架 @cordova-ohos/ohos 14.0.2，必须 DevEco 编译。' },
+      ],
+      evidence: ['https://gitcode.com/CPF-Cordova'],
+      unverified: ['真实 Cordova 工程未在本机实测（合成夹具）'],
+    },
+    'recompile-ionic': {
+      id: 'recompile-ionic',
+      title: 'Ionic / Capacitor 工程重编译（CPF-Ionic）',
+      selectable: true,
+      evidenceLevel: 'ecosystem',
+      lastVerified: '2026-11-21',
+      detect: {
+        source: [{ id: 'ionic-project', check: 'capacitor.config.* 或 @capacitor/* / @ionic/* 依赖', evidenceRefs: ['out/research/cordova-ionic-ohos.md'] }],
+        apk: [],
+        apkUnavailableReason: 'APK 侧只看 assets/www/capacitor.config.* 指纹',
+      },
+      preconditions: [
+        { id: 'ohos-5', check: 'OpenHarmony 5.0+ / SDK 5.0.5(17) / DevEco 6.0.0', passCriteria: 'hionic platform add openharmony 成功', blocking: true },
+        { id: 'capacitor-vendor', check: '框架无 npm 发行，必须 vendor 源码 file:./capacitor', passCriteria: 'openHarmony-capacitor 8.0.0-ohos-8.0.2 可解析', blocking: true },
+        { id: 'openssl-35', check: '集成 openssl 3.5', passCriteria: '编译链接无缺失符号', blocking: true },
+      ],
+      handoff: {
+        kind: 'external',
+        exitCode: 5,
+        packSchema: 'handoff-pack/2',
+        steps: [
+          { order: 1, title: 'hionic start/init → platform add openharmony → plugin add', successCriteria: 'Capacitor 鸿蒙平台与插件就位' },
+          { order: 2, title: 'hionic buildui → buildapp openharmony（限 Windows）→ run openharmony', successCriteria: 'HAP 安装启动、插件桥接通' },
+        ],
+      },
+      limits: [
+        { id: 'plugins-44', text: '原生能力只认 44 个已鸿蒙化插件（@capacitor-ohos/* 等），未覆盖需自写 ArkTS/C++ 插件。' },
+        { id: 'framework-vendor', text: '组织 https://gitcode.com/CPF-Ionic；框架 openHarmony-capacitor 8.0.0-ohos-8.0.2 无 npm 发行，必须 vendor 源码；CLI hionic 2.1.16。' },
+        { id: 'windows-build', text: 'hionic buildapp openharmony 限 Windows，构建机不能是 Linux/CI 默认镜像。' },
+      ],
+      evidence: ['https://gitcode.com/CPF-Ionic'],
+      unverified: ['真实 Ionic 工程未在本机实测（合成夹具）'],
+    },
+  };
+  const missing = ['recompile-cordova', 'recompile-ionic'].filter((id) => !reg.routes.some((r) => r.id === id));
+  if (missing.length === 0) return null; // 真实注册表已补齐，走默认
+  reg.routes.push(...missing.map((id) => stubs[id]));
+  const out = join(cwd, 'registry-cordova-ionic.json');
+  writeFileSync(out, JSON.stringify(reg, null, 2), 'utf8');
+  return out;
+}
+
+function runWithCordovaIonicRegistry(cwd: string, fixture: string) {
+  const reg = registryWithCordovaIonic(cwd);
+  const args = ['--root', join(FIX, fixture), '--json'];
+  if (reg !== null) args.push('--routes', reg);
+  return runCli(args, cwd);
+}
+
+test('detect-stack l: Cordova 最小夹具 → recompile-cordova / exit 5 / handoff 组织与命令', (t) => {
+  const cwd = makeTmp(t);
+  const res = runWithCordovaIonicRegistry(cwd, 'cordova-app');
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+
+  assert.equal(v.kind, 'source-tree');
+  assert.deepEqual(v.stacks, ['cordova']);
+  assert.equal(v.scope.resolvedBy, 'cordova');
+  // config.xml(<widget>) + www/cordova.js 双证据 ⇒ 2+1 = 3 分 ⇒ medium
+  assert.equal((v.scores ?? {})['recompile-cordova'], 3);
+  assert.equal(v.projectRoute.route, 'recompile-cordova');
+  assert.equal(v.projectRoute.confidence, 'medium');
+  assert.equal(v.projectRoute.requiresHuman, false);
+  assert.deepEqual(v.projectRoute.ambiguous.candidates, []);
+  assert.deepEqual(v.moduleRoutes.map((m) => [m.module, m.route]), [['.', 'recompile-cordova']]);
+  assert.deepEqual(v.blockers, []);
+
+  // external ⇒ 5 必须给交接包；handoff 里要有对应组织与命令（来自注册表条目）
+  assert.notEqual(v.handoffPack, null);
+  const pack = JSON.parse(readFileSync(join(cwd, 'out/stack/handoff.json'), 'utf8')) as {
+    schemaVersion: string;
+    route: { id: string };
+    limits: Array<{ text: string }>;
+    steps: Array<{ title: string }>;
+  };
+  assert.equal(pack.schemaVersion, 'handoff-pack/2');
+  assert.equal(pack.route.id, 'recompile-cordova');
+  const packText = JSON.stringify(pack);
+  assert.ok(packText.includes('CPF-Cordova'), 'handoff 必须带 CPF-Cordova 组织');
+  assert.ok(packText.includes('hcordova'), 'handoff 必须带 hcordova 命令');
+  assert.ok(packText.includes('@cordova-ohos'), 'handoff 必须带框架包名');
+  const human = runCli(['--root', join(FIX, 'cordova-app'), ...(registryWithCordovaIonic(cwd) !== null ? ['--routes', registryWithCordovaIonic(cwd) as string] : [])], cwd);
+  assert.equal(human.code, 5);
+  assert.ok(human.stdout.includes('route: recompile-cordova'));
+});
+
+// ---------------------------------------------------------------------------
+// m) Ionic / Capacitor 工程（capacitor.config.json + @capacitor/core + dist/index.html）⇒ recompile-ionic / exit 5
+// ---------------------------------------------------------------------------
+test('detect-stack m: Ionic/Capacitor 最小夹具 → recompile-ionic / exit 5', (t) => {
+  const cwd = makeTmp(t);
+  const res = runWithCordovaIonicRegistry(cwd, 'ionic-app');
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+
+  assert.equal(v.kind, 'source-tree');
+  assert.deepEqual(v.stacks, ['ionic']);
+  assert.equal(v.scope.resolvedBy, 'ionic');
+  // capacitor.config.json + @capacitor/core 依赖双证据 ⇒ 2+1 = 3 分 ⇒ medium
+  assert.equal((v.scores ?? {})['recompile-ionic'], 3);
+  assert.equal(v.projectRoute.route, 'recompile-ionic');
+  assert.equal(v.projectRoute.confidence, 'medium');
+  assert.deepEqual(v.moduleRoutes.map((m) => [m.module, m.route]), [['.', 'recompile-ionic']]);
+
+  assert.notEqual(v.handoffPack, null);
+  const packText = readFileSync(join(cwd, 'out/stack/handoff.json'), 'utf8');
+  assert.ok(packText.includes('CPF-Ionic'), 'handoff 必须带 CPF-Ionic 组织');
+  assert.ok(packText.includes('hionic'), 'handoff 必须带 hionic 命令');
+  assert.ok(packText.includes('openharmony'), 'handoff 必须带 openharmony 平台命令');
+});
+
+// ---------------------------------------------------------------------------
+// n) 只有 www/index.html 的弱信号 ⇒ 2 分 low ⇒ route=null + exit 2（防放宽规则）
+// ---------------------------------------------------------------------------
+test('detect-stack n: 只有 www/index.html 的弱信号 → 2 分 low → route=null + exit 2', (t) => {
+  const cwd = makeTmp(t);
+  const res = runWithCordovaIonicRegistry(cwd, 'www-weak');
+  assert.equal(res.code, 2, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+
+  assert.deepEqual(v.stacks, ['cordova']);
+  assert.deepEqual(v.scores, { 'recompile-cordova': 2 }, '单弱信号只有 2 分');
+  assert.equal(v.projectRoute.confidence, 'low');
+  assert.equal(v.projectRoute.route, null, 'low ⇒ route=null（不得为可达性放宽）');
+  assert.equal(v.projectRoute.requiresHuman, true);
+  for (const m of v.moduleRoutes) assert.equal(m.route, null);
+  assert.deepEqual(v.residual.modules, []);
+  assert.equal(v.handoffPack, null, 'exit 2 不产交接包');
+});
+
+// ---------------------------------------------------------------------------
+// o) 栈命中但注册表缺路线 ⇒ E_ROUTES_REGISTRY + exit 1（不静默降级）
+// ---------------------------------------------------------------------------
+test('detect-stack o: cordova 栈命中但注册表缺 recompile-cordova → exit 1', (t) => {
+  const cwd = makeTmp(t);
+  const realPath = join(repoRoot, 'rules', 'migration-routes.json');
+  const reg = JSON.parse(readFileSync(realPath, 'utf8')) as { routes: Array<{ id: string }> };
+  reg.routes = reg.routes.filter((r) => r.id !== 'recompile-cordova' && r.id !== 'recompile-ionic');
+  const strippedPath = join(cwd, 'registry-without-new-routes.json');
+  writeFileSync(strippedPath, JSON.stringify(reg, null, 2), 'utf8');
+  const res = runCli(['--root', join(FIX, 'cordova-app'), '--json', '--routes', strippedPath], cwd);
+  assert.equal(res.code, 1, res.stderr);
+  const payload = JSON.parse(res.stdout) as { error: string; message: string };
+  assert.equal(payload.error, 'E_ROUTES_REGISTRY');
+  assert.ok(payload.message.includes('recompile-cordova'), '错误信息必须点名缺失的路线 id');
+  assert.ok(payload.message.includes('cordova'), '错误信息必须点名命中的栈');
+  assert.equal(existsSync(join(cwd, 'out/stack/verdict.json')), false, 'exit 1 不产 verdict');
+});
+
+// ---------------------------------------------------------------------------
+// p) stack-input/4 互斥自查（§3.11）：electron/tauri 不计 cordova/ionic；cordova+ionic 判 ionic；
+//    web 与 cordova/ionic 互斥；另按 §5.11 确认 platforms/ohos 内 config.xml 不识别
+// ---------------------------------------------------------------------------
+test('detect-stack p: 互斥规则（ionic 优先 / electron 排除 / web 排除）+ 嵌套 config.xml 不识别', (t) => {
+  const cwd = makeTmp(t);
+
+  // ① cordova + ionic 同时命中 ⇒ 只保留 ionic（Capacitor 是运行时）
+  const dual = runCli(['--root', join(FIX, 'dual-cordova-ionic'), '--json'], cwd);
+  assert.equal(dual.code, 5, dual.stderr);
+  const dv = JSON.parse(dual.stdout) as Verdict;
+  assertVerdictContract(dv);
+  assert.deepEqual(dv.stacks, ['ionic'], 'cordova+ionic 同时命中只保留 ionic');
+  assert.ok(!dv.stacks.includes('cordova'));
+  assert.equal(dv.projectRoute.route, 'recompile-ionic');
+  assert.equal(dv.input.schemaVersion, 'stack-input/4');
+
+  // ② electron 命中 ⇒ 不计 cordova/ionic（即使有 config.xml 与 cordova 依赖）
+  const ec = runCli(['--root', join(FIX, 'electron-cordova'), '--json'], cwd);
+  assert.equal(ec.code, 5, ec.stderr);
+  const ev = JSON.parse(ec.stdout) as Verdict;
+  assertVerdictContract(ev);
+  assert.deepEqual(ev.stacks, ['electron'], 'electron 存在时不判 cordova/ionic，也不判 web');
+  assert.equal(ev.projectRoute.route, 'electron-desktop');
+
+  // ③ web 与 cordova 互斥：根 index.html + vite 配置也命中，但 cordova 优先
+  const wc = runCli(['--root', join(FIX, 'web-cordova'), '--json'], cwd);
+  assert.equal(wc.code, 5, wc.stderr);
+  const wv = JSON.parse(wc.stdout) as Verdict;
+  assertVerdictContract(wv);
+  assert.deepEqual(wv.stacks, ['cordova'], 'web 与 cordova 互斥，WebView 宿主壳优先');
+  assert.ok(!wv.stacks.includes('web'));
+  assert.equal(wv.projectRoute.route, 'recompile-cordova');
+
+  // ④ 契约 §5.11：platforms/ohos/config.xml（深层）不识别 ⇒ 无栈证据 → unknown/exit 2
+  const deep = runCli(['--root', join(FIX, 'deep-config'), '--json'], cwd);
+  assert.equal(deep.code, 2, deep.stderr);
+  const deepV = JSON.parse(deep.stdout) as Verdict;
+  assertVerdictContract(deepV);
+  assert.equal(deepV.kind, 'unknown');
+  assert.deepEqual(deepV.stacks, [], 'platforms/ohos 内 config.xml 不识别（§5.11）');
+
+  // 产物落盘的 input.json 也必须是 stack-input/4（描述符扫描过的输入）
+  const written = JSON.parse(readFileSync(join(cwd, 'out/stack/input.json'), 'utf8')) as { schemaVersion: string };
+  assert.equal(written.schemaVersion, 'stack-input/4');
+});
+
+// ---------------------------------------------------------------------------
+// q) config.xml root-only（Lead 裁决 2026-11-21）：一级子目录里的 config.xml 不识别
+// ---------------------------------------------------------------------------
+test('detect-stack q: config.xml 只认工程根，子目录 config.xml 不识别 → unknown/exit 2', (t) => {
+  const cwd = makeTmp(t);
+  // 一级子目录（app/config.xml）+ 根 package.json（无 cordova 依赖）⇒ 无栈证据
+  const res = runCli(['--root', join(FIX, 'subdir-config'), '--json'], cwd);
+  assert.equal(res.code, 2, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  assert.equal(v.kind, 'unknown', 'root-only：子目录 config.xml 不得判 cordova');
+  assert.deepEqual(v.stacks, []);
+  assert.equal(v.input.scope.resolvedBy, 'unknown');
+  // 对照：工程根 config.xml 仍识别（cordova-app 用例 l 已断言），这里只锁 root-only 的收窄
+  const rootConfig = join(FIX, 'cordova-app', 'config.xml');
+  const nestedConfig = join(FIX, 'subdir-config', 'app', 'config.xml');
+  assert.equal(existsSync(rootConfig), true);
+  assert.equal(existsSync(nestedConfig), true);
+});
+
+// ---------------------------------------------------------------------------
+// r) APK 侧 cordova 指纹：assets/www/config.xml + assets/www/index.html ⇒ recompile-cordova / exit 5
+// ---------------------------------------------------------------------------
+test('detect-stack r: Cordova APK 指纹 → cordova 栈 + recompile-cordova + exit 5', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--apk', join(FIX, 'apk', 'cordova.apk'), '--json'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  assert.equal(v.kind, 'apk');
+  assert.deepEqual(v.stacks, ['cordova'], 'assets/www/config.xml 指纹定 cordova 栈');
+  assert.equal(v.input.scope.resolvedBy, 'cordova');
+  assert.equal((v.scores ?? {})['recompile-cordova'], 3, 'config.xml + assets/www 双指纹 ⇒ 3 分');
+  assert.equal(v.projectRoute.route, 'recompile-cordova');
+  assert.deepEqual(v.moduleRoutes.map((m) => [m.module, m.route]), [['apk', 'recompile-cordova']]);
+  assert.ok((v.input.apk?.fingerprints ?? []).includes('assets/www/config.xml'), 'APK 指纹要落盘');
+  assert.notEqual(v.handoffPack, null);
+  const packText = readFileSync(join(cwd, 'out/stack/handoff.json'), 'utf8');
+  assert.ok(packText.includes('CPF-Cordova'), 'handoff 必须带 CPF-Cordova 组织');
+  assert.ok(packText.includes('hcordova'), 'handoff 必须带 hcordova 命令');
+});
+
+// ---------------------------------------------------------------------------
+// s) APK 侧 ionic 指纹与优先级：assets/www/capacitor.config.json ⇒ recompile-ionic；
+//    同时含 config.xml + capacitor.config.json ⇒ 判 ionic（§3.11 在 APK 侧同样生效）
+// ---------------------------------------------------------------------------
+test('detect-stack s: Ionic APK 指纹 → recompile-ionic；cordova+ionic 同包判 ionic', (t) => {
+  const cwd = makeTmp(t);
+  const ionic = runCli(['--apk', join(FIX, 'apk', 'ionic.apk'), '--json'], cwd);
+  assert.equal(ionic.code, 5, ionic.stderr);
+  const iv = JSON.parse(ionic.stdout) as Verdict;
+  assertVerdictContract(iv);
+  assert.equal(iv.kind, 'apk');
+  assert.deepEqual(iv.stacks, ['ionic'], 'assets/www/capacitor.config.json 指纹定 ionic 栈');
+  assert.equal(iv.input.scope.resolvedBy, 'ionic');
+  assert.equal((iv.scores ?? {})['recompile-ionic'], 3);
+  assert.equal(iv.projectRoute.route, 'recompile-ionic');
+  assert.ok((iv.input.apk?.fingerprints ?? []).includes('assets/www/capacitor.config.json'));
+  assert.notEqual(iv.handoffPack, null);
+  const packText = readFileSync(join(cwd, 'out/stack/handoff.json'), 'utf8');
+  assert.ok(packText.includes('CPF-Ionic'), 'handoff 必须带 CPF-Ionic 组织');
+
+  const dual = runCli(['--apk', join(FIX, 'apk', 'dual.apk'), '--json'], cwd);
+  assert.equal(dual.code, 5, dual.stderr);
+  const dv = JSON.parse(dual.stdout) as Verdict;
+  assertVerdictContract(dv);
+  assert.deepEqual(dv.stacks, ['ionic'], 'APK 内 cordova+ionic 同时命中仍判 ionic（只保留 ionic）');
+  assert.ok(!dv.stacks.includes('cordova'));
+  assert.equal(dv.projectRoute.route, 'recompile-ionic');
 });
 
 // ---------------------------------------------------------------------------

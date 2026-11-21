@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 校验 rules/migration-routes.json 是否满足 docs/contracts/migration-route.md 的 schema 2 契约。
+ * 校验 rules/migration-routes.json 是否满足 docs/contracts/migration-route.md 的 schema 3 契约。
  * 只断言契约里的不变约束（id 集合、枚举、limits/unverified 非空、precondition.passCriteria、selectable、
  * handoff 与退出码绑定），不复制正文措辞；limits 的 id 集合与 unverified 条数以 EXPECTED_* 期望表钉死，
  * 单条删除/改名即红（契约 §3.2：删一条 limit 属语义变更）。
@@ -15,8 +15,9 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const REGISTRY = join(repoRoot, 'rules', 'migration-routes.json');
 const ROUTES_DOC = join(repoRoot, 'docs', 'migration-routes.md');
 const PACK_DOC = join(repoRoot, 'docs', 'contracts', 'handoff-pack.md');
+const CONTRACT_DOC = join(repoRoot, 'docs', 'contracts', 'migration-route.md');
 
-const SCHEMA_VERSION = 'migration-route/2';
+const SCHEMA_VERSION = 'migration-route/3';
 const PACK_SCHEMA = 'handoff-pack/2';
 const ROUTE_IDS = [
   'arkweb-host',
@@ -24,7 +25,9 @@ const ROUTE_IDS = [
   'electron-desktop',
   'kmp-cmp-reuse',
   'kmp-logic-reuse',
+  'recompile-cordova',
   'recompile-flutter',
+  'recompile-ionic',
   'recompile-rn',
   'source-translate',
 ] as const;
@@ -39,7 +42,9 @@ const EXPECTED_LIMIT_IDS: Record<string, string[]> = {
   'electron-desktop': ['api-matrix-scope', 'no-desktop-os-api', 'build-threshold', 'native-node-modules', 'no-perf-parity', 'single-maintainer-kit', 'entry-level-only'],
   'kmp-cmp-reuse': ['selectable-false', 'no-ui-claim', 'fallback', 'ratio-unknown', 'cmp-component-gaps', 'no-pixel-baseline', 'no-perf-evidence', 'no-ios-desktop'],
   'kmp-logic-reuse': ['no-ui-reuse', 'bridge-cost', 'jvm-only-api', 'no-ios-sources', 'bridge-semantics-open', 'target-unverified'],
+  'recompile-cordova': ['plugins-ohos-only', 'rawfile-www', 'virtual-domain', 'no-dynamic-webattr', 'cert-and-cookie', 'version-mismatch', 'no-cli-build', 'entry-level-only'],
   'recompile-flutter': ['plugin-gaps', 'no-dart-from-apk', 'no-ui-perf-parity', 'version-scope'],
+  'recompile-ionic': ['plugins-ohos-only', 'rawfile-www', 'virtual-domain', 'no-dynamic-webattr', 'cert-and-cookie', 'version-tag-mix', 'no-npm-framework', 'windows-only-buildapp', 'not-pure-arkweb'],
   'recompile-rn': ['native-module-gaps', 'hermes-version-gap', 'no-source-from-bundle', 'no-ui-perf-parity', 'expo-unknown'],
   'source-translate': ['no-ui', 'no-cross-file-types', 'golden-only', 'no-n-class', 'ratio-scope'],
 };
@@ -51,7 +56,9 @@ const EXPECTED_UNVERIFIED_COUNTS: Record<string, number> = {
   'electron-desktop': 5,
   'kmp-cmp-reuse': 6,
   'kmp-logic-reuse': 4,
+  'recompile-cordova': 4,
   'recompile-flutter': 4,
+  'recompile-ionic': 4,
   'recompile-rn': 5,
   'source-translate': 4,
 };
@@ -112,14 +119,22 @@ function packSchemaFromDoc(): string {
   return 'handoff-pack/' + String(m?.[1]);
 }
 
-test('注册表可解析，schemaVersion 为 migration-route/2，routes 是数组', () => {
+/** 从 migration-route 契约头部取「契约版本: N」，拼成 schemaVersion 期望值。 */
+function schemaVersionFromContractDoc(): string {
+  const doc = readFileSync(CONTRACT_DOC, 'utf8');
+  const m = doc.match(/^契约版本:\s*(\d+)\s*$/m);
+  assert.ok(m, 'docs/contracts/migration-route.md 头部缺少「契约版本: N」');
+  return 'migration-route/' + String(m?.[1]);
+}
+
+test('注册表可解析，schemaVersion 为 migration-route/3，routes 是数组', () => {
   const reg = readRegistry();
   assert.equal(reg.schemaVersion, SCHEMA_VERSION);
   assert.ok(Array.isArray(reg.routes), 'routes 必须是数组');
   assert.equal(reg.routes?.length, ROUTE_IDS.length);
 });
 
-test('八条 id 齐全、唯一、无额外成员，title 非空', () => {
+test('十条 id 齐全、唯一、无额外成员，title 非空', () => {
   const ids = routes().map(r => r.id);
   assert.equal(new Set(ids).size, ids.length, 'id 不得重复');
   assert.deepEqual([...ids].sort(), [...ROUTE_IDS].sort());
@@ -143,7 +158,7 @@ test('每条 limits 非空、id 唯一、text 单行非空', () => {
 });
 
 test('每条路线 limits 的 id 集合与期望清单完全一致（单条删除即红）', () => {
-  assert.deepEqual([...Object.keys(EXPECTED_LIMIT_IDS)].sort(), [...ROUTE_IDS].sort(), '期望表必须覆盖恰好八条路线');
+  assert.deepEqual([...Object.keys(EXPECTED_LIMIT_IDS)].sort(), [...ROUTE_IDS].sort(), '期望表必须覆盖恰好十条路线');
   for (const route of routes()) {
     const actual = (route.limits ?? []).map(l => l.id ?? '').sort();
     const expected = [...(EXPECTED_LIMIT_IDS[route.id ?? ''] ?? [])].sort();
@@ -151,7 +166,7 @@ test('每条路线 limits 的 id 集合与期望清单完全一致（单条删�
   }
 });
 
-test('每条 unverified 键存在且非空（本仓库八条均有未验证项）', () => {
+test('每条 unverified 键存在且非空（本仓库十条均有未验证项）', () => {
   for (const route of routes()) {
     assert.ok(Array.isArray(route.unverified), (route.id ?? '?') + ': unverified 键必须存在');
     assert.ok((route.unverified ?? []).length >= 1, (route.id ?? '?') + ': unverified 不得为空');
@@ -160,7 +175,7 @@ test('每条 unverified 键存在且非空（本仓库八条均有未验证项�
 });
 
 test('每条路线 unverified 条数与期望一致且条目唯一（单条删除即红）', () => {
-  assert.deepEqual([...Object.keys(EXPECTED_UNVERIFIED_COUNTS)].sort(), [...ROUTE_IDS].sort(), '期望表必须覆盖恰好八条路线');
+  assert.deepEqual([...Object.keys(EXPECTED_UNVERIFIED_COUNTS)].sort(), [...ROUTE_IDS].sort(), '期望表必须覆盖恰好十条路线');
   for (const route of routes()) {
     const items = route.unverified ?? [];
     assert.equal(items.length, EXPECTED_UNVERIFIED_COUNTS[route.id ?? ''], (route.id ?? '?') + ': unverified 条数与期望不一致（删/增一条必须先更新 EXPECTED_UNVERIFIED_COUNTS）');
@@ -237,7 +252,7 @@ test('detect / preconditions / verify 结构符合契约', () => {
   }
 });
 
-test('每条 precondition 都有非空 passCriteria，且不得与 check 全文相同（migration-route/2）', () => {
+test('每条 precondition 都有非空 passCriteria，且不得与 check 全文相同（migration-route/3）', () => {
   let total = 0;
   for (const route of routes()) {
     for (const p of route.preconditions ?? []) {
@@ -289,6 +304,13 @@ test('packSchema 与 docs/contracts/handoff-pack.md 头部契约版本一致（�
   }
   const external = routes().filter(r => r.handoff?.kind === 'external').length;
   assert.equal(checked, external, '每条 external 路线都必须带 packSchema');
+});
+
+test('schemaVersion 与 docs/contracts/migration-route.md 头部契约版本一致（防升版漏跟）', () => {
+  const expected = schemaVersionFromContractDoc();
+  const actual = readRegistry().schemaVersion;
+  assert.equal(actual, expected, '注册表 schemaVersion=' + String(actual) + '，契约文档头部版本=' + expected);
+  assert.equal(SCHEMA_VERSION, expected, '测试常量 SCHEMA_VERSION=' + SCHEMA_VERSION + '，契约文档头部版本=' + expected);
 });
 
 test('id 集合与 docs/migration-routes.md §4 路线总表一致', () => {

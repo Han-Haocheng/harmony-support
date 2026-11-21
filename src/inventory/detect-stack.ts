@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * detect-stack —— L1 判定器骨架：输入形态（stack-input/3）+ 路线裁决（stack-verdict/3）。
+ * detect-stack —— L1 判定器骨架：输入形态（stack-input/4）+ 路线裁决（stack-verdict/3）。
  *
  * 契约（唯一真源，本文件不发明字段）：
  *   docs/contracts/stack-input.md      kind 三值 / 按栈解析 scope / deny 集合 / E_* 拒绝
@@ -42,15 +42,16 @@
  *   6 无 external 且无任何可执行部分（blockers 覆盖全部模块，不产交接包）
  *
  * 说明（schema 3 口径以 Lead 裁决 2026-11-21 为准；与文档的差异都集中在此，不静默发明）：
- *   - 顶层 scope / stacks 必填（schema 3）；input 内嵌完整 stack-input/3 产物，与 inputRef 同时给
+ *   - 顶层 scope / stacks 必填（stack-verdict/3）；input 内嵌完整 stack-input/4 产物，与 inputRef 同时给
  *     （契约允许二选一，同时给便于一次消费）。
  *   - handoff-pack/2：limits 必填非空；verdict.handoffPack 额外附带 limits 原文数组，
  *     用于满足「JSON 调用方必须有 limits 原文」（handoff-pack §2.4.6）。
  *   - 栈集合 = android / flutter / rn / electron / webview / web（schema 3 新增 web；tauri 归 web）。
  *   - --include-vendor 只放宽 vendor/third_party/Pods；.refs 与隐藏目录永久 deny（stack-input §3.5）。
  *   - 本文件不读 APK 条目内容，只解 central directory 条目名（stack-input §3.6）。
- *   - 注册表版本：migration-route/2（当前）为准；/1 允许加载但 stderr 打弃用提示，其它版本 E_ROUTES_REGISTRY/exit 1。
- *     /2 下 preconditions[].passCriteria 必填且不得与 check 全文相同，handoff.preconditions 直接用它（保留 id/check/blocking）。
+ *   - 注册表版本：migration-route/3（正式，严格 passCriteria）为准；/2 与 /1 兼容加载但 stderr 打弃用提示；
+ *     其它版本 E_ROUTES_REGISTRY/exit 1。preconditions[].passCriteria 必填且不得与 check 全文相同（/1 历史缺失时回退 check），
+ *     handoff.preconditions 直接用它（保留 id/check/blocking）。
  */
 import { createHash } from 'node:crypto';
 import {
@@ -69,7 +70,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // ---------------------------------------------------------------------------
 // §1 schema / 退出码 / 路线注册表
 // ---------------------------------------------------------------------------
-const SCHEMA_INPUT = 'stack-input/3';
+const SCHEMA_INPUT = 'stack-input/4';
 const SCHEMA_VERDICT = 'stack-verdict/3';
 const SCHEMA_HANDOFF = 'handoff-pack/2';
 
@@ -135,6 +136,18 @@ interface RegistryRoute {
   };
 }
 
+/**
+ * Cordova：只认工程根 config.xml 且含 <widget>（Lead 裁决 2026-11-21：root-only）。
+ * 一级子目录 / platforms/ohos 内的 config.xml 一律不识别：误判成 cordova 会把用户送去
+ * CPF-Cordova（错误生态），而判不了只是 exit 2 让人介入——外部路线误判代价高于未知。
+ */
+function hasWidgetConfig(rootAbs: string): { hit: boolean; path: string | null } {
+  const rel = 'config.xml';
+  const text = readText(join(rootAbs, rel));
+  if (text !== null && /<widget\b/.test(text)) return { hit: true, path: rel };
+  return { hit: false, path: null };
+}
+
 function reasonFromRegistry(entry: RegistryRoute): string {
   const checks = (entry.detect?.source ?? [])
     .map((s) => s.check)
@@ -160,16 +173,26 @@ function loadRegistryFrom(path: string): { error: string | null } {
   }
   const schemaVersion = (parsed as { schemaVersion?: unknown }).schemaVersion;
   const warnings: string[] = [];
-  if (schemaVersion === 'migration-route/2') {
-    // 当前契约版本：preconditions[].passCriteria 必填，且不得与 check 全文相同
+  // 版本门（契约 migration-route/3，2026-11-21 Lead 裁决）：
+  //   /3 正式版本，严格校验 preconditions[].passCriteria（必填、不得与 check 全文相同）；
+  //   /2 兼容加载 + 弃用提示（passCriteria 仍按严格口径校验）；
+  //   /1 兼容加载 + 弃用提示（历史 schema 允许 passCriteria 缺失，缺失时回退 check）；
+  //   其它版本 ⇒ E_ROUTES_REGISTRY / exit 1。
+  const strictPassCriteria = schemaVersion === 'migration-route/3' || schemaVersion === 'migration-route/2';
+  if (schemaVersion === 'migration-route/3') {
+    // 正式版本：严格口径
+  } else if (schemaVersion === 'migration-route/2') {
+    warnings.push(
+      '注册表 schemaVersion=migration-route/2 已弃用：请升级到 migration-route/3（preconditions[].passCriteria 必填、不得与 check 全文相同）；本次按兼容口径加载。',
+    );
   } else if (schemaVersion === 'migration-route/1') {
     warnings.push(
-      '注册表 schemaVersion=migration-route/1 已弃用：请升级到 migration-route/2（preconditions[].passCriteria 必填、不得与 check 全文相同）；本次按兼容口径加载。',
+      '注册表 schemaVersion=migration-route/1 已弃用：请升级到 migration-route/3（preconditions[].passCriteria 必填、不得与 check 全文相同）；本次按兼容口径加载，缺失 passCriteria 时回退 check。',
     );
   } else {
     return {
       error:
-        '注册表 schemaVersion=' + String(schemaVersion) + ' 不受支持（应为 migration-route/2；/1 仅允许带弃用提示加载）：' + path,
+        '注册表 schemaVersion=' + String(schemaVersion) + ' 不受支持（应为 migration-route/3；/2 与 /1 仅允许带弃用提示加载）：' + path,
     };
   }
   const rawRoutes = (parsed as { routes?: unknown }).routes;
@@ -214,7 +237,7 @@ function loadRegistryFrom(path: string): { error: string | null } {
       const pid = String(p.id ?? '');
       const pcheck = String(p.check ?? '');
       const rawPass = p.passCriteria;
-      if (schemaVersion === 'migration-route/2') {
+      if (strictPassCriteria) {
         if (typeof rawPass !== 'string' || rawPass.trim() === '') {
           return { error: '注册表条目 ' + id + ' 的 precondition ' + pid + ' 缺非空 passCriteria（migration-route/2 必填）' };
         }
@@ -287,6 +310,23 @@ function loadRegistryFrom(path: string): { error: string | null } {
  * 载入注册表（同一路径只读一次）。路径优先级：--routes > ARKTS_MIGRATION_ROUTES > 默认 <repo>/rules。
  * 失败时返回明确错误（调用方以 exit 1 结束），不静默回退到内置常量。
  */
+/** 栈命中但注册表缺对应路线 ⇒ 明确失败（exit 1），不静默降级成 cannot-recover/6。 */
+function ensureStackRoutesRegistered(stacks: string[]): { error: string | null } {
+  const pairs: Array<[string, string]> = [
+    ['cordova', 'recompile-cordova'],
+    ['ionic', 'recompile-ionic'],
+  ];
+  for (const [stack, route] of pairs) {
+    if (stacks.includes(stack) && ROUTES[route] === undefined) {
+      return {
+        error:
+          '检测到 ' + stack + ' 栈，但注册表缺路线 ' + route + '；拒绝在缺路线时静默降级（请在 rules/migration-routes.json 补该条目）',
+      };
+    }
+  }
+  return { error: null };
+}
+
 function ensureRegistry(explicitPath?: string): { error: string | null } {
   const envPath = process.env.ARKTS_MIGRATION_ROUTES;
   const target =
@@ -304,7 +344,7 @@ function ensureRegistry(explicitPath?: string): { error: string | null } {
   registryWarnings = [];
   return loadRegistryFrom(target);
 }
-const STACK_ORDER = ['android', 'flutter', 'rn', 'electron', 'webview', 'web'] as const;
+const STACK_ORDER = ['android', 'flutter', 'rn', 'electron', 'webview', 'web', 'cordova', 'ionic'] as const;
 
 /** web 栈的构建器判据（stack-input schema 3；rollup 一并计入，避免只认 vite/webpack）。 */
 const WEB_BUILDER_FILES = [
@@ -592,6 +632,10 @@ function scanApk(file: string): ApkScan | null {
   const hermesHit = isName(/(^|\/)(libhermes[^/]*|libreactnativejni)\.so$/);
   const wwwHit = isName(/(^|\/)assets\/www\//);
   const manifestHit = isName(/(^|\/)AndroidManifest\.xml$/);
+  // Cordova / Ionic 的 APK 指纹（2026-11-21）：assets/www/config.xml ↔ cordova；
+  // assets/www/capacitor.config.* ↔ ionic（Capacitor 优先于 Cordova）。
+  const cordovaConfigHit = isName(/(^|\/)assets\/www\/config\.xml$/);
+  const ionicConfigHit = isName(/(^|\/)assets\/www\/capacitor\.config\.(json|js)$/) ?? isName(/(^|\/)capacitor\.config\.(json|js)$/);
   const stacks: StackId[] = [];
   const scores: Partial<Record<RouteId, number>> = {};
   const fingerprints: string[] = [];
@@ -605,7 +649,15 @@ function scanApk(file: string): ApkScan | null {
     fingerprints.push(bundleHit, hermesHit);
     scores['recompile-rn'] = 4;
   }
-  if (wwwHit) {
+  if (ionicConfigHit) {
+    stacks.push('ionic');
+    fingerprints.push(ionicConfigHit);
+    scores['recompile-ionic'] = wwwHit ? 3 : 2;
+  } else if (cordovaConfigHit) {
+    stacks.push('cordova');
+    fingerprints.push(cordovaConfigHit);
+    scores['recompile-cordova'] = wwwHit ? 3 : 2;
+  } else if (wwwHit) {
     stacks.push('webview');
     fingerprints.push(wwwHit);
     scores['arkweb-host'] = 2;
@@ -835,12 +887,28 @@ function detectSourceStacks(rootAbs: string, ev: SourceEvidence): {
   if (android && [...modules.values()].some((m) => m.exists && existingDir(rootAbs, m.path + '/src/main/assets/www'))) {
     stacks.push('webview');
   }
-  // stack-input schema 3（Lead 裁决 2026-11-21）：新增 web 栈。
-  // 判据 = 根 index.html 或 vite/webpack/rollup 构建配置，且不是 electron 工程；
+  // web 栈（Lead 裁决 2026-11-21）：根 index.html 或 vite/webpack/rollup 构建配置，且不是 electron；
   // tauri 工程（src-tauri/ 或 @tauri-apps/api）也归 web（子标记由 evidence 的 tauri 承载）。
   const hasWebEntry = isFile(join(rootAbs, 'index.html'));
   const hasWebBuilder = WEB_BUILDER_FILES.some((f) => isFile(join(rootAbs, f)));
-  if ((hasWebEntry || hasWebBuilder) && !stacks.includes('electron')) stacks.push('web');
+  // ── Cordova / Ionic（2026-11-21 Lead：两条独立路线 recompile-cordova / recompile-ionic）──
+  // 互斥口径：electron / tauri 命中属"桌面壳"，不判 cordova/ionic；
+  // Capacitor 是 Ionic 的运行时，两者同时命中时判 ionic（Cordova 插件可共存）。
+  const tauriHit = existsSync(join(rootAbs, 'src-tauri')) || ev.deps['@tauri-apps/api'] !== undefined;
+  const shellHit = stacks.includes('electron') || tauriHit;
+  const widget = hasWidgetConfig(rootAbs);
+  const hasWwwIndex = isFile(join(rootAbs, 'www', 'index.html'));
+  const hasWwwCordovaJs = isFile(join(rootAbs, 'www', 'cordova.js'));
+  const cordovaDep = Object.keys(ev.deps).some((d) => /^cordova($|[-/@])/.test(d) || d.startsWith('@cordova/'));
+  const capacitorConfig = ['capacitor.config.json', 'capacitor.config.ts', 'capacitor.config.js'].some((f) => isFile(join(rootAbs, f)));
+  const capacitorDep = Object.keys(ev.deps).some((d) => d.startsWith('@capacitor/'));
+  const ionicDep = Object.keys(ev.deps).some((d) => d.startsWith('@ionic/') || /^ionic(-|$)/.test(d));
+  const ionicHit = !shellHit && (capacitorConfig || capacitorDep || ionicDep);
+  const cordovaHit = !shellHit && !ionicHit && (widget.hit || cordovaDep || hasWwwIndex);
+  if (ionicHit) stacks.push('ionic');
+  if (cordovaHit) stacks.push('cordova');
+  // web 与 cordova/ionic 互斥：更具体的 WebView 宿主壳优先，否则与 arkweb-host 恒为 ambiguous
+  if ((hasWebEntry || hasWebBuilder) && !stacks.includes('electron') && !ionicHit && !cordovaHit) stacks.push('web');
   return { stacks, moduleDirs: modules };
 }
 
@@ -921,6 +989,10 @@ function resolveScope(
     if (stack === 'web') {
       for (const r of ['dist', 'www']) if (existingDir(rootAbs, r) && !extraRoots.includes(r)) extraRoots.push(r);
     }
+    // cordova / ionic：项目根 + 各自的 web 资产目录（cordova=www，ionic=dist/www）
+    if (stack === 'cordova' || stack === 'ionic') {
+      for (const r of ['www', 'dist']) if (existingDir(rootAbs, r) && !extraRoots.includes(r)) extraRoots.push(r);
+    }
     if (stack === 'webview') {
       for (const m of modules) {
         if (!m.exists) continue;
@@ -992,6 +1064,16 @@ interface Evidence {
   builder: boolean;
   capacitorCordova: boolean;
   webAssetsOwn: boolean;
+  /** Cordova / Ionic 证据（2026-11-21 新增两条路线） */
+  cordovaStack: boolean;
+  ionicStack: boolean;
+  cordovaWidget: boolean;
+  cordovaWwwIndex: boolean;
+  cordovaWwwJs: boolean;
+  cordovaDep: boolean;
+  capacitorConfig: boolean;
+  capacitorDep: boolean;
+  ionicDep: boolean;
   includeCount: number;
 }
 
@@ -1010,8 +1092,16 @@ function computeEvidence(rootAbs: string, ev: SourceEvidence, stacks: StackId[],
   const electron = stackList.has('electron');
   const hasHtml = existsSync(join(rootAbs, 'index.html'));
   const builder = WEB_BUILDER_FILES.some((f) => existsSync(join(rootAbs, f)));
-  const capacitorCordova = ['capacitor.config.ts', 'capacitor.config.json', 'capacitor.config.js', 'config.xml'].some((f) => existsSync(join(rootAbs, f)));
+  // 只认 Capacitor 配置：config.xml 属于 Cordova 证据，由 cordova 栈/路线承载，不能算 arkweb 加权
+  const capacitorCordova = ['capacitor.config.ts', 'capacitor.config.json', 'capacitor.config.js'].some((f) => existsSync(join(rootAbs, f)));
   const webAssetsOwn = [...stats.values()].some((s) => s.assetsWww) || existsSync(join(rootAbs, 'public', 'index.html'));
+  const widget = hasWidgetConfig(rootAbs);
+  const cordovaWwwIndex = existsSync(join(rootAbs, 'www', 'index.html'));
+  const cordovaWwwJs = existsSync(join(rootAbs, 'www', 'cordova.js'));
+  const cordovaDep = Object.keys(ev.deps).some((d) => /^cordova($|[-/@])/.test(d) || d.startsWith('@cordova/'));
+  const capacitorConfig = ['capacitor.config.json', 'capacitor.config.ts', 'capacitor.config.js'].some((f) => existsSync(join(rootAbs, f)));
+  const capacitorDep = Object.keys(ev.deps).some((d) => d.startsWith('@capacitor/'));
+  const ionicDep = Object.keys(ev.deps).some((d) => d.startsWith('@ionic/') || /^ionic(-|$)/.test(d));
   return {
     stacks,
     androidShell: stackList.has('android'),
@@ -1029,6 +1119,15 @@ function computeEvidence(rootAbs: string, ev: SourceEvidence, stacks: StackId[],
     builder,
     capacitorCordova,
     webAssetsOwn,
+    cordovaStack: stackList.has('cordova'),
+    ionicStack: stackList.has('ionic'),
+    cordovaWidget: widget.hit,
+    cordovaWwwIndex,
+    cordovaWwwJs,
+    cordovaDep,
+    capacitorConfig,
+    capacitorDep,
+    ionicDep,
     includeCount: ev.includeParse.includes.length,
   };
 }
@@ -1053,10 +1152,17 @@ function scoreSourceRoutes(ev: Evidence): Partial<Record<RouteId, number>> {
   // 只能靠让证据够重来达到 ≥3 分）：
   //   web 栈成立 +2；index.html 与 vite/webpack/rollup 双证据再 +1（典型 web 工程 = 3 ⇒ medium）；
   //   tauri +2（官方判据 @tauri-apps/api / src-tauri）；capacitor/cordova 或 assets/www +2。
+  // ── Cordova / Ionic（两条独立路线；栈成立 2 分，关键双证据 +1 ⇒ 3 分 medium 可达；
+  //    单弱信号（只有 www/index.html）停在 2 分 ⇒ low ⇒ route=null，规则不放宽）─────────────
+  //   Cordova 双证据：含 <widget> 的 config.xml + www/cordova.js
+  //   Ionic 双证据：capacitor.config.(json|ts|js) + package.json 的 @capacitor/* 依赖
+  if (ev.ionicStack) add('recompile-ionic', 2 + (ev.capacitorConfig && ev.capacitorDep ? 1 : 0));
+  if (ev.cordovaStack) add('recompile-cordova', 2 + (ev.cordovaWidget && ev.cordovaWwwJs ? 1 : 0));
   if (ev.webStack) add('arkweb-host', 2);
   if (ev.webStack && ev.hasHtml && ev.builder) add('arkweb-host', 1);
-  if (ev.tauri) add('arkweb-host', 2);
-  if (ev.capacitorCordova || ev.webAssetsOwn) add('arkweb-host', 2);
+  if (ev.tauri && !ev.ionicStack && !ev.cordovaStack) add('arkweb-host', 2);
+  // capacitor/cordova 痕迹只在没有专门路线可走时才作为 arkweb 证据（避免与专门路线抢分）
+  if ((ev.capacitorCordova || ev.webAssetsOwn) && !ev.ionicStack && !ev.cordovaStack && !ev.electron) add('arkweb-host', 2);
   const out: Partial<Record<RouteId, number>> = {};
   for (const [id, v] of Object.entries(scores) as Array<[RouteId, number]>) if (v > 0) out[id] = v;
   return out;
@@ -1414,6 +1520,8 @@ export function detectStack(options: DetectOptions): DetectResult {
     if (!scan.hasManifest) return reject('E_APK_NO_MANIFEST', 'zip 条目里没有 AndroidManifest.xml：' + inputPath);
     const sources = [{ type: 'apk', path: basename(inputPath), sha256: sha256(readFileSync(inputPath)) }];
     const stacks = scan.stacks as string[];
+    const stackRoutes = ensureStackRoutesRegistered(stacks);
+    if (stackRoutes.error !== null) return fail('E_ROUTES_REGISTRY', stackRoutes.error);
     const scope = resolveScope(inputPath, 'apk', scan.stacks, new Map(), includeVendor);
     const evidence: Evidence | null = null;
     const { decision, tiebreak, ranked } = decideProjectRoute(scan.scores, evidence);
@@ -1463,6 +1571,8 @@ export function detectStack(options: DetectOptions): DetectResult {
   const evSrc = loaded.ev;
   const detected = detectSourceStacks(inputPath, evSrc);
   let stacks = detected.stacks;
+  const stackRoutes = ensureStackRoutesRegistered(stacks);
+  if (stackRoutes.error !== null) return fail('E_ROUTES_REGISTRY', stackRoutes.error);
   const kind: 'source-tree' | 'unknown' = stacks.length > 0 ? 'source-tree' : 'unknown';
 
   if (kind === 'unknown') {
@@ -1668,7 +1778,7 @@ function finishVerdict(args: FinishArgs): { verdict: Verdict; handoff: HandoffPa
   if (args.includeVendor) notes.push('已开启 --include-vendor：仅放宽 vendor/third_party/Pods，.refs 与隐藏目录仍永久 deny（stack-input §3.5）。');
   if (blockers.length > 0) notes.push('blockers 非空：' + blockers.map((b) => b.module).join(', ') + ' 不可迁移，已逐条打印；部分可做不报 6（gate-exit-codes §2.3）。');
   if (stackInput.scope.excluded.length > 0) notes.push('scope.excluded 逐条记录被跳过路径，未汇总成数字（stack-input §2.2 第 10 条）。');
-  notes.push('schema 3：顶层 scope/stacks 必填，input 内嵌 stack-input/3 且与 inputRef 同时给；handoff-pack/2 的 limits 必填非空，verdict.handoffPack 附 limits 原文。');
+  notes.push('stack-verdict/3：顶层 scope/stacks 必填，input 内嵌 stack-input/4 且与 inputRef 同时给；handoff-pack/2 的 limits 必填非空，verdict.handoffPack 附 limits 原文。');
   const verdict: Verdict = {
     schemaVersion: SCHEMA_VERDICT,
     kind: stackInput.kind,
@@ -1771,7 +1881,12 @@ function buildEvidenceEntries(ev: Evidence, scope: Scope, walk: WalkResult, tieb
   if (ev.tauri) out.push({ type: 'tauri', value: true, ref: 'src-tauri | @tauri-apps/api' });
   if (ev.webStack) out.push({ type: 'webStack', value: true, ref: 'index.html | vite/webpack/rollup config' });
   if (ev.hasHtml && ev.builder) out.push({ type: 'webEntryAndBuilder', value: true, ref: 'index.html + bundler config' });
-  if (ev.capacitorCordova) out.push({ type: 'capacitorCordova', value: true, ref: 'capacitor.config.* / config.xml' });
+  if (ev.capacitorCordova) out.push({ type: 'capacitorCordova', value: true, ref: 'capacitor.config.*' });
+  if (ev.cordovaStack) out.push({ type: 'cordovaStack', value: true, ref: 'config.xml(widget) | cordova deps | www/index.html' });
+  if (ev.ionicStack) out.push({ type: 'ionicStack', value: true, ref: 'capacitor.config.* | @capacitor/* deps' });
+  if (ev.cordovaWidget) out.push({ type: 'cordovaWidgetConfig', value: true, ref: 'config.xml <widget>' });
+  if (ev.cordovaWwwJs) out.push({ type: 'cordovaWwwCordovaJs', value: true, ref: 'www/cordova.js' });
+  if (ev.capacitorDep) out.push({ type: 'capacitorDep', value: true, ref: 'package.json @capacitor/*' });
   if (ev.webAssetsOwn) out.push({ type: 'webAssets', value: true, ref: 'assets/www | public/index.html' });
   if (walk.truncated) out.push({ type: 'scanTruncated', value: true, ref: 'walkScope MAX_FILES=20000' });
   if (tiebreak !== null) out.push({ type: 'tiebreak', value: tiebreak.chosen, ref: tiebreak.ruleId });
