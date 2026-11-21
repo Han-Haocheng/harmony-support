@@ -3,7 +3,7 @@
 import { helperOne } from "./helper";
 import type { HelperShape } from "./helper";
 import "./side-effect";
-import helperTwo from "../other/helper2";
+import helperTwo from "./other/helper2";
 
 export function useAll(shape: HelperShape): string {
   return helperOne(shape.name) + helperTwo(shape.name);

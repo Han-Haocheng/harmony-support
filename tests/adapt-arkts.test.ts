@@ -224,7 +224,7 @@ test('--ets：输出 .ets 且相对 import 去掉 .ts 后缀（含 side-effect /
   const imports = actual.get('imports.ets');
   assert.ok(imports.includes('from "./helper";'));
   assert.ok(imports.includes('import "./side-effect";'));
-  assert.ok(imports.includes('from "../other/helper2";'));
+  assert.ok(imports.includes('from "./other/helper2";'));
   assert.ok(!imports.includes('.ts"'), '不能残留 .ts 说明符');
   assert.equal(summaryOf(report).filesChanged, 4);
 });
