@@ -22,11 +22,20 @@
 - One module, one layer, one write scope; never modify the same tree in parallel across layers.
 - Every rollback carries the artifact path plus the raw gate output so the next layer or a human can reproduce it directly.
 
+## Step 0: stack verdict first (before any transcription)
+`port` now has a fail-closed stack-verdict gate: the default input is `--src` (forgetting it cannot silently bypass the gate), and `--stack-input <dir|apk>` overrides it (to judge an APK or another tree). Only verdict 0 enters the nine stages; 2 / 5 / 6 propagate their exit code and no later stage runs.
+- Verdict **5** (an external route exists, e.g. flutter / rn / electron / web): do not force a conversion inside `port`; use the matching toolchain via the printed route, first three limits, and handoff pack path.
+- Verdict **6** (no module is migratable): terminate explicitly; write no code and do not try to bypass.
+- Verdict **2** (the input type cannot be judged): supply the input (`--src` / `--stack-input`) or confirm candidate routes by hand; the output lists requiresHuman and candidates, so never bypass them.
+- On pass, the stdout summary prints the stack-verdict line right after the header, carrying route / kind / confidence; the report's `stackGate` field and `out/logs/stack-gate.{log,json}` are the evidence.
+- `--skip-stack-gate` is debugging only (both stderr and the summary announce the skip); never use it in a normal run. The exit-code contract is in `docs/contracts/gate-exit-codes.md`.
+
 ## Which layer am I in? (locate first)
 Check whether the artifact exists first, then whether the gate passed; a missing artifact means the layer was never entered, so do not guess from chronological order.
 
 | State at hand | Layer / submodule | How to tell |
 |---|---|---|
+| Stack verdict not run | Step 0 | No pass line in the summary, or no `out/logs/stack-gate.json` |
 | Environment readiness unknown | Before any layer | `doctor --json` reports FAIL: fix it first |
 | Only Android source, no closure | L1a | No triage report, no `closure` |
 | Closure present, no context pack | L1b | `context.md` missing |
@@ -102,6 +111,7 @@ Check whether the artifact exists first, then whether the gate passed; a missing
 ## X Cross-cutting: orchestration and interfaces
 `port` is the only integrator for L2–L6 and runs nine stages only (`STAGE_ORDER` at `src/orchestration/port.ts:22`): analyze → adapt → autofix → diff → fidelity → lint → reach → build → device. The prepare chain (extract-closure / pack-context / gen-golden / transcribe-pack) sits outside it; `port` produces neither a closure nor a golden.
 `SKIP` is not a pass: `report.pass` requires no FAIL, no SKIP, and at least one PASS/WARN; only diff exit 3 counts as WARN. Strict is the default: adapt residuals are FAIL, and `--allow-residuals` is the only waiver switch, with a recorded reason.
+Fail-closed entry: `port` runs the stack verdict first (default `--src`, overridable with `--stack-input`); on non-zero it writes the report and exits with the original code before any stage runs, so stage-level SKIP semantics do not apply.
 The one prepare exception is `--transcribe-pack`: it is inserted before the first non-analyze stage and reuses `--src` / `--adapt-src` as the closure directory, while still not extracting a closure.
 Other interfaces: `case.ts` reruns a case by stage (`--list` shows the inventory); `mcp-server.ts` exposes the tool surface; `scripts/acceptance.mjs` is the release regression, and `scripts/stage-case.mjs` stages external evidence (`--check` verifies sha256).
 Release regression runs `node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]`: it hard-asserts stage artifacts and sha256, auto-SKIPs arkts-gate without an SDK, and FAILs when the evidence changed.
@@ -146,7 +156,7 @@ Release regression runs `node scripts/acceptance.mjs --refs <refs> [--sdk <p> --
 | `--signed-hap` without `--bundle` | Install/launch inputs are incomplete | Add `--bundle`, and `--device` as well |
 
 ## New case checklist
-0. Environment: `node cli/doctor.ts --project <harmony> --json` reports no FAIL; take the entrypoint inventory from `ls cli` as measured, and do not maintain a count in docs.
+0. Stack verdict and environment: `node cli/port.ts --src <project> --stages analyze` must exit 0 (the summary carries the pass line); `doctor --json` reports no FAIL; handle 2 / 5 / 6 per Step 0 and run the remaining steps only after verdict 0; take the entrypoint inventory from `ls cli` as measured.
 1. Triage: `node cli/analyze-coupling.ts --root <project> --lang <id> --json`; for low-API share also run `triage-boundary`.
 2. Closure: `extract-closure --out out/<case>/closure --report out/<case>/closure.json` (`--out` outside `--root`, or inside a safe subdirectory of `--root`).
 3. Context: `pack-context --closure out/<case>/closure --out out/<case>/context.md --json`.

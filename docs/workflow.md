@@ -32,6 +32,8 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 `port` orchestrates CLI entrypoints. It does not implement conversion. Its first stage is `analyze-coupling`; the rest run later tools. The prepare chain is **outside** `port`: no `port` flag produces a closure, a context pack, or a golden file.
 
+**Everything starts with the stack gate.** Before any stage runs, `port` judges the input stack in-process (`src/inventory/detect-stack.ts`, called from `src/orchestration/port.ts:1811`). The input is `--stack-input <dir|apk>` when given, otherwise `--src`; with neither, the gate itself is a usage error. Only a gate exit of 0 (this tool executes the port) reaches the nine stages. Exit 2 (input type unjudgeable), exit 5 (an external route exists: transcription is refused and a handoff pack is written) and exit 6 (nothing migratable) abort the run before stage 1, so no stage runs and no stage log is produced. Artifacts live under `<logs>/stack/` (`input.json`, `verdict.json`, `handoff.json` on exit 5) plus `<logs>/stack-gate.log` and `<logs>/stack-gate.json`; the report gains an optional `stackGate` field. Contracts: `docs/contracts/stack-input.md`, `stack-verdict.md`, `handoff-pack.md`, `gate-exit-codes.md`. `STAGE_ORDER` and `--stages` semantics are unchanged, and `--skip-stack-gate` is debug-only.
+
 | Prepare step | Entrypoint | Input | Output |
 |---|---|---|---|
 | Triage | `cli/analyze-coupling.ts` | Android source root | Auto-convertible share, verdict |
@@ -111,7 +113,7 @@ Mechanical steps are CLI calls. Of the eleven intervention points below, nine ca
 | `lint-arkts` | Entry-reachable compile | 0 ERROR and 0 WARN-level `arkts-*` | Exit 1: rule or compile violation | Run `explain-errors` on the log, fix the listed `file:line`, then re-run (it cleans caches) |
 | `reachability-probe` | All modules compile | Same counting rule | Exit 1: an unimported file is broken | Fix the extra errors that a normal build never reports |
 | `build-hap` | HAP assembly | `BUILD SUCCESSFUL` | Exit 1: compile or packaging error | Read the build log tail; check `rules/pitfalls.md` for toolchain issues |
-| `port` | The whole sequence | No `FAIL` and no `SKIP` | Exit 1 for any `FAIL`/`SKIP`; 2 for usage | Read `out/port-report.json`: fix the first `FAIL`, or supply the missing prerequisite behind each `SKIP` |
+| `port` | The whole sequence | No `FAIL` and no `SKIP` | Exit 1 for any `FAIL`/`SKIP`; 2 usage or unjudgeable stack input; 5 external route (handoff pack written); 6 nothing migratable | Read `out/port-report.json`: fix the first `FAIL`, or supply the missing prerequisite behind each `SKIP` |
 | `sign-hap` | Local signing | Exit 0 | Exit 2: missing material or jar; exit 1: signing failure | Fix the named input; never substitute a self-signed cert for a device profile |
 | `device-test` | Install, launch, screenshot | All requested steps succeed | Exit 1: device or install failure; 2: missing `hdc` | Map the install error code (§7); `check-only` without a signed HAP proves only connectivity |
 

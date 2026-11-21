@@ -126,7 +126,7 @@ legado case 测量了这一差距：
 
 状态为 `PASS`、`WARN`、`FAIL` 与 `SKIP`。`WARN` 允许继续运行；`FAIL` 会停止运行，除非设置 `--continue`。日志默认写入 `out/logs/<stage>.log`。`--json` 会把同一份报告打印到 stdout，人类可读摘要不再输出到 stdout。
 
-各 CLI 的退出码遵循同一约定：0 表示成功，1 表示检查失败或执行错误，2 表示用法错误或缺少前置条件，3/4 表示工具特定结果（输出不稳定、缺少 harness、残留，或警告级 diff）。各工具在 `--help` 与 [tools.zh-CN.md](tools.zh-CN.md) 中记录其确切退出码。
+各 CLI 的退出码遵循同一约定：0 表示成功，1 表示检查失败或执行错误，2 表示用法错误或缺少前置条件，3/4 表示工具特定结果（输出不稳定、缺少 harness、残留，或警告级 diff）。各工具在 `--help` 与 [tools.zh-CN.md](tools.zh-CN.md) 中记录其确切退出码。例外：`port` 的 L1 栈判定闸门另用 5（存在外部工具链路线）与 6（全部不可迁移），语义见 [docs/contracts/gate-exit-codes.md](contracts/gate-exit-codes.md)；这两个码不表示工具自身故障。
 
 ## 8. 语言适配器边界
 

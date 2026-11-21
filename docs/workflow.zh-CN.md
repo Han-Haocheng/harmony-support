@@ -32,6 +32,8 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 `port` 只编排 CLI 入口，不实现转换。它的第一个阶段是 `analyze-coupling`，其余阶段调更靠后的工具。prepare 链在 `port` **之外**：没有任何 `port` 参数能产出闭包、上下文包或 golden。
 
+**一切都从栈判定开始。** 跑任何阶段前，`port` 先在进程内判定输入栈（`src/inventory/detect-stack.ts`，由 `src/orchestration/port.ts:1811` 调用）。判定输入：给了 `--stack-input <dir|apk>` 就用它，否则用 `--src`；两者都没有时，闸门本身即用法错误。只有闸门退出 0（本工具执行转写）才进入九阶段。退出 2（判不出输入类型）、5（存在 external 路线：拒绝转写并写出交接包）与 6（全部不可迁移）都会在阶段 1 之前中止，因此不跑任何阶段、也不产生阶段日志。产物在 `<logs>/stack/`（`input.json`、`verdict.json`，退出 5 时另有 `handoff.json`），外加 `<logs>/stack-gate.log` 与 `<logs>/stack-gate.json`；报告新增可选 `stackGate` 字段。契约：`docs/contracts/stack-input.md`、`stack-verdict.md`、`handoff-pack.md`、`gate-exit-codes.md`。`STAGE_ORDER` 与 `--stages` 语义未变，`--skip-stack-gate` 仅调试用。
+
 | prepare 步骤 | 入口 | 输入 | 输出 |
 |---|---|---|---|
 | 分诊 | `cli/analyze-coupling.ts` | Android 源码根 | 可自动转写占比、结论 |
@@ -111,7 +113,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | `lint-arkts` | 入口可达编译 | 0 ERROR 且 0 WARN 级 `arkts-*` | exit 1：规则或编译违规 | 用 `explain-errors` 处理日志，按给出的 `file:line` 修完重跑（会清缓存） |
 | `reachability-probe` | 全量模块编译 | 同一计数口径 | exit 1：未被 import 的文件也有错 | 修掉普通构建看不到的那批错误 |
 | `build-hap` | HAP 打包 | `BUILD SUCCESSFUL` | exit 1：编译或打包错误 | 读构建日志尾部；工具链问题查 `rules/pitfalls.md` |
-| `port` | 全序列 | 无 `FAIL` 且无 `SKIP` | 任一 `FAIL`/`SKIP` 退出 1；用法错误 2 | 读 `out/port-report.json`：先修第一个 `FAIL`，或为每个 `SKIP` 补前置 |
+| `port` | 全序列 | 无 `FAIL` 且无 `SKIP` | 任一 `FAIL`/`SKIP` 退出 1；用法错误或栈判定判不出输入 2；存在 external 路线 5（已写交接包）；全部不可迁移 6 | 读 `out/port-report.json`：先修第一个 `FAIL`，或为每个 `SKIP` 补前置 |
 | `sign-hap` | 本地签名 | exit 0 | exit 2 缺材料或 jar；exit 1 签名失败 | 补齐被点名的输入；不要用自签证书替代设备 profile |
 | `device-test` | 安装、启动、截图 | 所有请求步骤成功 | exit 1 设备或安装失败；2 缺 `hdc` | 按 §7 的安装错误码处理；无签名 HAP 时 check-only 只证明连通性 |
 

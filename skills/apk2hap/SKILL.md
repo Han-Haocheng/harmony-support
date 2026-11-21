@@ -22,11 +22,20 @@
 - 一个模块、一个层次、一个写域；跨层不并行改同一棵树。
 - 回退必须带产物路径 + 门禁原始输出，让人或下一层能直接复现。
 
+## 第 0 步：先判栈（任何转写之前）
+`port` 已内置 fail-closed 栈判定闸门：默认以 `--src` 为判定输入（忘传不能变成静默绕过），`--stack-input <dir|apk>` 可覆盖（判 APK 或另一棵树）。判定 0 才进入九阶段；2 / 5 / 6 原样透出退出码，后续阶段一律不跑。
+- 判定 **5**（存在 external 路线，如 flutter / rn / electron / web）：不要在 `port` 里硬转，按打印的 route、limits 前 3 条与 handoff 包路径去用对应工具链。
+- 判定 **6**（全部模块不可迁移）：明确终止，不写代码、不试图绕过。
+- 判定 **2**（无法判定输入）：补输入（`--src` / `--stack-input`）或人工确认候选路线；打印里有 requiresHuman 与 candidates，不要绕过。
+- 放行时 stdout 摘要（头行之后）打印 `栈判定通过：route=…（kind=…，confidence=…）`；报告 JSON 的 `stackGate` 字段与 `out/logs/stack-gate.{log,json}` 是判定证据。
+- `--skip-stack-gate` 仅用于调试（stderr 与摘要都会提示已跳过）；常规流程不得使用。退出码契约见 `docs/contracts/gate-exit-codes.md`。
+
 ## 当前在哪一层（先判层位）
 先看产物在不在，再看门禁过没过；产物缺失就是没进层，不按时间顺序猜。
 
 | 手上的状态 | 层 / 子模块 | 判定依据 |
 |---|---|---|
+| 栈判定未做 | 第 0 步 | 摘要无「栈判定通过」，或无 `out/logs/stack-gate.json` |
 | 环境就绪未知 | 任意层之前 | `doctor --json` 有 FAIL 就先修 |
 | 只有 Android 源码，无闭包 | L1a | 无分诊报告、无 `closure` |
 | 有闭包，无上下文包 | L1b | `context.md` 缺失 |
@@ -102,6 +111,7 @@
 ## X 横切：编排与接口
 `port` 是 L2–L6 的唯一集成器，只跑九阶段（`STAGE_ORDER` 在 `src/orchestration/port.ts:22`）：analyze → adapt → autofix → diff → fidelity → lint → reach → build → device。prepare 链（extract-closure / pack-context / gen-golden / transcribe-pack）在它外面，`port` 不产闭包、不产 golden。
 `SKIP` 不算过：`report.pass` 要求无 FAIL、无 SKIP、至少一个 PASS/WARN；只有 diff 的 exit 3 算 WARN。默认 strict：adapt 残留即 FAIL，`--allow-residuals` 是唯一放行开关且必须写理由。
+入口 fail-closed：`port` 先做栈判定（默认判 `--src`，`--stack-input` 覆盖）；非 0 时先写报告再按原退出码结束，没有任何阶段执行，阶段级 SKIP 讨论不适用。
 唯一的 prepare 例外是 `--transcribe-pack`：在第一个非 analyze 阶段前插入，且复用 `--src` / `--adapt-src` 当闭包目录，仍不抽闭包。
 其余接口：`case.ts` 按 stage 复跑案例（`--list` 先看清单）；`mcp-server.ts` 暴露工具面；`scripts/acceptance.mjs` 发布回归，`scripts/stage-case.mjs` 落地外部证据（`--check` 校验 sha256）。
 发布回归跑 `node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]`：对阶段产物与 sha256 做硬断言，无 SDK 自动 SKIP arkts-gate；证据变了就 FAIL。
@@ -146,7 +156,7 @@
 | `--signed-hap` 无 `--bundle` | 安装/启动输入不全 | 补 `--bundle`，且需同时给 `--device` |
 
 ## 新案例落盘清单
-0. 环境：`node cli/doctor.ts --project <harmony> --json` 无 FAIL；入口清单以 `ls cli` 实测为准，不在文档里维护计数。
+0. 判栈与环境：`node cli/port.ts --src <project> --stages analyze` 必须 exit 0（摘要含「栈判定通过」）；`doctor --json` 无 FAIL；2 / 5 / 6 按「第 0 步」处置，其余步骤只在判定为 0 后执行；入口清单以 `ls cli` 实测为准。
 1. 分诊：`node cli/analyze-coupling.ts --root <project> --lang <id> --json`；低 API 再跑 `triage-boundary`。
 2. 闭包：`extract-closure --out out/<case>/closure --report out/<case>/closure.json`（`--out` 在 `--root` 外，或落在 `--root` 内的安全子目录）。
 3. 上下文：`pack-context --closure out/<case>/closure --out out/<case>/context.md --json`。

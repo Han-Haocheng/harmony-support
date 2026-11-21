@@ -126,7 +126,7 @@ The toolchain is designed so that evidence can be diffed, archived, and re-check
 
 Statuses are `PASS`, `WARN`, `FAIL`, and `SKIP`. `WARN` allows the run to continue; `FAIL` stops it unless `--continue` is set. Logs go to `out/logs/<stage>.log` by default. `--json` prints the same report to stdout, leaving the human summary off stdout.
 
-Exit codes follow the same convention across CLIs: 0 for success, 1 for a failed check or execution error, 2 for usage or missing prerequisites, and 3/4 for tool-specific outcomes (unstable output, missing harness, residual, or warning-level diff). Individual tools document their exact codes in `--help` and in [tools.md](tools.md).
+Exit codes follow the same convention across CLIs: 0 for success, 1 for a failed check or execution error, 2 for usage or missing prerequisites, and 3/4 for tool-specific outcomes (unstable output, missing harness, residual, or warning-level diff). Individual tools document their exact codes in `--help` and in [tools.md](tools.md). One exception: the L1 stack gate in `port` uses 5 (an external toolchain route exists) and 6 (nothing is migratable); see [docs/contracts/gate-exit-codes.md](contracts/gate-exit-codes.md) for the semantics. Neither code means the tool itself failed.
 
 ## 8. Language adapter boundary
 
