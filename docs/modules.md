@@ -14,7 +14,7 @@
 
 | 层/子模块 | 职责一句话 | 入口 CLI | 实现落点 file:line | 输入 | 输出 | 门禁 |
 |---|---|---|---|---|---|---|
-| L1a 可行性判断 | 统计平台耦合、切边界候选、四档占比，只出报告 | cli/analyze-coupling.ts / triage-boundary.ts / assess-conversion.ts | src/inventory/analyze-coupling.ts:108（入口）；triage-boundary.ts:536；assess-conversion.ts:1388（ruleVersion 见 :1042） | Android/JVM 源码树 | JSON/Markdown 报告 | 无强制门禁；assess-conversion 自校验失败退出 1 |
+| L1a 可行性判断 | 统计平台耦合、切边界候选、四档占比，只出报告 | cli/analyze-coupling.ts / triage-boundary.ts / assess-conversion.ts | src/inventory/analyze-coupling.ts:115（入口，help 后首条执行语句）；triage-boundary.ts:536；assess-conversion.ts:1388（ruleVersion 见 :1042） | Android/JVM 源码树 | JSON/Markdown 报告 | 无强制门禁；assess-conversion 自校验失败退出 1 |
 | L1b 闭包与环境准备 | 从 entry 抽最小可编译子树，再打包成确定性上下文 | cli/extract-closure.ts / pack-context.ts | src/closure/extract-closure.ts:2397（extractClosure :1541）；pack-context.ts:1107（buildPack :892） | 源码树 + entry | 闭包目录（include/coupled/test 分类）；prompt 用 Markdown 包 | 无强制门禁 |
 | L2a 准入门槛 | 先证明原实现可重复运行，否则 L2 不开工 | cli/gen-golden.ts（物理属 L6a） | src/golden/gen-golden.ts:896；EXIT_HARNESS 常量 :31 | 闭包 + harness | golden.json（两次逐字节一致才写） | 硬前置：exit 4 = 缺 harness，先补 harness |
 | L2b 转写任务包 | 把源码切成 auto / agent / blocked 槽，生成任务 JSON 与 prompt | cli/transcribe-pack.ts | src/transcription/transcribe-pack.ts:1983（buildTranscribePack :1556；renderPromptMd :1801） | 闭包目录 + rules | transcription-task.json + prompt.md | 无独立门禁；被 port --transcribe-pack 可选调用 |
@@ -24,14 +24,16 @@
 | L3b 符号映射消费 | 读映射，按 import/调用点匹配，落到 mapped/manual/unmapped | cli/transcribe-pack.ts | transcribe-pack.ts:458 loadMappings；:582 matchMapping；:734 detectApis；:720 classifyMapping | android-equivalence.json | editPlan.api（三档状态）+ manualPoints | 无独立门禁；unmapped 进入人工/agent 面 |
 | L3c API 查询面 | 命令行查 Android→Harmony 等价、ArkTS 规则、平台限制 | cli/arkts-query.ts | src/arkts/arkts-query.ts:1005（main）；用法 :16-17、:55-56 | rules/*.md、SDK 元数据 | 查询结果 JSON/Markdown | 查询失败按 fail() 退出 2 |
 | L4a 骨架生成 | 单文件 Compose → ArkUI 骨架，并列出人工点 | cli/ui-skeleton.ts | src/ui/ui-skeleton.ts:1141（main）；写文件 :1176-1177 | 一个 .kt/.ets 源文件 | <Name>.ets + mapping.md（manualPoints） | 无强制门禁；不承诺像素/行为等价 |
-| L4b 资源与主题 | stringResource/painterResource/theme token 的自动映射 | **无** | 只有 rules/ui-mapping.json:101 excludedRules；ui-skeleton.ts:704 / :843 / :846 只写 manualPoints 与 TODO 注释 | — | — | 空白 |
+| L4b 资源与主题 | stringResource/painterResource/theme token 的自动映射 | **无** | 只有 rules/ui-mapping.json:101 excludedRules；ui-skeleton.ts:704 / :843 / :846-847 只写 manualPoints、TODO 注释与占位常量（不猜值） | — | — | 空白 |
 | L5a 依赖与资源替换 | Gradle 依赖四档建议；Manifest/strings/colors 生成片段 | cli/dependency-advisor.ts / resource-map.ts | src/adapters/dependency-advisor.ts:1433（Status 类型 :29）；resource-map.ts:1560，写盘 :1506 | gradle 文件、Android 资源目录 | worklist.json / resource-map.json + resources 片段 | 无强制门禁 |
 | L5b 工程装配 | module.json5 / app.json5 / oh-package.json5 的完整生成 | **无完整生成器** | 只有 module.json5 片段：resource-map.ts:1515；校验侧 doctor.ts:697、:929 | 上一步片段 | module.json5 片段（非完整工程） | doctor 只校验已有工程 |
-| L5c 构建签名装机 | 环境预检、构建 HAP、本地签名、真机检查与安装 | cli/doctor.ts / build-hap.ts / sign-hap.ts / device-test.ts | src/build/doctor.ts:1158（main）；src/device/sign-hap.ts:669（main）；device-test.ts:782（main）；build-hap.ts:143（SDK 目录校验，不是入口：build-hap 是顶层脚本、无 main） | HarmonyOS 工程 + SDK + hvigor | 构建日志、HAP、设备报告 | BUILD SUCCESSFUL；doctor 无 FAIL；签名不绕过 |
+| L5c 构建签名装机 | 环境预检、构建 HAP、本地签名、真机检查与安装 | cli/doctor.ts / build-hap.ts / sign-hap.ts / device-test.ts | src/build/doctor.ts:1158（main）；src/device/sign-hap.ts:669（main）；src/device/device-test.ts:782（main）；build-hap.ts:143（SDK 目录校验，不是入口：build-hap 是顶层脚本、无 main） | HarmonyOS 工程 + SDK + hvigor | 构建日志、HAP、设备报告 | BUILD SUCCESSFUL；doctor 无 FAIL；签名不绕过 |
 | L6a 行为等价 | 证明「转对了」：golden 稳定、逐项/逐场景 100%、语料抽样 | cli/gen-golden.ts / verify-fidelity.ts / corpus.ts | gen-golden.ts:896；verify-fidelity.ts:108（入口）；corpus.ts:9（用法） | 原实现 + harness；actual | golden.json；fidelity 报告；corpus 差异 | 100% 且无 MISSING；NO_ITEMS 仅在场景一致时通过 |
 | L6b 编译可接受性 | 只证「能编译能装」：diff 分级、规则计数、全图可达 | cli/diff-gate.ts / lint-arkts.ts / reachability-probe.ts / check.ts | diff-gate.ts:917（EXIT_NEEDS_REVIEW :59）；lint-arkts.ts:240（入口）；reachability-probe.ts:200（入口）；orchestration/check.ts:329（入口） | 适配前后树、工程 | 差异分级；ERROR+WARN 计数；未编译清单 | 0 ERROR + 0 WARN 级 arkts-*；diff exit 3 仅告警 |
 | L6c 证据与审计 | 错误解释、规范数字重算、AI 介入面统计、case 聚合 | cli/explain-errors.ts / docs-metrics.ts / ai-touch.ts / case.ts | explain-errors.ts:349（入口）；docs-metrics.ts:968（8 组规则 :531）；ai-touch.ts:527；case.ts:767 | hvigor 日志、case 真值、各报告 JSON | 诊断、docs-metrics.json、ai-touch.json、case 报告 | docs-metrics --check 有 mismatch 即 exit 1 |
 | X 编排与接口 | 阶段机与对外接口；不实现转换 | cli/port.ts / mcp-server.ts / scripts/* | port.ts:1468（main），STAGE_ORDER :22；cli/mcp-server.ts（18 工具，:349 arkts_query）；scripts/stage-case.mjs、acceptance.mjs | 上述各层 CLI 与产物 | out/port-report.json、MCP 响应、发布回归报告 | port 无 FAIL 且无 SKIP；SKIP 不是通过 |
+
+> 行号口径：表中「入口 :NN」统一指 help 分支之后的**首条真正执行语句**，不是 parseArgs 调用行，也不是 help 自身的 exit 行；读者跳到该行即可看到实际做了什么。
 
 > 规格外但存在的两个工具，归属已定：**cli/arkts-fix.ts** 是 L2d（结构适配）的配套修复环节，port 的 autofix 阶段调用它；**cli/big-const.ts** 是通用重构工具（大常量表外置扫描，只扫描不改写），归 X 横切工具、**不属任何单层**。二者不在原六层清单里，但本文件按上述归属计入，不再等待裁决。
 
@@ -45,7 +47,7 @@
 - 不负责：语义判断、API 等价、UI、工程装配、构建。L1 的产物是决策与输入，不是可交付代码。
 - 关键实现：src/inventory/*（三个报告器）、src/closure/*（闭包 + 打包）；两者互不调用。
 - 完成度：analyze-coupling 全仓口径 2,108 文件 / 404,343 行 / 可自动 13.1%（docs/review-report.md:1077）；triage-boundary 漏斗 834→71→35→5（docs/automation-headroom.md:237）；assess-conversion conservative 6.67 / 12.80 / 78.01 / 2.52（docs/review-report.md:2017；明细 :2060-2063）。
-- 已知缺口：assess-conversion 只支持 --lang jvm；triage-boundary 只扫 .kt；非相对导入的别名解析只实现了 tsconfig/jsconfig 的 baseUrl+paths 与 vite 的 resolve.alias 两级，其它解析器语义（如 package exports）未在文档中承诺（adapters/js-ts.md 的 alias 限制；转述见 docs/review-report.md:1507）。
+- 已知缺口：assess-conversion 只支持 --lang jvm；triage-boundary 只扫 .kt；非相对导入的别名解析只实现了 tsconfig/jsconfig 的 baseUrl+paths 与 vite 的 resolve.alias 两级，其它解析器语义（如 package.json imports/exports）未在文档中承诺（adapters/js-ts.md 的 alias 限制；转述见 docs/review-report.md:1507）。
 - 边界风险：L1a 的「13.1% 可自动」是 import 级启发式，不是转换验证结论；把它当承诺会高估 L2。
 
 ### L2 语义转写
@@ -82,7 +84,7 @@
 - L4a 已实现：白名单布局/控件/修饰符 + 少量 safe rules，输出 <Name>.ets 与 mapping.md，mapping 里给出未映射项与主题 token。
 - 完成度：rules/ui-mapping.json 的 components 表 28 个键，其中 unmappedKnown 18 个（rules/ui-mapping.json:331-350），即 28 个已知组件里 18 个没有映射。
 - 文档数字：三页原型节点覆盖 53.3% → 61.1%（+7.8pp，docs/review-report.md:2054）；这只说明节点被生成，不代表像素/行为等价。
-- L4b 是空白：stringResource、painterResource、主题/token 被列进 excludedRules（rules/ui-mapping.json:101-108），代码只在 ui-skeleton.ts:704 / :843 / :846 写 manualPoints 与 TODO 注释，没有资源或主题生成器。
+- L4b 是空白：stringResource、painterResource、主题/token 被列进 excludedRules（rules/ui-mapping.json:101-108），代码只在 ui-skeleton.ts:704 / :843 / :846-847 写 manualPoints、TODO 注释与占位常量（不猜值），没有资源或主题生成器。
 - 不负责：自绘/动画/手势/Sheet/Dialog/WebView/AndroidView（文档明确不自动）、资源资产审计、像素级还原。
 - 缺口：28 中 18 未映射；主题与字符串/图标全部人工；无多文件与页面级组合；v3 文档与当前 version 5 已漂移（见 §7）。
 
