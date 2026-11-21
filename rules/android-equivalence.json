@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "source": "api-mapping.md",
-  "sourceSha256": "0c721c0dbb6db4553c6d79d7576c4342e00f5d5bfd650e540428828207e46c76",
+  "sourceSha256": "4ce146e2e422f5a0f75e0fb84836940f5fefb4a66f92df0e76333934e2fce83e",
   "mappings": [
     {
       "android": "RoomDatabase",
@@ -23,10 +23,10 @@
     },
     {
       "android": "SharedPreferences",
-      "harmony": "preferences.getPreferences",
+      "harmony": "preferences.Preferences",
       "kind": "symbol",
       "automation": "measured",
-      "note": "记得 flush()",
+      "note": "经 getPreferences(context, name) 获取 Preferences 实例，实例上做 get/put/flush",
       "source": "api-mapping.md#数据",
       "deprecated": false
     },
@@ -34,8 +34,8 @@
       "android": "java.io.File",
       "harmony": "fileIo",
       "kind": "symbol",
-      "automation": "measured",
-      "note": "来自 @kit.CoreFileKit；kit 导出名是 fileIo，不是 fs",
+      "automation": "inferred",
+      "note": "无路径类型：路径改用 string，文件/目录操作走 fileIo.* 模块函数；fileIo.File 是 open 后的文件句柄（持 fd），不是路径对象",
       "source": "api-mapping.md#数据",
       "deprecated": false
     },
@@ -43,8 +43,8 @@
       "android": "ZipInputStream",
       "harmony": "zlib.decompressFile",
       "kind": "symbol",
-      "automation": "measured",
-      "note": "只能整包解压",
+      "automation": "inferred",
+      "note": "只能整包解压落盘，不能流式逐 entry 读取；需要逐条处理须另写解压逻辑",
       "source": "api-mapping.md#数据",
       "deprecated": false
     },

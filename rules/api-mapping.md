@@ -21,9 +21,9 @@
 |---|---|---|---|---|
 | `RoomDatabase` | `relationalStore.RdbStore` | symbol | measured | 用 `executeSql/querySql` 的 Promise 版最省事 |
 | `@Entity` 字段 | `CREATE TABLE DDL` | architecture | inferred | Room 实体可脚本转 SQL，字段类型/索引仍需人工核对 |
-| `SharedPreferences` | `preferences.getPreferences` | symbol | measured | 记得 `flush()` |
-| `java.io.File` | `fileIo` | symbol | measured | 来自 `@kit.CoreFileKit`；kit 导出名是 `fileIo`，不是 `fs` |
-| `ZipInputStream` | `zlib.decompressFile` | symbol | measured | 只能整包解压 |
+| `SharedPreferences` | `preferences.Preferences` | symbol | measured | 经 `getPreferences(context, name)` 获取 `Preferences` 实例，实例上做 `get`/`put`/`flush` |
+| `java.io.File` | `fileIo` | symbol | inferred | 无路径类型：路径改用 string，文件/目录操作走 `fileIo.*` 模块函数；`fileIo.File` 是 open 后的文件句柄（持 fd），不是路径对象 |
+| `ZipInputStream` | `zlib.decompressFile` | symbol | inferred | 只能整包解压落盘，不能流式逐 entry 读取；需要逐条处理须另写解压逻辑 |
 | `XmlPullParser` | `xml.XmlPullParser` | symbol | measured | 来自 `@kit.ArkTS`；见 pitfalls |
 | `Charset.forName("GBK")` | `util.TextDecoder.create` | method | inferred | 入参是 `Uint8Array`，编码名以参数传入（如 `'gbk'`），替换需人工确认 |
 | `Activity` | `UIAbility` | symbol | measured | 还需 `windowStage.loadContent` 与生命周期改造 |

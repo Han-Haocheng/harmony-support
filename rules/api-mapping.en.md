@@ -21,9 +21,9 @@
 |---|---|---|---|---|
 | `RoomDatabase` | `relationalStore.RdbStore` | symbol | measured | The Promise forms of `executeSql/querySql` are the least trouble |
 | `@Entity` fields | `CREATE TABLE DDL` | architecture | inferred | Room entities can be scripted into SQL; field types and indexes still need manual review |
-| `SharedPreferences` | `preferences.getPreferences` | symbol | measured | Remember `flush()` |
-| `java.io.File` | `fileIo` | symbol | measured | From `@kit.CoreFileKit`; the kit export name is `fileIo`, not `fs` |
-| `ZipInputStream` | `zlib.decompressFile` | symbol | measured | Can only decompress a whole archive |
+| `SharedPreferences` | `preferences.Preferences` | symbol | measured | Obtain the `Preferences` instance via `getPreferences(context, name)` and do `get`/`put`/`flush` on that instance |
+| `java.io.File` | `fileIo` | symbol | inferred | No path type: paths become plain strings and file/directory operations go through `fileIo.*` module functions; `fileIo.File` is an opened file handle (holding an fd), not a path object |
+| `ZipInputStream` | `zlib.decompressFile` | symbol | inferred | Whole-archive extraction to disk only; no streaming per-entry read, so per-entry handling needs its own unzip logic |
 | `XmlPullParser` | `xml.XmlPullParser` | symbol | measured | From `@kit.ArkTS`; see pitfalls |
 | `Charset.forName("GBK")` | `util.TextDecoder.create` | method | inferred | The argument is a `Uint8Array` and the charset name is passed as a parameter (e.g. `'gbk'`), so replacement needs manual confirmation |
 | `Activity` | `UIAbility` | symbol | measured | Also needs `windowStage.loadContent` and lifecycle rework |

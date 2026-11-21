@@ -3025,6 +3025,30 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 - sha256：JSON `be6d420ae1a278d753b1cfd7f12cac30984d6cc27cb5be42c38c1cb6f065543e`、prompt `fcf0e921f6f8eaa6c5d767074d2f11195f87d7cc82cb12bb7ecc6db447f0362a`。
 - 变化原因：新增的 architecture 映射把 **4 个 imports 槽**收敛成可映射调用（`scaffold=null` 的 imports 由 53 降到 49），agentSlots / agentLines / manualPoints / token 同步下降；auto、blocked 与模板计数不受影响，scaffold 总数仍 284。
-- 与历史节的关系：B-20 / B-21.0–B-21.5 以及 `out/review/b20-impl`、`b21-impl` 产物记录都是 2026-11-11～11-16 **旧映射（12 条）口径**的实测，按本文件既有惯例不改写；B21.5.4 的 433,932 / 1,942,364 与两枚 sha 同属旧口径实测值，433,547 / 1,942,038 仍保留为刻意作废基准的警示，均不动。**当前口径以本节为准。**
+- 与历史节的关系：B-20 / B-21.0–B-21.5 以及 `out/review/b20-impl`、`b21-impl` 产物记录都是 2026-11-11～11-16 **旧映射（12 条）口径**的实测，按本文件既有惯例不改写；B21.5.4 的 433,932 / 1,942,364 与两枚 sha 同属旧口径实测值，433,547 / 1,942,038 仍保留为刻意作废基准的警示，均不动。本节为 2026-11-20 **第三代**口径；2026-11-21 **第四代**（三条映射语义复核后重跑）见 B21.7，**当前口径以 B21.7 为准**。
 - 测试同步：`tests/transcribe-pack.test.ts` 的 BookHelp 用例改用 363 / 15,798 / slotIds 363 / manualPoints 365 / null 79（并锁定 imports 49 / interface 10 / enum 7 / val 13 分布）；`tests/arkts-query.test.ts` 不再写死映射条数（改为「> 50 条 + android 不重复 + manualRules 与 kind=none 等量」），以后扩表不必再改测试。
 - 全量测试：`node --test tests/*.test.ts` = **551 总 / 549 通过 / 0 失败 / 2 跳过**（连跑两次一致）。注：本机 Node v24.22.3 下 `node --test tests/`（目录形式）会以 MODULE_NOT_FOUND 报错，这是 Node 版本的目录发现行为差异，与本次改动无关，改用 glob 形式。
+
+## B21.7 三条映射语义复核后的基线同步（2026-11-21）
+
+- 触发：按「符号存在 + 语义形态均已核对」的新标准逐条复查 16 条 `automation=measured`，判定 3 条不合格并全部来自旧标准下写入的原有条目。`rules/api-mapping.md` 与 `rules/api-mapping.en.md` 同步修改，`rules/android-equivalence.json` 由 `node cli/arkts-query.ts --build --rules-dir rules` 重新生成（未手改），`sourceSha256` 与 md 实际 sha256 相等（`4ce146e2e422f5a0f75e0fb84836940f5fefb4a66f92df0e76333934e2fce83e`）。
+- 三条改动：①`SharedPreferences` 的 harmony 目标 `preferences.getPreferences` → `preferences.Preferences`（getPreferences 是工厂函数，不是存储类型；实例上做 get/put/flush），automation 保持 measured；②`java.io.File` 的 automation measured → **inferred**（`fileIo` 是模块命名空间，同名 `fileIo.File` 是 open 后的 fd 句柄，属同名不同物，无路径类型）；③`ZipInputStream` 的 automation measured → **inferred**（`zlib.decompressFile` 是整包落盘解压，无流式逐 entry 读取入口）。measured 16→**14**，inferred 30→**32**，映射条数 58、kind 分布（symbol 18 / architecture 21 / method 7 / none 12）与 manualRules 12 均不变。
+- 重跑命令（`--rules` 相对路径）：
+
+      node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out <tmp-dir> --rules rules --json
+
+- 权威真值（两次运行逐字节一致；对照列为 B21.6 的第三代）：
+
+| 项 | 第三代（2026-11-20） | **第四代（当前）** |
+|---|---:|---:|
+| agentSlots / agentLines / manualPoints | 363 / 15,798 / 365 | **363 / 15,798 / 365** |
+| agentSlotTokens | 44,947 | **44,947** |
+| auto / blocked / scaffold / scaffold=null | 108 / 0 / 284 / 79 | **108 / 0 / 284 / 79** |
+| androidApis | 未记入文档 | **183** |
+| promptChars | 430,708 | **430,974** |
+| taskJsonBytes | 1,949,908 | **1,950,594** |
+
+- sha256：JSON `bfa01132cb8fac916a43c76f61effe2d55f68b73ee511a7f54fe01934f416319`、prompt `6335489e6e26712b7e1e228c5c47641a780bc1c2aef7eb829538e9a57f2731b0`。
+- 变化原因：三处改动只改 `note` 文本与 `automation` 字段，映射条数与 kind 分布不变，因此 agentSlots / agentLines / manualPoints / token / scaffold 计数全部不动；体积增量 +266 / +686 完全来自文本，不构成回归。`androidApis` 未在第三代文档中记录，本次实测 **183**；用 HEAD 版规则 JSON（16 条 measured）在同代码下对照重跑同为 183，故该字段与本次改动无关（`out/review/b22-impl` 的 180 属更早代码/数据状态，不参与对照）。绝对路径 `--rules` 下实测 1,950,620（漂移 26 字节），仍须写相对路径。
+- 与历史节的关系：B-20 / B-21.0–B-21.6 与 `out/review/b20-impl`、`b21-impl` 产物均为旧口径实测，按既有惯例不改写；第三代 430,708 / 1,949,908 与 180 保留为历史值。**当前口径以本节为准。**
+- 测试：本次数据变化未触发任何断言失败，`tests/` 零改动（`git diff HEAD -- tests/ | grep '^-test('` 为空）。`node --test tests/*.test.ts` = **551 总 / 549 通过 / 0 失败 / 2 跳过**。
