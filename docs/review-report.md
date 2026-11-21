@@ -3025,7 +3025,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 - sha256：JSON `be6d420ae1a278d753b1cfd7f12cac30984d6cc27cb5be42c38c1cb6f065543e`、prompt `fcf0e921f6f8eaa6c5d767074d2f11195f87d7cc82cb12bb7ecc6db447f0362a`。
 - 变化原因：新增的 architecture 映射把 **4 个 imports 槽**收敛成可映射调用（`scaffold=null` 的 imports 由 53 降到 49），agentSlots / agentLines / manualPoints / token 同步下降；auto、blocked 与模板计数不受影响，scaffold 总数仍 284。
-- 与历史节的关系：B-20 / B-21.0–B-21.5 以及 `out/review/b20-impl`、`b21-impl` 产物记录都是 2026-11-11～11-16 **旧映射（12 条）口径**的实测，按本文件既有惯例不改写；B21.5.4 的 433,932 / 1,942,364 与两枚 sha 同属旧口径实测值，433,547 / 1,942,038 仍保留为刻意作废基准的警示，均不动。本节为 2026-11-20 **第三代**口径；2026-11-21 **第四代**（三条映射语义复核后重跑）见 B21.7，**当前口径以 B21.7 为准**。
+- 与历史节的关系：B-20 / B-21.0–B-21.5 以及 `out/review/b20-impl`、`b21-impl` 产物记录都是 2026-11-11～11-16 **旧映射（12 条）口径**的实测，按本文件既有惯例不改写；B21.5.4 的 433,932 / 1,942,364 与两枚 sha 同属旧口径实测值，433,547 / 1,942,038 仍保留为刻意作废基准的警示，均不动。本节为 2026-11-20 **第三代**口径；2026-11-21 **第四代**（三条映射语义复核后重跑）见 B21.7，**当前口径以 B21.8 为准**。
 - 测试同步：`tests/transcribe-pack.test.ts` 的 BookHelp 用例改用 363 / 15,798 / slotIds 363 / manualPoints 365 / null 79（并锁定 imports 49 / interface 10 / enum 7 / val 13 分布）；`tests/arkts-query.test.ts` 不再写死映射条数（改为「> 50 条 + android 不重复 + manualRules 与 kind=none 等量」），以后扩表不必再改测试。
 - 全量测试：`node --test tests/*.test.ts` = **551 总 / 549 通过 / 0 失败 / 2 跳过**（连跑两次一致）。注：本机 Node v24.22.3 下 `node --test tests/`（目录形式）会以 MODULE_NOT_FOUND 报错，这是 Node 版本的目录发现行为差异，与本次改动无关，改用 glob 形式。
 
@@ -3050,5 +3050,31 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 - sha256：JSON `bfa01132cb8fac916a43c76f61effe2d55f68b73ee511a7f54fe01934f416319`、prompt `6335489e6e26712b7e1e228c5c47641a780bc1c2aef7eb829538e9a57f2731b0`。
 - 变化原因：三处改动只改 `note` 文本与 `automation` 字段，映射条数与 kind 分布不变，因此 agentSlots / agentLines / manualPoints / token / scaffold 计数全部不动；体积增量 +266 / +686 完全来自文本，不构成回归。`androidApis` 未在第三代文档中记录，本次实测 **183**；用 HEAD 版规则 JSON（16 条 measured）在同代码下对照重跑同为 183，故该字段与本次改动无关（`out/review/b22-impl` 的 180 属更早代码/数据状态，不参与对照）。绝对路径 `--rules` 下实测 1,950,620（漂移 26 字节），仍须写相对路径。
-- 与历史节的关系：B-20 / B-21.0–B-21.6 与 `out/review/b20-impl`、`b21-impl` 产物均为旧口径实测，按既有惯例不改写；第三代 430,708 / 1,949,908 与 180 保留为历史值。**当前口径以本节为准。**
+- 与历史节的关系：B-20 / B-21.0–B-21.6 与 `out/review/b20-impl`、`b21-impl` 产物均为旧口径实测，按既有惯例不改写；第三代 430,708 / 1,949,908 与 180 保留为历史值。本节为**第四代**历史口径；**当前口径以 B21.8 为准**。
 - 测试：本次数据变化未触发任何断言失败，`tests/` 零改动（`git diff HEAD -- tests/ | grep '^-test('` 为空）。`node --test tests/*.test.ts` = **551 总 / 549 通过 / 0 失败 / 2 跳过**。
+
+## B21.8 函数类型映射加固后的基线同步（2026-11-21）
+
+- 触发：P3 D1–D3 函数类型映射加固。`src/transcription/transcribe-pack.ts` 新增 `functionTypeHints` / `withFunctionTypeHints`，`mapFunctionTypes` 改为逐层下探，`mapType` 的可空 `?` 边界改为前瞻匹配；`src/arkts/arkts-query.ts` 与两个测试文件同步。本节只同步真值与文档，不重写 B21.0–B21.7 的历史正文。
+- 三处改动：①**D1** 嵌套/成组括号函数类型与泛型实参——`Map<String, Int>` 不再被裸逗号撕开，`((Int) -> Unit)`、`(() -> Unit)?` 不再泄漏裸 `->`；②**D2** 带接收者 `A.() -> R` 映射为显式首参 `(receiver: A) => R`，`(Unit) -> R` 折叠为空参数表（`p0: void` 在 ArkTS 非法）；③**D3** 对含函数类型的签名在 context 末尾追加 `fn-type:` 提示（lambda 显式标注、接收者改写、Unit 折叠、可空判空、嵌套高阶逐层标注），本次闭包内 **9 个 agentSlot** 命中。
+- 重跑命令（`--rules` 相对路径；绝对路径会把该字符串写进 `source.rulesDir`，导致体积与 sha 漂移）：
+
+      node cli/transcribe-pack.ts --closure /mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp --out <tmp-dir> --rules rules --json
+
+- 权威真值（对照列为 B21.7 第四代）：
+
+| 项 | 第四代（2026-11-21） | **第五代（当前）** |
+|---|---:|---:|
+| agentSlots / agentLines / manualPoints | 363 / 15,798 / 365 | **同样 363 / 15,798 / 365（未变）** |
+| agentSlotTokens | 44,947 | **44,947（未变）** |
+| auto / blocked / scaffold / scaffold=null | 108 / 0 / 284 / 79 | **同样 108 / 0 / 284 / 79（未变）** |
+| promptChars | 430,974 | **432,019（+1,045）** |
+| taskJsonBytes | 1,950,594 | **1,952,763（+2,169）** |
+| promptTokens | 未记入文档 | **108,005** |
+| taskJsonTokens | 未记入文档 | **461,878** |
+| totalTokens | 未记入文档 | **152,952** |
+
+- 变化原因：体积增量全部来自 9 个 agentSlot 追加的 `fn-type:` 提示文本（`lambda 显式标注 / 接收者改写 / Unit 折叠 / 可空判空 / 嵌套高阶逐层标注`），槽位、行数、token 估算与模板计数全部不动；+1,045 / +2,169 是「把静态映射的语义差写清楚」的文档化成本，不构成回归，也不宣称省 token。绝对路径 `--rules` 下实测 **1,952,789**（漂移仍为 26 字节），仍须写相对路径。
+- sha256：JSON `cd9423e322234d29695bb318e1364c280bb2cd85298046ad46cd8e2b2f8e834a`、prompt `968f0d2f5845e99b96160a654895b47f468924addf7830a57508640c45826c98`（2026-11-21 按上文命令、同一 185 文件闭包与 `--rules rules` 相对路径重跑两次实测，两次产物逐字节相同；`source.rulesDir` = `rules`）。
+- 与历史节的关系：B-20 / B-21.0–B-21.7 及 `out/review/b20-impl`、`b21-impl` 产物均为既往口径实测，按既有惯例不改写；B21.7 表内的第四代 430,974 / 1,950,594 保留为历史值。**当前口径以本节为准。**
+- 测试：2026-11-21 全量 `node --test tests/*.test.ts` 当次为 **557 总 / 555 通过 / 2 跳过**；该数字是本次运行值，会随新增用例变化，不作为长期常量引用。
