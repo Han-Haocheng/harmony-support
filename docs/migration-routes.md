@@ -35,7 +35,7 @@
 | 码 | 含义 | 触发条件 | 必须产物 |
 |---:|---|---|---|
 | 0 | 本工具执行（允许部分模块 blocked） | 至少一个模块可执行，且无 external；被 blocked 的模块写进 `verdict.blockers` 并打印 | verdict + residual + blockers |
-| 5 | 存在 external 依赖，路线交外部工具链 | 任一项目/模块路线为 external | verdict + residual + handoffPack（handoff-pack/1）+ stdout 原样打印 limits |
+| 5 | 存在 external 依赖，路线交外部工具链 | 任一项目/模块路线为 external | verdict + residual + handoffPack（handoff-pack/2，含 limits 原文）+ stdout 原样打印 limits |
 | 6 | 本次运行没有任何可执行部分（terminal，无交接） | **全部**模块均 `cannot-recover`，且无 external | verdict（`projectRoute.route="cannot-recover"` + 证据），不产交接包、不执行 |
 | 2 | 输入不合法，或无法判定 | 缺/坏输入、`low`、`ambiguous` 非空、`kind=unknown`；此时 `projectRoute.route=null` | 可无 verdict；必须带 reason，人工确认 |
 | 1 | 执行失败 | 判定完成但读写/写包/内部异常 | 错误信息 + 已落盘部分产物 |
@@ -177,7 +177,7 @@
 |---:|---|---|
 | 1 | route id / 定义 | **arkweb-host**：不迁 Web 代码，把既有 Web 资产装进系统 Web 组件，用 ArkWeb JSBridge 暴露原生能力。 |
 | 2 | 适用技术栈与 UI 范式 | HTML/JS/CSS 任意前端框架（Vue/React/原生）；宿主 ArkTS/ArkUI + `@kit.ArkWeb`；UI 范式是 Web 页面 + 原生壳。 |
-| 3 | 检测判据（源码 / APK） | 源码：前端工程 `index.html` + 构建产物 `dist/`（或 `www/`），`package.json` 无 `react-native`/`electron`；或有 `@tauri-apps/api` / `src-tauri`；或 Capacitor/Cordova 工程。APK：zip 内 `assets/public/index.html`（Capacitor）、`assets/www/**`（Cordova/Ionic）、`res/raw/**`，dex 含 `android/webkit/WebView`。 |
+| 3 | 检测判据（源码 / APK） | 源码：前端工程 `index.html` + 构建产物 `dist/`（或 `www/`），`package.json` 无 `react-native`/`electron`；或有 `@tauri-apps/api` / `src-tauri`；或 Capacitor/Cordova 工程。arkweb-host 需 ≥3 分：web 栈成立 2 分；若同时有 index.html 与 vite/webpack/rollup 构建配置再 +1（两条独立证据）；tauri 依赖 +2；capacitor/cordova 或 assets/www +2。仅 index.html 无构建器 = 2 分 → low → route=null、exit 2（规则不放宽）。APK：zip 内 `assets/public/index.html`（Capacitor）、`assets/www/**`（Cordova/Ionic）、`res/raw/**`，dex 含 `android/webkit/WebView`。样例：lx-music-rev 实测 arkweb-host / high / 5 分 / exit 5。 |
 | 4 | 前置条件 | ArkWeb 为平台内置，无需额外 SDK 组件；DevEco/HarmonyOS SDK 版本门槛未核实；需 Web 资产（源码或 dist），不强制 Android 源码。 |
 | 5 | 交接方式 | 外部：本工具无 ArkWeb 执行实现 → 交接包（资产清单 + JSBridge 骨架 + 域名/权限白名单），由 HAP 工程（DevEco/hvigor）执行；退出码 5（external，[docs/contracts/gate-exit-codes.md](contracts/gate-exit-codes.md) §2.3）。 |
 | 6 | 验收方式 | HAP 内 Web 组件加载资产，无白屏/跨域错误；`registerJavaScriptProxy`（或替代接口 `registerJavaScriptProxyEx`）/ `javaScriptProxy` 注入的对象能被页面同步调用；NDK JSBridge（如需）通。 |
@@ -243,11 +243,11 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 
 | # | 事项 | 裁决 | 落地状态 |
 |---:|---|---|---|
-| D1 | `kmp-cmp-reuse` 置信度 | 不采用 low+null 或 medium+blocking；新增注册表 `selectable`，本条设 false：已登记、文档可查，判定器不得自动选中，遇到时 `projectRoute.route=null`、requiresHuman=true、`ambiguous.candidates` 列出 | 已落地（契约 schema 2） |
-| D2 | 契约文本（`route`、`projectRoute` 对象形态、退出码 6） | 已按裁决落地；本表只引用契约、不复述字段 | 已落地（契约 schema 2 定稿） |
+| D1 | `kmp-cmp-reuse` 置信度 | 不采用 low+null 或 medium+blocking；新增注册表 `selectable`，本条设 false：已登记、文档可查，判定器不得自动选中，遇到时 `projectRoute.route=null`、requiresHuman=true、`ambiguous.candidates` 列出 | 已落地（契约 schema 3） |
+| D2 | 契约文本（`route`、`projectRoute` 对象形态、退出码 6） | 已按裁决落地；本表只引用契约、不复述字段 | 已落地（契约 schema 3 定稿） |
 | D3 | 3.7% / 80.3% / 588 行口径 | 两个口径都保留但写清分母：我们 = 闭包内 agent 可写行 15,798，本轮实测，`out/verify/` 未入库，跨环境不可复算；manual-reduction = 全仓 404,343 行 | 本表已写 |
 | D4 | [README.md](README.md) 索引 | 另开小卡处理，本卡不动 README | 待小卡 |
-| D5 | 注册表字段 | 补 `verify`（验收）与 `unverified`（未验证）为必填；映射表加 `selectable` | 已落地（schema 2），本表映射已更新 |
+| D5 | 注册表字段 | 补 `verify`（验收）与 `unverified`（未验证）为必填；映射表加 `selectable` | 已落地（schema 3），本表映射已更新 |
 
 ## 8. 证据来源与复核深度
 

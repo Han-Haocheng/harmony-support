@@ -1,8 +1,8 @@
 # 判定输出契约：stack-verdict
 
-契约版本: 2
+契约版本: 3
 
-> 2026-11-21（Lead 裁决 R1–R4/R6/R7：kind 升 schema 2、双解规则、moduleRoutes 非空、blockers、6 收窄）。依据：out/verify/report.md §2–§4、out/verify/results.json。原型 detect2.mjs 已存在；正式入口未落地。
+> 2026-11-21（Lead 裁决 R1–R4/R6/R7/C3/C4：kind 升 schema 2、双解规则、moduleRoutes 非空、blockers、6 收窄；schema 3 补 `input`/`stacks`/`scope` 与 `handoffPack.limits`）。依据：out/verify/report.md §2–§4、out/verify/results.json。原型 detect2.mjs 已存在；正式入口未落地。
 
 ## 1. 契约目的
 
@@ -19,14 +19,17 @@
 
 | 字段 | 类型 | 必填 | 语义 |
 |---|---|---|---|
-| `schemaVersion` | string | 是 | 固定 `"stack-verdict/2"` |
+| `schemaVersion` | string | 是 | 固定 `"stack-verdict/3"` |
 | `kind` | enum | 是 | `source-tree` / `apk` / `unknown`，与 stack-input 一致 |
-| `inputRef` | object | 是 | `{path, contentHash}`，指向 stack-input 产物 |
+| `inputRef` | object | 否（与 `input` 二选一，至少一个） | `{path, contentHash}`，指向 stack-input 产物 |
+| `input` | object | 否（与 `inputRef` 二选一，至少一个） | 内嵌完整 stack-input 文档（stack-input/3）；与 `inputRef` 指向同一份时必须 contentHash 一致 |
+| `stacks` | string[] | 是 | 命中的栈，与 stack-input 一致；下游用于候选与覆盖校验（C3） |
+| `scope` | object | 是 | 内嵌 stack-input.scope（resolvedBy/modules/extraRoots/excluded）；`moduleRoutes` 覆盖校验以它为准（C3） |
 | `projectRoute` | object | 是 | `{route, confidence, ambiguous: {candidates}, requiresHuman}`；`route` 可为 null |
 | `moduleRoutes` | array | 是 | **非空**；每个 in-scope 模块恰好一条（route 可为 null） |
 | `residual` | object | 是 | 转写白名单；键必须出现，见 §2.2 |
 | `blockers` | array | 是 | `{module, route, reason}`；判定为 cannot-recover 的模块；空数组 = 无阻塞模块，**不允许缺省** |
-| `handoffPack` | object\|null | 是 | `{path, schemaVersion}`；与 `residual` **不互斥** |
+| `handoffPack` | object\|null | 是 | `{path, schemaVersion, limits: string[]}`；与 `residual` **不互斥**；limits 必填非空（C4） |
 | `tiebreak` | object\|null | 是 | 决胜记录 `{ruleId, applied, chosen}` |
 | `scores` | object | 否 | 原型分值，仅供审计 |
 | `evidence` | array | 是 | 顶层证据摘要 `{type, value, ref}` |
@@ -37,6 +40,12 @@
 `projectRoute`：`{route: string|null, confidence: "high"|"medium"|"low", ambiguous: {candidates: Candidate[]}, requiresHuman: boolean}`。`Candidate` = `{route, reason}`；`ambiguous.candidates` 为空才是「无歧义」。
 
 `moduleRoutes[]`：`{module, route: string|null, confidence, ambiguous: {candidates}, requiresHuman, inheritedFromProject: boolean, evidenceRefs: string[]}`。`module` 用 scope 归一后的路径；Flutter/RN/Electron 以项目根单模块 `"."` 表示；APK 以 `"apk"` 表示；`unknown` 也必须给一条 `{module:"." , route:null}`。
+
+`input` / `inputRef`：至少一个。`input.` 内嵌完整 stack-input；`inputRef` 只给路径与 contentHash。两者同时存在时 contentHash 必须一致（同一份输入，禁止两套作用域）。
+
+`stacks` / `scope`：顶层必填，直接复制 stack-input 的 `stacks` 与 `scope`；`moduleRoutes[].module` 必须与 `scope.modules[].name` 对齐（C3）。
+
+`handoffPack.path` 有两个口径，并存是有意的：JSON 里的 `handoffPack.path` 是**相对 cwd** 的路径（机器读、可迁移）；stdout 的 `handoff-pack:` 行是**绝对路径**（人看、可直接复制）。见 handoff-pack.md §2.1（E3）。
 
 `residual`：
 
@@ -79,9 +88,20 @@
 
 ```json
 {
-  "schemaVersion": "stack-verdict/2",
+  "schemaVersion": "stack-verdict/3",
   "kind": "source-tree",
   "inputRef": { "path": "out/stack/input.json", "contentHash": "sha256:…" },
+  "stacks": ["android"],
+  "scope": {
+    "resolvedBy": "android",
+    "modules": [
+      { "name": "app", "path": "app", "exists": true },
+      { "name": "feature-x", "path": "feature-x", "exists": true },
+      { "name": "legacy", "path": "legacy", "exists": true }
+    ],
+    "extraRoots": [],
+    "excluded": []
+  },
   "projectRoute": { "route": "source-translate", "confidence": "high", "ambiguous": { "candidates": [] }, "requiresHuman": false },
   "moduleRoutes": [
     { "module": "app", "route": "source-translate", "confidence": "high", "ambiguous": { "candidates": [] },
@@ -100,7 +120,7 @@
     "reason": "默认不转写；feature-x 由外部链路执行，legacy 不可迁移，app 仅白名单成员进入"
   },
   "blockers": [ { "module": "legacy", "route": "cannot-recover", "reason": "无任何可匹配路线" } ],
-  "handoffPack": { "path": "out/handoff/handoff.json", "schemaVersion": "handoff-pack/1" },
+  "handoffPack": { "path": "out/handoff/handoff.json", "schemaVersion": "handoff-pack/2", "limits": ["本示例只演示字段形态，不代表任何真实路线的承诺。", "外部链路负责 feature-x；本工具只做 app 白名单转写。"] },
   "tiebreak": null,
   "scores": { "source-translate": 4, "recompile-flutter": 3 },
   "evidence": [
@@ -121,7 +141,7 @@
 
 ## 3. 不变约束
 
-1. `schemaVersion` 固定 `"stack-verdict/2"`；major 语义不可改。
+1. `schemaVersion` 固定 `"stack-verdict/3"`；major 语义不可改。版本号变更须同步 §2.1 与 §2.5 示例。
 2. **命名已定稿**：`projectRoute` 为对象 `{route, confidence, ambiguous, requiresHuman}`；模块层键为 `moduleRoutes[].route`（不得写 `routeId`）；转写白名单为 `residual.modules` / `residual.members`。
 3. **`moduleRoutes` 永远非空**（R3）：每个 in-scope 模块一条，route 允许 null；空数组即契约失败。唯一例外是 §2.3 第 7 条的「作用域无法解析」：此时 `moduleRoutes=[]` 且 `projectRoute.route=null`、`requiresHuman=true`、reason 为「android 作用域为空」，其它情形空数组仍判失败。
 4. `blockers` 键永远存在（可空数组）；每项必须是 `{module, route:"cannot-recover", reason}`；非空时命令行必须打印其内容，不得只写「有阻塞」。`blockers` 与 `residual` 可同时非空。
@@ -134,7 +154,10 @@
 11. `evidenceRefs` 必须能定位到 file:line 或产物路径；禁止不可复算的引用。
 12. `confidence` 由判定器计算，调用方不得覆盖。
 13. `selectable=false` 的路线只能出现在 `ambiguous.candidates`，不得出现在 route 字段（Lead 裁决 #8）。
-14. 版本规则：删/改字段、改枚举、改 §2.3/§2.4 语义 ⇒ major；只新增可选字段 ⇒ minor 并登记。
+14. `input` 与 `inputRef` 至少一个；两者都给时必须 contentHash 一致（C3）。
+15. `stacks` 与 `scope` 永远必填，且必须与 `input`/`inputRef` 指向的 stack-input 一致（C3）。
+16. `handoffPack` 非 null 时必含 `limits: string[]`（必填非空），内容与包内 `limits[].text` 逐条一致（C4）。
+17. 版本规则：删/改字段、改枚举、改 §2.3/§2.4 语义 ⇒ major；只新增可选字段 ⇒ minor 并登记。
 
 ## 4. 校验方式
 
@@ -143,10 +166,12 @@
 3. `jq -e '([.projectRoute] + .moduleRoutes) | all(if ((.confidence=="low") or ((.ambiguous.candidates|length)>0)) then (.route==null and .requiresHuman==true) else true end)' v.json
 4. `jq -e 'if .projectRoute.route==null then ([.moduleRoutes[].route]|all(.==null)) else true end' v.json
 5. route 闭包：`.projectRoute.route?, .moduleRoutes[].route?` 去 null 后必须是注册表 8 个 id 的子集。
-6. 模块覆盖：`moduleRoutes[].module` 集合与 `input.scope.modules[].name` 集合相等；多出或缺失都报错（作用域无法解析时两侧同时为空，且 verdict 必须 `route=null` + `requiresHuman=true`）。
+6. 模块覆盖：`moduleRoutes[].module` 集合与 `scope.modules[].name` 集合相等；多出或缺失都报错（作用域无法解析时两侧同时为空，且 verdict 必须 `route=null` + `requiresHuman=true`）。
 7. 双解：`kind=="unknown"` ⇒ `projectRoute.route==null` 且 exit 2；非 unknown（`source-tree`/`apk` 均有输入证据）且全部 route=cannot-recover 且无 external ⇒ exit 6；部分可执行 ⇒ exit 0 且 `blockers` 非空时必须出现在 stdout。
 8. 6 的守卫：exit 6 时，`blockers.length` 必须等于 `moduleRoutes.length`，且每项 route 均为 `cannot-recover`。
 9. 回归夹具：vendored 陷阱（不得出 kmp）、hybrid 2v2（ambiguous + route null）、Flutter 指纹（recompile-flutter）、空目录（unknown + exit 2）、全 blocked（exit 6）、部分可做（exit 0 + blockers 打印）。
+10. `jq -e 'has("stacks") and has("scope") and (has("input") or has("inputRef"))' v.json`（C3）。
+11. `jq -e 'if .handoffPack != null then ((.handoffPack.limits|type=="array") and ((.handoffPack.limits|length)>0)) else true end' v.json`；并把每条 limit 与 handoff.json 的 `limits[].text` 逐条比对（C4）。
 
 ## 5. 已知未覆盖
 
@@ -159,3 +184,4 @@
 7. 没有 JSON Schema 文件落地；§4 的断言需在实现时转成测试。
 8. kmp 两级路线的「UI 是否也可复用」量化判据未定义（report.md:54b）。
 9. 命名以本契约为准；docs/migration-routes.md 的路线记录需改用同一对象形态（`projectRoute.route=null`；不得把整个 `projectRoute` 置 null）。
+10. **`input` 内嵌与 `inputRef` 的一致性未实现**：契约要求 contentHash 一致，但当前实现只写 `inputRef`（C3）；两者并存时的产物比对需补测试。

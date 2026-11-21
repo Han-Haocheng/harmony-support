@@ -1,8 +1,8 @@
 # 路线注册表契约：migration-route
 
-契约版本: 1
+契约版本: 2
 
-> 2026-11-21（Lead 裁决 R1/R2/R6/R7/R8：kind 与栈解耦、cannot-recover 改为「kind≠unknown 且无路线可匹配」、6 收窄、补 schemaVersion、数字补来源）。注册表 schemaVersion: `migration-route/1`（所有条目共享，缺省即失败）。依据：out/verify/report.md §1、§2、§6；docs/migration-routes.md §4/§8。
+> 2026-11-21（Lead 裁决 R1/R2/R6/R7/R8/E1/E4：kind 与栈解耦、cannot-recover 改为「kind≠unknown 且无路线可匹配」、6 收窄、补 schemaVersion、数字补来源；preconditions 增加必填 `passCriteria`；新增 `--routes` 运行时说明）。注册表 schemaVersion: `migration-route/2`（所有条目共享，缺省即失败）。依据：out/verify/report.md §1、§2、§6；docs/migration-routes.md §4/§8。
 
 ## 1. 契约目的
 
@@ -22,7 +22,7 @@
 | `detect.source` | array | 是 | `{id, check, evidenceRefs[]}`；源码形态判据 |
 | `detect.apk` | array | 是 | 同上，但只允许用 zip 条目名；不可判时为 `[]` |
 | `detect.apkUnavailableReason` | string | `apk=[]` 时必填 | 为什么 APK 侧不可判 |
-| `preconditions` | array | 是（≥1） | `{id, check, blocking}`；blocking=true 表示未满足就不得执行 |
+| `preconditions` | array | 是（≥1） | `{id, check, passCriteria, blocking}`；`passCriteria` 必填，说明「怎样算满足」，与 handoff-pack 的 `preconditions[].passCriteria` 字段对齐（E1）；blocking=true 表示未满足就不得执行 |
 | `handoff` | object | 是 | `{kind: "internal"\|"external"\|"none", exitCode: 0\|5\|6, packSchema?, steps[]}`；none 仅用于 cannot-recover（终局） |
 | `verify` | string[] | 是（≥1） | 这条路线「算成功」的判定方式（命令或产物）；缺它即 schema 失败 |
 | `unverified` | string[] | 是（可空） | 明确未验证的事项；空数组 = 无已知未验证项，**键不允许缺省** |
@@ -78,13 +78,13 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
     "apkUnavailableReason": "KMP 元数据不在 APK 内，APK 形态不可判（out/verify/report.md:12）"
   },
   "preconditions": [
-    { "id": "include-reachable", "check": "模块在 settings include 闭包内（作用域规则见 stack-input.md）", "blocking": true },
-    { "id": "cmp-harmony-target", "check": "CMP 存在可用的 HarmonyOS target（尚未核实，report.md:54c）", "blocking": true }
+    { "id": "include-reachable", "check": "模块在 settings include 闭包内（作用域规则见 stack-input.md）", "passCriteria": "该模块出现在 settings include，且目录存在", "blocking": true },
+    { "id": "cmp-harmony-target", "check": "CMP 存在可用的 HarmonyOS target（尚未核实，report.md:54c）", "passCriteria": "有一手构建记录能编出 OHOS target", "blocking": true }
   ],
   "handoff": {
     "kind": "external",
     "exitCode": 5,
-    "packSchema": "handoff-pack/1",
+    "packSchema": "handoff-pack/2",
     "steps": [
       { "order": 1, "title": "核实 CMP 的 HarmonyOS target 现状", "successCriteria": "有可引用的官方/生态证据；否则退回 kmp-logic-reuse" },
       { "order": 2, "title": "构建 commonMain 逻辑（不含 UI）", "successCriteria": "逻辑层可编译并可被 Harmony 侧调用" },
@@ -109,7 +109,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 | handoff.kind | exitCode | 含义 |
 |---|---|---|
 | `internal` | 0 | 本工具执行转写/移植 |
-| `external` | 5 | 外部工具链执行；必须同时产出 handoff-pack |
+| `external` | 5 | 外部工具链执行；必须同时产出 handoff-pack/2（含 `limits` 原文与 `blocked`） |
 | `none` | 6 | 已判定但不可迁移（terminal）；**仅当整体无任何可执行部分**时总码才为 6（部分可做 → 0 + blockers）；不给交接包，只给原因与阻塞项；必须 requiresHuman=true（R6/R10） |
 
 绑定是双向的：gate-exit-codes.md 的 0/5/6 语义由本表决定；internal 返回 0、external 返回 5、none 返回 6，不允许互换。
@@ -122,9 +122,15 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 - `kmp-cmp-reuse` 当前为 `false`，解除条件：拿到一手构建记录（能编出 OHOS target），写进 `evidence`，`verificationDepth` 至少 `full-read`，并更新 `lastVerified`。
 - 其余 7 条当前为 `true`；`selectable` 只表示「证据够不够自动裁决」，不表示证据等级是 official/ecosystem。
 
+### 2.6 运行时注册表选择（--routes，E4）
+
+- `--routes <path>` 允许指定替代注册表（用于验证与实验）；除结构校验与契约绑定校验（id 集合、handoff.exitCode、limits 非空、verify 非空、passCriteria 非空等）外，不做语义校验。
+- 缺省必须读仓库内 `rules/migration-routes.json`；文件缺失时 exit 1（`E_ROUTES_REGISTRY`），不得静默回退到内置表或空表。
+- 替代注册表同样受本契约约束：缺字段、错绑定按结构校验失败处理（exit 1），不是 exit 2。
+
 ## 3. 不变约束
 
-1. **id 集合在 v1 固定为上述 8 个。** 新增、删除、改名都必须升 major（`migration-route/2`）并同步 gate-exit-codes.md 的 0/5/6 归属。
+1. **id 集合在 v1 固定为上述 8 个。** 新增、删除、改名都必须升 major（下一版 `migration-route/3`）并同步 gate-exit-codes.md 的 0/5/6 归属。
 2. **limits 永远非空**，且单条 text 是单行、可原样打印；删除某条 limit 属于语义变更，必须升 major。
 3. `detect` 的每条 check 必须机械可判；禁止写入「看起来像 KMP」这类需要模型判断的描述（report.md:8）。
 4. `evidenceLevel` 为 official/ecosystem/community 时，必须同时给 `verificationDepth`、外部 URL 与 `lastVerified`；entry-level 证据不得描述为「已验证可用」。self 的 `evidence` 必须指向仓库内产物。`verificationDepth` 的条件是「evidenceLevel≠self 时必填，字段名永久不可删」（R7）。
@@ -148,6 +154,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 9. `verify` 非空、`unverified` 键存在（可为空数组）、`selectable` 为布尔。
 10. `kmp-cmp-reuse.selectable === false` 且其 `unverified` 非空（CMP target 必须列进未验证）。
 11. `selectable=false` 的 id 不得出现在任何 verdict 的 `route`；出现在 `ambiguous.candidates` 才算合规。
+12. `preconditions` 每项必须有非空 `passCriteria`，且不得与 `check` 全文相同（同义重复即失败）；与 handoff-pack 的 `preconditions[].passCriteria` 对齐（E1）。**重复判定为逐字符比较，不做空白/标点归一化；同义改写需人工审（F2）。**
 
 ## 5. 已知未覆盖
 
@@ -162,3 +169,15 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 9. **与 docs/migration-routes.md 的关系已定**：该文件是「路线表」，证据级别取自它的 §4/§8；字段命名以 stack-verdict.md 为准（Lead 裁决 #2：`projectRoute{route,...}`、`moduleRoutes[].route`、`residual.modules|members`），该文件作者负责对齐，本契约不再保留待裁决项；两文件 id 集合必须一致。
 10. **证据只到「条目级」**：gitcode / gitee / npm / 华为文档均为 Lead 提供或搜索摘要，未直连、未跑工具链（docs/migration-routes.md:8、§8）；official/ecosystem 在本契约里不等于「本地可复现」。
 11. **R8 数字来源**：Electron 支持率 1,294 条 / 66 模块 / 998 支持 / 77.1% 来自 out/refs-electron-ohos（api-index.md、api-modules.md、README.md，2026-11-21），条目级复核见 docs/migration-routes.md:168；「22 文件基线」指 legado 闭包 22 文件（docs/case-runner.md:195、docs/tooling-backlog.md:68），本轮未重跑。上述数字不在本注册表字段内，只在本条登记来源。
+12. **`passCriteria` 重复判定是逐字符比较**（F2）：只有与 `check` 完全相同的字符串会被机械拦下；只差空白、标点或同义改写的重复不会被发现，需人工审。
+
+## 变更记录
+
+| 契约版本 | 日期 | 变更 | 升版 |
+|---|---|---|---|
+| 1 | 2026-11-21 | 初版 8 条路线（id/title/detect/preconditions/handoff/limits/evidenceLevel/lastVerified） | — |
+| 1（v1.1） | 2026-11-21 | 补 `verify`/`unverified`/`selectable`/`verificationDepth`；cannot-recover 终局码 6；命名定稿（Lead #1/#2/#6/#8） | 否（新增字段，minor） |
+| 1（v1.2） | 2026-11-21 | kind 与栈解耦说明；cannot-recover 判据改为「kind≠unknown 且无路线可匹配」；6 收窄；补 schemaVersion 与数字来源（R1/R2/R6/R7/R8） | 否（字段未变，minor） |
+| 1（v1.2） | 2026-11-21 | `packSchema` 引用随 handoff-pack/2 更新，字段未变，不升版；避免后人误以为漏升 | **否（明确不升版）** |
+| 2 | 2026-11-21 | `preconditions[]` 增加必填 `passCriteria`（E1）；新增 §2.6 `--routes` 运行时说明与 `E_ROUTES_REGISTRY`（E4） | **是（必填字段新增，破坏性，升 2）** |
+| 2（v2.1） | 2026-11-21 | 明确 `passCriteria` 与 `check` 的重复判定为逐字符比较，不做归一化；同义改写需人工审（F2） | 否（校验说明澄清，非字段变更） |
