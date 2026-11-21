@@ -9,7 +9,8 @@
  * - 可复跑：同样的参数得到同样的阶段顺序 / 状态 / 摘要；日志与报告路径稳定。
  *
  * 退出码：0 = 没有 FAIL 且没有 SKIP（PASS / WARN 都算通过；WARN 只告警）；
- *         1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误。
+ *         1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误或栈判定无法判定输入类型；
+ *         5 = 栈判定存在 external 路线（拒绝转写，交外部链路）；6 = 栈判定无任何可执行部分。
  */
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -53,6 +54,9 @@ const HVIGOR_BIN = '@ohos/hvigor/bin/hvigor.js';
 const EXIT_PASS = 0;
 const EXIT_FAIL = 1;
 const EXIT_USAGE = 2;
+/** L1 栈判定闸门的退出码（与 src/inventory/detect-stack.ts / gate-exit-codes.md 对齐） */
+const EXIT_STACK_EXTERNAL = 5;
+const EXIT_STACK_TERMINAL = 6;
 
 const USAGE = [
   '用法：',
@@ -80,13 +84,23 @@ const USAGE = [
   '  device    真机 device-test（仅 --device <ip:port> 时启用）：无 --signed-hap → check-only；',
   '            有 --signed-hap → install+launch+screenshot（install 需要 --bundle）',
   '',
+  '前置闸门（L1 栈判定，fail-closed；默认开启）：',
+  '  跑任何阶段前先 import src/inventory/detect-stack.ts 的判定逻辑（进程内，不 spawn 子进程）；',
+  '  判定输入解析顺序：--stack-input（覆盖，可判 APK 或另一工程树） > --src（默认）；两者都',
+  '  没有 → 输入不合法 exit 2；只有 exit 0（本工具执行）才继续原有阶段：',
+  '    exit 2  无法判定输入类型 → port exit 2，打印 requiresHuman 与 candidates',
+  '    exit 5  存在 external 路线 → 拒绝执行转写阶段，打印 route/limits/handoff 路径，port exit 5',
+  '    exit 6  本次无任何可执行部分 → 拒绝执行，port exit 6',
+  '',
   '输出：',
   '  每个阶段一行：PASS/WARN/FAIL/SKIP + 关键数字 + 日志路径；日志默认写 out/logs/<stage>.log',
   '  报告 JSON 默认写 out/port-report.json；加 --json 时把同一份 JSON 打到 stdout',
   '  状态口径：PASS/WARN 都算通过（WARN 只告警）；SKIP 不算通过；WARN 不会阻断后续阶段',
   '  默认遇到 FAIL 立即停止；--continue 继续跑后续阶段',
   '',
-  '退出码：0 = 没有 FAIL 且没有 SKIP（PASS/WARN 通过）；1 = 任一 FAIL 或 SKIP；2 = 用法错误',
+  '退出码：0 = 没有 FAIL 且没有 SKIP（PASS/WARN 通过）；1 = 任一 FAIL 或 SKIP；',
+  '        2 = 用法错误，或栈判定无法判定输入类型；5 = 栈判定有 external 路线（拒绝转写）；',
+  '        6 = 栈判定本次无任何可执行部分（拒绝执行）',
   '',
   '可选扩展（原契约之外，均为可选）：',
   '  --logs <dir>          日志目录（默认 out/logs）',
@@ -99,6 +113,8 @@ const USAGE = [
   '  --allow-residuals     adapt 允许 residual>0 仍 PASS（默认传 --fail-on-residual：残留即 FAIL）',
   '  --no-ets              adapt 输出保持 .ts（默认给 adapt-arkts 传 --ets）',
   '  --strict-diff         diff 阶段把 WARN（needs-review>0）视为 FAIL',
+  '  --stack-input <dir|apk> 覆盖栈判定的输入（默认判 --src；用于判 APK 或另一工程树）',
+  '  --skip-stack-gate     显式跳过栈判定闸门（仅用于调试；默认必须开启）',
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
   '  --fidelity-key <name> 透传 verify-fidelity 的 --key（场景键字段；默认 scenario）',
   '  --fidelity-items <name> 透传 verify-fidelity 的 --items（逐项比较数组字段；默认 pages）',
@@ -153,6 +169,10 @@ interface Ctx {
   adaptSrc: string | null;
   allowResiduals: boolean;
   strictDiff: boolean;
+  /** 前置栈判定闸门的覆盖输入（--stack-input；null = 用 --src 作为判定输入） */
+  stackInput: string | null;
+  /** --skip-stack-gate：显式跳过栈判定闸门（仅调试；默认必须开启） */
+  skipStackGate: boolean;
   replayOut: string;
   adaptReport: string;
   /** lint/reach FAIL 时自动跑 explain-errors（默认 true；--no-explain 关闭） */
@@ -223,11 +243,11 @@ const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
   'explain-max', 'device', 'signed-hap', 'bundle', 'ability', 'hdc', 'device-timeout', 'arkts-fix-out',
-  'fidelity-key', 'fidelity-items', 'fidelity-field', 'transcribe-out',
+  'fidelity-key', 'fidelity-items', 'fidelity-field', 'transcribe-out', 'stack-input',
 ]);
 const BOOL_OPTS = new Set([
   'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain',
-  'autofix', 'no-autofix', 'transcribe-pack', 'help',
+  'autofix', 'no-autofix', 'transcribe-pack', 'skip-stack-gate', 'help',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1462,10 +1482,177 @@ function writeReport(reportPath: string, report: unknown): void {
 }
 
 // ---------------------------------------------------------------------------
+// 前置闸门：L1 栈判定（fail-closed；契约 docs/contracts/gate-exit-codes.md）
+//
+// 只在入口处判定一次：import 判定器的函数（不 fork 子进程），用 0/2/5/6 决定是否
+// 允许进入阶段编排。route 非 0 时后续阶段一律不跑，退出码原样透出。
+// 判定输入由 --stack-input 显式给出：不给就没有可判对象（闸门不执行，打印说明）；
+// 给了就必须判定通过（0），2/5/6 一律拒绝。
+// ---------------------------------------------------------------------------
+
+interface StackGateOutcome {
+  enabled: boolean;
+  skipped: boolean;
+  exitCode: number | null;
+  pass: boolean;
+  /** 人类摘要行：通过时进 stdout 摘要，失败时逐行进 stderr */
+  lines: string[];
+  /** 报告 JSON 的 stackGate 字段（仅闸门真正执行时写入） */
+  summary: Record<string, unknown>;
+}
+
+function gateWrite(path: string, content: string): string | null {
+  try {
+    writeFileSync(path, content, 'utf8');
+    return null;
+  } catch (error) {
+    return errorMessage(error);
+  }
+}
+
+function gateCandidateNames(verdict: {
+  projectRoute: { ambiguous: { candidates: Array<{ route: string }> } };
+  moduleRoutes: Array<{ ambiguous: { candidates: Array<{ route: string }> } }>;
+}): string[] {
+  const names: string[] = [];
+  for (const candidate of verdict.projectRoute.ambiguous.candidates) names.push(candidate.route);
+  for (const moduleRoute of verdict.moduleRoutes) {
+    for (const candidate of moduleRoute.ambiguous.candidates) names.push(candidate.route);
+  }
+  return [...new Set(names)];
+}
+
+async function runStackGate(ctx: Ctx): Promise<StackGateOutcome> {
+  const skipNote = '已跳过栈判定闸门（--skip-stack-gate，仅用于调试；默认必须开启）';
+  if (ctx.skipStackGate) {
+    console.error('port: ' + skipNote);
+    return { enabled: false, skipped: true, exitCode: null, pass: true, lines: [skipNote], summary: { enabled: false, skipped: true, reason: skipNote } };
+  }
+  // 判定输入解析顺序（Lead 裁决 2026-11-21）：
+  //   --stack-input（可选覆盖：判 APK 或另一个工程树） > --src（默认） > 都没有 = 输入不合法 → exit 2。
+  // 默认判 --src 是为了让闸门默认生效：忘记传参不能变成「闸门未执行」的静默绕过。
+  const overrideRaw = ctx.stackInput;
+  const srcRaw = opt(ctx, 'src');
+  const inputRaw = overrideRaw ?? srcRaw;
+  const inputSource = overrideRaw !== null ? '--stack-input' : '--src';
+  if (inputRaw === null) {
+    const lines = ['栈判定失败：输入不合法（exit 2），缺少 --src/--stack-input，无法判定输入类型'];
+    for (const line of lines) console.error('port: ' + line);
+    return {
+      enabled: true,
+      skipped: false,
+      exitCode: EXIT_USAGE,
+      pass: false,
+      lines,
+      summary: { enabled: true, skipped: false, pass: false, root: null, exitCode: EXIT_USAGE, inputSource: null, reason: '缺少 --src/--stack-input' },
+    };
+  }
+  const rootAbs = resolve(ctx.cwd, inputRaw);
+  let detectModule: typeof import('../inventory/detect-stack.ts');
+  try {
+    detectModule = await import('../inventory/detect-stack.ts');
+  } catch (error) {
+    const reason = '无法加载判定器 src/inventory/detect-stack.ts：' + errorMessage(error);
+    console.error('port: 栈判定失败（fail-closed）：' + reason);
+    return {
+      enabled: true,
+      skipped: false,
+      exitCode: EXIT_FAIL,
+      pass: false,
+      lines: ['栈判定失败（fail-closed）：' + reason],
+      summary: { enabled: true, skipped: false, pass: false, root: inputRaw, inputSource, exitCode: EXIT_FAIL, reason },
+    };
+  }
+  const result = detectModule.detectStack({ root: rootAbs });
+  const stackDir = join(ctx.logsDir, 'stack');
+  const persisted = detectModule.persistResult(result, stackDir);
+  // 判定完成但写产物失败：按 gate-exit-codes §2.4 的 1 处理（同样 fail-closed）
+  const exitCode = persisted.error !== null ? EXIT_FAIL : result.exitCode;
+  const pass = exitCode === 0;
+  const verdict = result.verdict;
+  const human = verdict === null ? result.human : detectModule.humanSummary(verdict, result.exitCode, result.handoff);
+  const logPath = join(ctx.logsDir, 'stack-gate.log');
+  const logBody = [
+    '# apk2hap 前置闸门: 栈判定（L1 detect-stack）',
+    '# 输入: ' + rootAbs,
+    '# 退出码: ' + exitCode,
+    '',
+    human,
+  ].join('\n');
+  const logError = gateWrite(logPath, logBody.endsWith('\n') ? logBody : logBody + '\n');
+
+  const candidates = verdict === null ? [] : gateCandidateNames(verdict);
+  const handoffRel = verdict !== null && verdict.handoffPack !== null ? verdict.handoffPack.path : null;
+  const handoffAbs = handoffRel === null ? null : (isAbsolute(handoffRel) ? handoffRel : resolve(ctx.cwd, handoffRel));
+
+  const lines: string[] = [];
+  if (exitCode === 0) {
+    const route = verdict === null ? '?' : String(verdict.projectRoute.route);
+    const confidence = verdict === null ? '?' : verdict.projectRoute.confidence;
+    const kind = verdict === null ? '?' : verdict.kind;
+    lines.push('栈判定通过：route=' + route + '（kind=' + kind + '，confidence=' + confidence + '，输入=' + rootAbs + '）');
+  } else if (exitCode === 2) {
+    lines.push('栈判定失败：无法判定输入类型（exit 2）');
+    lines.push('  requiresHuman: ' + (verdict === null ? 'true' : String(verdict.projectRoute.requiresHuman)));
+    lines.push('  candidates: ' + (candidates.length > 0 ? candidates.join(', ') : '(none)'));
+    if (result.rejection !== null) lines.push('  原因: ' + result.rejection.code + ' — ' + result.rejection.message);
+    else if (verdict !== null) lines.push('  原因: projectRoute.route=null（confidence=' + verdict.projectRoute.confidence + '）');
+    lines.push('  判定产物: ' + relPath(ctx, logPath));
+  } else if (exitCode === EXIT_STACK_EXTERNAL) {
+    lines.push('栈判定失败：存在 external 路线（exit 5），port 拒绝执行转写阶段');
+    lines.push('  route: ' + (result.handoff === null ? '(unknown)' : result.handoff.route.id));
+    lines.push('  handoff-pack: ' + (handoffAbs === null ? '(未写入)' : handoffAbs));
+    for (const limit of (result.handoff === null ? [] : result.handoff.limits.slice(0, 3))) {
+      lines.push('  limits: ' + limit.text);
+    }
+    lines.push('  判定产物: ' + relPath(ctx, logPath));
+  } else if (exitCode === EXIT_STACK_TERMINAL) {
+    lines.push('栈判定失败：本次无任何可迁移部分（exit 6），port 拒绝执行');
+    for (const blocker of (verdict === null ? [] : verdict.blockers)) {
+      lines.push('  blocker: ' + blocker.module + ' — ' + blocker.reason);
+    }
+    lines.push('  判定产物: ' + relPath(ctx, logPath));
+  } else {
+    lines.push('栈判定失败：判定器执行失败（exit ' + exitCode + '）' +
+      (result.failure === null ? '' : '：' + result.failure.code + ' — ' + result.failure.message) +
+      (persisted.error === null ? '' : '；写产物失败：' + persisted.error));
+  }
+
+  const summary: Record<string, unknown> = {
+    enabled: true,
+    skipped: false,
+    pass,
+    root: relPath(ctx, rootAbs),
+    inputSource,
+    exitCode,
+    kind: verdict === null ? null : verdict.kind,
+    route: verdict === null ? null : verdict.projectRoute.route,
+    confidence: verdict === null ? null : verdict.projectRoute.confidence,
+    requiresHuman: verdict === null ? null : verdict.projectRoute.requiresHuman,
+    candidates,
+    blockers: verdict === null ? [] : verdict.blockers.map((blocker) => blocker.module),
+    handoffPath: handoffAbs === null ? null : relPath(ctx, handoffAbs),
+    verdictPath: verdict === null ? null : relPath(ctx, join(stackDir, 'verdict.json')),
+    logPath: relPath(ctx, logPath),
+  };
+  if (result.rejection !== null) summary.rejection = result.rejection.code;
+  if (result.failure !== null) summary.failure = result.failure.code;
+  if (logError !== null) summary.logError = logError;
+  const jsonPath = join(ctx.logsDir, 'stack-gate.json');
+  const jsonError = gateWrite(jsonPath, JSON.stringify(summary, null, 2) + '\n');
+  if (jsonError !== null) console.error('port: 无法写入 ' + jsonPath + '：' + jsonError);
+  if (!pass) {
+    for (const line of lines) console.error('port: ' + line);
+    console.error('port: 栈判定闸门 fail-closed：后续阶段一律不执行');
+  }
+  return { enabled: true, skipped: false, exitCode, pass, lines, summary };
+}
+
+// ---------------------------------------------------------------------------
 // 入口
 // ---------------------------------------------------------------------------
 
-function main(): void {
+async function main(): Promise<void> {
   const raw = parseCliArgs(process.argv.slice(2));
   if (raw.help) {
     console.log(USAGE);
@@ -1600,6 +1787,8 @@ function main(): void {
     adaptSrc,
     allowResiduals: raw['allow-residuals'] === true,
     strictDiff: raw['strict-diff'] === true,
+    stackInput: optional(raw, 'stack-input'),
+    skipStackGate: raw['skip-stack-gate'] === true,
     replayOut: join(logsDir, 'fidelity-replay.json'),
     adaptReport: join(logsDir, 'adapt-report.json'),
     explain,
@@ -1617,6 +1806,17 @@ function main(): void {
     hdc,
     deviceTimeoutMs,
   };
+
+  // 前置闸门（fail-closed）：栈判定不通过就不进入任何阶段；--skip-stack-gate 仅调试用。
+  const stackGate = await runStackGate(ctx);
+  if (stackGate.enabled && !stackGate.pass) {
+    const gateExit = stackGate.exitCode ?? EXIT_FAIL;
+    const gateReport = buildReport(ctx, [], [...stages], true);
+    (gateReport as Record<string, unknown>).stackGate = stackGate.summary;
+    writeReport(reportPath, gateReport);
+    console.error('port: 栈判定未通过（exit ' + gateExit + '），未执行任何阶段；报告：' + relPath(ctx, reportPath));
+    process.exit(gateExit);
+  }
 
   const results: StageResult[] = [];
   const remaining: StageName[] = [];
@@ -1640,6 +1840,9 @@ function main(): void {
   }
 
   const report = buildReport(ctx, results, remaining, stoppedEarly);
+  if (stackGate.enabled) {
+    (report as Record<string, unknown>).stackGate = stackGate.summary;
+  }
   if (transcription !== null) {
     (report as Record<string, unknown>).transcription = transcription;
   }
@@ -1653,6 +1856,7 @@ function main(): void {
     summaryLines.push(
       'apk2hap 门禁  stages=' + stages.join(',') + '  cwd=' + cwd,
     );
+    if (stackGate.lines.length > 0) summaryLines.push(stackGate.lines[0]);
     for (const result of results) {
       summaryLines.push(formatStageLine(result));
       if (result.extraLines !== undefined) {
@@ -1676,4 +1880,4 @@ function main(): void {
   process.exit(report.pass ? EXIT_PASS : EXIT_FAIL);
 }
 
-main();
+await main();

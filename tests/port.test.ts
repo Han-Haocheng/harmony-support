@@ -28,7 +28,9 @@ function makeTmp(t: TestHooks, prefix = 'apk2hap-port-'): string {
 }
 
 function runPort(args: string[], cwd: string, scriptPath = portPath): RunResult {
-  const res = spawnSync(process.execPath, [scriptPath, ...args], { cwd, encoding: 'utf8' });
+  // 本文件所有用例只验证阶段编排（假子工具），不测 L1 栈判定：闸门默认判 --src 会把这里的
+  // 临时 TS 目录判成 unknown 并 exit 2，故统一显式跳过；栈判定契约见 port-stack-gate.test.ts。
+  const res = spawnSync(process.execPath, [scriptPath, ...args, '--skip-stack-gate'], { cwd, encoding: 'utf8' });
   return {
     code: res.status,
     stdout: res.stdout ?? '',
