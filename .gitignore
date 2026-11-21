@@ -18,3 +18,6 @@ cases/legado/ts/
 
 # 本地 AI 工具配置，不入库
 .claude/
+
+# 本地交接草稿，不入库（按 2026-11-11 起的既定口径）
+docs/handoff-2026-11-11.md
