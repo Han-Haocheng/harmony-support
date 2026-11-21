@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "migration-route/2",
+  "schemaVersion": "migration-route/3",
   "routes": [
     {
       "id": "source-translate",
@@ -878,6 +878,305 @@
         "https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-basic-components-web-webcontroller",
         "docs/contracts/gate-exit-codes.md",
         "out/verify/report.md:16"
+      ]
+    },
+    {
+      "id": "recompile-cordova",
+      "title": "Cordova 工程重编译（hcordova + ohos 平台）",
+      "detect": {
+        "source": [
+          {
+            "id": "cordova-project",
+            "check": "工程根含 config.xml 与 www/，且 package.json 声明 cordova（hcordova create 产物形态）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Cordova/cordova-openharmony"
+            ]
+          },
+          {
+            "id": "ohos-plugin-set",
+            "check": "插件依赖里有 @cordova-ohos/* 鸿蒙化版本（未鸿蒙化的原版插件不能直接用）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Cordova"
+            ]
+          },
+          {
+            "id": "not-pure-static",
+            "check": "不是纯静态 web 资产：存在原生桥插件调用或 cordova.js 运行时（纯静态走 arkweb-host）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Cordova/cordova-openharmony"
+            ]
+          }
+        ],
+        "apk": [
+          {
+            "id": "cordova-js-runtime",
+            "check": "zip 内 assets/www/cordova.js 或 cordova_plugins.js 存在（Cordova 运行时随包）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Cordova/cordova-openharmony"
+            ]
+          },
+          {
+            "id": "webview-shell",
+            "check": "zip 内 assets/www/index.html 存在，且 dex 含 android/webkit/WebView（WebView 托管 + 原生桥，不是纯静态托管）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Cordova/cordova-openharmony"
+            ]
+          }
+        ]
+      },
+      "preconditions": [
+        {
+          "id": "hcordova-toolchain",
+          "check": "hcordova 1.0.7（对标 cordova 13.0.0）可用，Node >= 16（推荐 18）",
+          "passCriteria": "hcordova --version 报 1.0.7，node -v 报 Major >= 16（推荐 18），三条命令能创建工程",
+          "blocking": true
+        },
+        {
+          "id": "sdk-and-deveco",
+          "check": "OpenHarmony SDK API12+ 与 DevEco Studio 5.0+",
+          "passCriteria": "DevEco 读到 SDK API >= 12 且 DevEco 版本 >= 5.0，能打开生成的 ohos 工程",
+          "blocking": true
+        },
+        {
+          "id": "openssl-integration",
+          "check": "编译前必须手工集成 openssl，否则链接失败",
+          "passCriteria": "DevEco 工程内已引入 openssl 产物并通过一次链接（未集成时在链接阶段报错即不满足）",
+          "blocking": true
+        },
+        {
+          "id": "ohos-platform-added",
+          "check": "已执行 hcordova platform add ohos，工程内有 ohos 平台目录",
+          "passCriteria": "hcordova platform add ohos 成功且生成 ohos 工程目录，可被 DevEco 导入",
+          "blocking": true
+        }
+      ],
+      "handoff": {
+        "kind": "external",
+        "exitCode": 5,
+        "packSchema": "handoff-pack/2",
+        "steps": [
+          {
+            "order": 1,
+            "title": "交付组织与版本：https://gitcode.com/CPF-Cordova（82 仓库 = 77 插件 + 5 基建）；框架 npm @cordova-ohos/ohos 14.0.2（基于 cordova-android 14.0.1），CLI hcordova 1.0.7",
+            "successCriteria": "交接包写明组织、框架 npm 包名与版本、CLI 版本"
+          },
+          {
+            "order": 2,
+            "title": "按命令链执行：hcordova create / hcordova platform add ohos / hcordova plugin add cordova-plugin-xxx --platform ohos",
+            "successCriteria": "三条命令按序成功，插件替换为 @cordova-ohos/* 鸿蒙化版本"
+          },
+          {
+            "order": 3,
+            "title": "CLI 没有 build/run：由 DevEco 编译签名出 HAP",
+            "successCriteria": "DevEco 产出 entry-default-signed.hap"
+          }
+        ]
+      },
+      "verify": [
+        "DevEco 编译出 entry-default-signed.hap，且真机启动成功（不承诺像素等价）",
+        "页面从 rawfile/www 加载：index.html + cordova.js + cordova_plugins.js 齐备，无白屏",
+        "已鸿蒙化插件（@cordova-ohos/*）的 JS 调用在真机返回成功"
+      ],
+      "unverified": [
+        "77 个鸿蒙化插件之外的插件能否自动迁移未验证",
+        "openssl 集成的具体步骤与版本未在本仓库复现",
+        "hcordova 1.0.7 对标 cordova 13.0.0 的 CLI 参数差异未逐条核对",
+        "p12 客户端证书与 iframe 三方 cookie 场景未真机验证"
+      ],
+      "limits": [
+        {
+          "id": "plugins-ohos-only",
+          "text": "原生能力只认已鸿蒙化插件（@cordova-ohos/*，77 个），未鸿蒙化的原版插件不能直接用，其余必须自写 ArkTS/C++ 插件。"
+        },
+        {
+          "id": "rawfile-www",
+          "text": "h5 资源必须落到 entry/src/main/resources/rawfile/www，且 index.html + cordova.js/cordova_plugins.js 齐备。"
+        },
+        {
+          "id": "virtual-domain",
+          "text": "rawfile 不能用 file://，必须用虚拟域 https://www.example.com。"
+        },
+        {
+          "id": "no-dynamic-webattr",
+          "text": "WebAttribute 动态属性设置不支持（抛 Method not implemented）。"
+        },
+        {
+          "id": "cert-and-cookie",
+          "text": "p12 客户端证书不支持别名；iframe 三方 cookie 需 SameSite=None;Secure。"
+        },
+        {
+          "id": "version-mismatch",
+          "text": "版本错位风险：插件 engines 声明 @cordova-ohos/ohos>=2.0.0，而框架已 14.0.2，未做兼容性验证。"
+        },
+        {
+          "id": "no-cli-build",
+          "text": "CLI 没有 build/run，必须用 DevEco 编译签名出 HAP，无法一条命令出包。"
+        },
+        {
+          "id": "entry-level-only",
+          "text": "证据只到条目级：本项目未跑通任何真实 Cordova 工程（entry-level）。"
+        }
+      ],
+      "selectable": true,
+      "evidenceLevel": "ecosystem",
+      "verificationDepth": "entry-level",
+      "lastVerified": "2026-11-21",
+      "evidence": [
+        "https://gitcode.com/CPF-Cordova/cordova-openharmony",
+        "https://gitcode.com/CPF-Cordova",
+        "https://www.npmjs.com/package/@cordova-ohos/ohos",
+        "https://www.npmjs.com/package/hcordova"
+      ]
+    },
+    {
+      "id": "recompile-ionic",
+      "title": "Ionic / Capacitor 工程重编译（hionic + openharmony 平台）",
+      "detect": {
+        "source": [
+          {
+            "id": "capacitor-project",
+            "check": "工程含 capacitor.config.*，且 package.json 声明 @capacitor/core 或 @ionic/*（hionic start/init 产物形态）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Ionic/openHarmony-capacitor"
+            ]
+          },
+          {
+            "id": "ionic-web-build",
+            "check": "存在 www/ 或 dist/ 前端产物与 ionic.config.json",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Ionic"
+            ]
+          },
+          {
+            "id": "not-pure-static",
+            "check": "不是纯静态资产托管：存在原生桥插件调用或 @capacitor-ohos/* 依赖（纯静态走 arkweb-host）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Ionic/openHarmony-capacitor"
+            ]
+          }
+        ],
+        "apk": [
+          {
+            "id": "capacitor-assets",
+            "check": "zip 内 assets/public/index.html 与 assets/public/** 存在（Capacitor 打包形态）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Ionic/openHarmony-capacitor"
+            ]
+          },
+          {
+            "id": "webview-shell",
+            "check": "zip 内 assets/public/** 为 h5 产物，且 dex 含 WebView / Capacitor 桥类（WebView 托管 + 原生桥，不是纯静态托管）",
+            "evidenceRefs": [
+              "https://gitcode.com/CPF-Ionic/openHarmony-capacitor"
+            ]
+          }
+        ]
+      },
+      "preconditions": [
+        {
+          "id": "framework-vendored",
+          "check": "框架没有 npm 发行，必须 vendor 源码：openHarmony-capacitor 8.0.0-ohos-8.0.2（基于 @capacitor/android 8.0.0），package.json 以 file:./capacitor 引用",
+          "passCriteria": "依赖树里 @capacitor/android 指向本地 ./capacitor 目录，版本读到 8.0.0-ohos-8.0.2",
+          "blocking": true
+        },
+        {
+          "id": "hionic-cli",
+          "check": "hionic（bin hcap）2.1.16，基于 @ionic/cli 2.1.15",
+          "passCriteria": "hionic --version 报 2.1.16，且 hcap 命令可调用",
+          "blocking": true
+        },
+        {
+          "id": "sdk-and-openssl",
+          "check": "OpenHarmony 5.0+（实测 SDK 5.0.5(17)、DevEco 6.0.0）；必须集成 openssl 3.5；Node >= 16",
+          "passCriteria": "DevEco 读到 SDK 5.0.5(17) 与 DevEco 6.0.0，openssl 3.5 已集成且链接通过，node -v 报 Major >= 16",
+          "blocking": true
+        },
+        {
+          "id": "windows-buildapp",
+          "check": "hionic buildapp openharmony 限 Windows",
+          "passCriteria": "构建在 Windows 上执行并走到 buildapp；非 Windows 时该步不满足，需改走 DevEco 手工编译",
+          "blocking": true
+        }
+      ],
+      "handoff": {
+        "kind": "external",
+        "exitCode": 5,
+        "packSchema": "handoff-pack/2",
+        "steps": [
+          {
+            "order": 1,
+            "title": "交付组织与版本：https://gitcode.com/CPF-Ionic（50 仓库 = 44 插件 + 6 基建）；框架 openHarmony-capacitor 8.0.0-ohos-8.0.2；CLI hionic 2.1.16（bin hcap）",
+            "successCriteria": "交接包写明组织、框架 vendor 方式、CLI 版本"
+          },
+          {
+            "order": 2,
+            "title": "按命令链执行：hionic start/init → platform add openharmony → plugin add @capacitor/camera → buildui → buildapp openharmony（限 Windows）→ run openharmony",
+            "successCriteria": "命令链可执行到 buildapp 产出 HAP"
+          },
+          {
+            "order": 3,
+            "title": "插件清单：44 个（29 个官方 @capacitor/* 鸿蒙化 + 15 个 @ionic-native/*），包名 @capacitor-ohos/*；未覆盖的自写 ArkTS 插件",
+            "successCriteria": "交接包的插件清单与工程 package.json 逐条对齐"
+          }
+        ]
+      },
+      "verify": [
+        "DevEco 编译出 entry-default-signed.hap，且真机启动成功（不承诺像素等价）",
+        "页面从 rawfile/www 加载（虚拟域 https://www.example.com），无白屏与跨域错误",
+        "已鸿蒙化插件（@capacitor-ohos/*）的调用在真机返回成功"
+      ],
+      "unverified": [
+        "本项目未真机跑通 hionic buildapp（该步限 Windows，本环境未验证）",
+        "44 个插件之外的第三方 Capacitor 插件迁移成本未验证",
+        "openssl 3.5 集成的具体步骤与版本未在本仓库复现",
+        "Ionic 版本按 tag 隔离（8.0.0-ohos-8.0.2 / 3.0.0-ohos-3.0.2 / 5.36.0-ohos-5.36.1）的混线风险未实测"
+      ],
+      "limits": [
+        {
+          "id": "plugins-ohos-only",
+          "text": "原生能力只认已鸿蒙化插件（@capacitor-ohos/*，44 个），未覆盖的必须自写 ArkTS/C++ 插件。"
+        },
+        {
+          "id": "rawfile-www",
+          "text": "h5 资源必须落到 entry/src/main/resources/rawfile/www，index.html 与所需 web 产物齐备。"
+        },
+        {
+          "id": "virtual-domain",
+          "text": "rawfile 不能用 file://，必须用虚拟域 https://www.example.com。"
+        },
+        {
+          "id": "no-dynamic-webattr",
+          "text": "WebAttribute 动态属性设置不支持（抛 Method not implemented）。"
+        },
+        {
+          "id": "cert-and-cookie",
+          "text": "p12 客户端证书不支持别名；iframe 三方 cookie 需 SameSite=None;Secure。"
+        },
+        {
+          "id": "version-tag-mix",
+          "text": "Ionic 版本按 tag 隔离（8.0.0-ohos-8.0.2 / 3.0.0-ohos-3.0.2 / 5.36.0-ohos-5.36.1），混线风险未评估。"
+        },
+        {
+          "id": "no-npm-framework",
+          "text": "框架没有 npm 发行，必须 vendor 源码（file:./capacitor），不能用 npm install 拉框架。"
+        },
+        {
+          "id": "windows-only-buildapp",
+          "text": "hionic buildapp 限 Windows，非 Windows 构建机需另走 DevEco 手工编译。"
+        },
+        {
+          "id": "not-pure-arkweb",
+          "text": "与 arkweb-host 的区别：本路线必须重编译（Har 模块内嵌 + 原生桥）；纯静态资产托管走 arkweb-host。"
+        }
+      ],
+      "selectable": true,
+      "evidenceLevel": "ecosystem",
+      "verificationDepth": "entry-level",
+      "lastVerified": "2026-11-21",
+      "evidence": [
+        "https://gitcode.com/CPF-Ionic/openHarmony-capacitor",
+        "https://gitcode.com/CPF-Ionic",
+        "https://www.npmjs.com/package/hionic"
       ]
     },
     {
