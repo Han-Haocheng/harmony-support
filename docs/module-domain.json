@@ -1,0 +1,372 @@
+{
+  "schema": 1,
+  "note": "本文件是模块写域的单一真源：模块边界、分层、角色与不归属文件都只在这里改；改模块边界先改这里，再改代码与 docs/modules.md 的对照表。注意口径差：本文件 owns 覆盖本仓全部源码目录（src/、cli/、tests/、rules/、templates/、cases/、adapters/ 等），但 project-flow 的 scripts/module-domain.mjs verify 只扫描 lib/ bin/ test/ scripts/ locale/ skills/ docs/ 与根目录 README.md、package.json；所以 verify 通过只代表它扫描范围内的归属完整，不代表全仓每个文件都有归属，别把 ok:true 读成全覆盖。",
+  "rules": [
+    "owns：独占写域。精确路径或 dir/ 目录前缀，一个文件恰好一个 owner；跨模块改动要先改本文件。",
+    "shared：共享写域。其他模块可改，但只能改 sections 里登记的区段；整文件共享等于没有边界，本项目当前不启用。",
+    "tests：测试归属跟着被测模块走，不跟着目录走；新增测试先在本文件登记到被测模块。",
+    "sections：文件内一字不差的锚点行（from/to），verify 校验存在、唯一、顺序；本版暂未登记任何区段。"
+  ],
+  "layers": {
+    "L1": {
+      "title": "L1 分诊与范围",
+      "modules": [
+        "inventory",
+        "closure"
+      ]
+    },
+    "L2": {
+      "title": "L2 语义转写",
+      "modules": [
+        "transcription",
+        "arkts-adaptation",
+        "language-adapters"
+      ]
+    },
+    "L3": {
+      "title": "L3 平台 API 适配",
+      "modules": [
+        "api-mapping"
+      ]
+    },
+    "L4": {
+      "title": "L4 UI 适配",
+      "modules": [
+        "ui-skeleton"
+      ]
+    },
+    "L5": {
+      "title": "L5 工程与构建",
+      "modules": [
+        "project-assembly",
+        "build-sign-install"
+      ]
+    },
+    "L6": {
+      "title": "L6 行为验证（含横切编排与接口）",
+      "modules": [
+        "golden",
+        "compile-gates",
+        "reporting",
+        "docs",
+        "orchestration"
+      ]
+    }
+  },
+  "roles": {
+    "maintainer": {
+      "title": "实现维护者",
+      "semantics": "负责各层实现与测试的日常改动，改动不得越出所辖模块的 owns。",
+      "modules": [
+        "inventory",
+        "closure",
+        "transcription",
+        "arkts-adaptation",
+        "project-assembly",
+        "build-sign-install",
+        "golden",
+        "orchestration"
+      ]
+    },
+    "reviewer": {
+      "title": "门禁与证据复核者",
+      "semantics": "复核编译门禁、审计报告与文档数字是否与代码一致，不写实现。",
+      "modules": [
+        "compile-gates",
+        "reporting",
+        "docs"
+      ]
+    },
+    "adapter-owner": {
+      "title": "适配规格维护者",
+      "semantics": "维护语言与平台适配的规则数据及 UI 映射口径，保证数据与消费方一致。",
+      "modules": [
+        "language-adapters",
+        "api-mapping",
+        "ui-skeleton"
+      ]
+    }
+  },
+  "aspects": {},
+  "unmanaged": [
+    {
+      "path": "out/",
+      "reason": "构建与证据产物目录，gitignored；由各层 CLI 运行时生成，不是源码，不参与模块归属。"
+    },
+    {
+      "path": ".agents/",
+      "reason": "project-flow 台账（任务、决策、门禁日志），整目录 gitignored，属流程数据而非模块产物。"
+    },
+    {
+      "path": ".agents-backups/",
+      "reason": "台账快照备份，gitignored，随 .agents/ 一起不纳入模块边界。"
+    },
+    {
+      "path": ".dsh-ops/",
+      "reason": "DSH 面板运行数据，gitignored，由宿主写入，不参与模块归属。"
+    },
+    {
+      "path": ".claude/",
+      "reason": "本地 AI 工具配置，不入库，与仓库代码边界无关。"
+    },
+    {
+      "path": "AGENTS.md",
+      "reason": "全仓协作约定，跨模块生效，不归属任何单一模块。"
+    },
+    {
+      "path": "HANDOFF.md",
+      "reason": "历史交接记录，只读归档，不随模块演进。"
+    },
+    {
+      "path": "THIRD_PARTY_LICENSES",
+      "reason": "第三方许可清单，法务元数据，不属模块实现。"
+    },
+    {
+      "path": ".gitignore",
+      "reason": "仓库级忽略规则，跨模块生效。"
+    }
+  ],
+  "modules": {
+    "inventory": {
+      "title": "可行性判断（L1a）",
+      "semantics": "统计平台耦合、切边界候选与 A/S/M/N 四档占比，只产出决策报告，不产代码树。",
+      "owns": [
+        "src/inventory/",
+        "cli/analyze-coupling.ts",
+        "cli/triage-boundary.ts",
+        "cli/assess-conversion.ts",
+        "rules/conversion-share.json"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/analyze-coupling.test.ts",
+        "tests/triage-boundary.test.ts",
+        "tests/assess-conversion.test.ts"
+      ],
+      "sections": {}
+    },
+    "closure": {
+      "title": "闭包与环境准备（L1b）",
+      "semantics": "从 entry 抽出最小可编译子树并打包成无时间戳、逐字节可复现的上下文包。",
+      "owns": [
+        "src/closure/",
+        "cli/extract-closure.ts",
+        "cli/pack-context.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/extract-closure.test.ts",
+        "tests/pack-context.test.ts",
+        "tests/fixtures/extract-closure/"
+      ],
+      "sections": {}
+    },
+    "transcription": {
+      "title": "转写任务包（L2b）",
+      "semantics": "把源码切成 auto/agent/blocked 槽并生成任务 JSON 与 prompt，不写语义体。",
+      "owns": [
+        "src/transcription/",
+        "cli/transcribe-pack.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/transcribe-pack.test.ts"
+      ],
+      "sections": {}
+    },
+    "arkts-adaptation": {
+      "title": "结构适配（L2d）",
+      "semantics": "四类机械 codemod 把 TS 改成 .ets，残留只报不改；arkts-fix 是配套修复器。",
+      "owns": [
+        "src/adapters/adapt-arkts.ts",
+        "src/adapters/arkts-fix.ts",
+        "cli/adapt-arkts.ts",
+        "cli/arkts-fix.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/adapt-arkts.test.ts",
+        "tests/arkts-fix.test.ts",
+        "tests/fixtures/adapt-arkts/"
+      ],
+      "sections": {}
+    },
+    "language-adapters": {
+      "title": "多语言适配规格（L2 支撑）",
+      "semantics": "各语言适配器的边界与判据规格，供 L1 分诊与 L2 转写共同引用。",
+      "owns": [
+        "adapters/"
+      ],
+      "shared": [],
+      "tests": [],
+      "sections": {}
+    },
+    "api-mapping": {
+      "title": "平台 API 映射与查询面（L3）",
+      "semantics": "md 为唯一真源、JSON 为生成物并带 sourceSha256 守卫，同时提供查询面。",
+      "owns": [
+        "src/arkts/arkts-query.ts",
+        "cli/arkts-query.ts",
+        "rules/api-mapping.md",
+        "rules/api-mapping.en.md",
+        "rules/android-equivalence.json",
+        "rules/arkts-rules.json",
+        "rules/arkts-restrictions.md",
+        "rules/arkts-restrictions.en.md"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/arkts-query.test.ts"
+      ],
+      "sections": {}
+    },
+    "ui-skeleton": {
+      "title": "UI 骨架生成（L4a）",
+      "semantics": "单文件 Compose 映射为 ArkUI 骨架，不可机械映射的点写成 manualPoints。",
+      "owns": [
+        "src/ui/",
+        "cli/ui-skeleton.ts",
+        "rules/ui-mapping.json"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/ui-skeleton.test.ts"
+      ],
+      "sections": {}
+    },
+    "project-assembly": {
+      "title": "依赖与资源片段（L5a）",
+      "semantics": "Gradle 依赖四档建议与 Manifest/strings/colors 片段；完整工程生成仍是空白。",
+      "owns": [
+        "src/adapters/dependency-advisor.ts",
+        "src/adapters/resource-map.ts",
+        "cli/dependency-advisor.ts",
+        "cli/resource-map.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/dependency-advisor.test.ts",
+        "tests/resource-map.test.ts"
+      ],
+      "sections": {}
+    },
+    "build-sign-install": {
+      "title": "构建签名装机（L5c）",
+      "semantics": "环境预检、构建 HAP、本地签名与真机检查装机；签名材料由调用方提供。",
+      "owns": [
+        "src/build/",
+        "src/device/",
+        "cli/doctor.ts",
+        "cli/build-hap.ts",
+        "cli/sign-hap.ts",
+        "cli/device-test.ts",
+        "rules/pitfalls.md",
+        "rules/pitfalls.en.md"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/doctor.test.ts",
+        "tests/sign-hap.test.ts",
+        "tests/device-test.test.ts"
+      ],
+      "sections": {}
+    },
+    "golden": {
+      "title": "行为等价（L6a）",
+      "semantics": "golden 两次逐字节一致才落盘，verify-fidelity 逐项逐场景比对并做语料抽样。",
+      "owns": [
+        "src/golden/",
+        "cli/gen-golden.ts",
+        "cli/verify-fidelity.ts",
+        "cli/corpus.ts",
+        "templates/",
+        "cases/"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/gen-golden.test.ts",
+        "tests/verify-fidelity.test.ts",
+        "tests/corpus.test.ts",
+        "tests/kotlin-harness.test.ts",
+        "tests/kotlin-adapters.test.ts"
+      ],
+      "sections": {}
+    },
+    "compile-gates": {
+      "title": "编译可接受性（L6b）",
+      "semantics": "只证能编译能装：差异分级、arkts 规则计数与全图可达性聚合。",
+      "owns": [
+        "src/arkts/diff-gate.ts",
+        "src/arkts/lint-arkts.ts",
+        "src/arkts/reachability-probe.ts",
+        "cli/diff-gate.ts",
+        "cli/lint-arkts.ts",
+        "cli/reachability-probe.ts",
+        "cli/check.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/diff-gate.test.ts",
+        "tests/lint-cache.test.ts",
+        "tests/check.test.ts"
+      ],
+      "sections": {}
+    },
+    "reporting": {
+      "title": "证据与审计（L6c）",
+      "semantics": "把日志与 case 真值变成可复查数字：错误解释、规范数字重算与介入面统计。",
+      "owns": [
+        "src/reporting/",
+        "cli/ai-touch.ts",
+        "cli/docs-metrics.ts",
+        "cli/explain-errors.ts"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/ai-touch.test.ts",
+        "tests/docs-metrics.test.ts",
+        "tests/explain-errors.test.ts"
+      ],
+      "sections": {}
+    },
+    "docs": {
+      "title": "交付文档与规范数字真值面",
+      "semantics": "六层边界、运行手册与 CLI 契约的交付面；其中数字由 docs-metrics --check 复验。",
+      "owns": [
+        "docs/"
+      ],
+      "shared": [],
+      "tests": [],
+      "sections": {}
+    },
+    "orchestration": {
+      "title": "编排与接口（横切 X）",
+      "semantics": "阶段机与对外接口：串九阶段、聚合 case、薄封装 MCP 与发布脚本，不实现转换。",
+      "owns": [
+        "src/orchestration/",
+        "cli/port.ts",
+        "cli/case.ts",
+        "cli/mcp-server.ts",
+        "cli/big-const.ts",
+        "scripts/",
+        "skills/apk2hap/",
+        "package.json",
+        "README.md",
+        "README.zh-CN.md"
+      ],
+      "shared": [],
+      "tests": [
+        "tests/port.test.ts",
+        "tests/case.test.ts",
+        "tests/mcp-server.test.ts",
+        "tests/big-const.test.ts",
+        "tests/cli-args.test.ts",
+        "tests/stage-case.test.ts",
+        "tests/acceptance.test.ts",
+        "tests/fixtures/mcp/"
+      ],
+      "sections": {}
+    }
+  },
+  "sections": {}
+}
