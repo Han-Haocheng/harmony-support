@@ -255,4 +255,4 @@ When only the compilation side is repeatable, use `--stages lint,reach,build`. T
 
 What is unique here: the prepare/port boundary stated as a rule, the artifact handoff table, the intervention-point table, the gate failure-to-next-step column, the runbook, and the full signing chain from unsigned HAP to installed app.
 
-Known documentation gap, not fixed here: nine CLI entrypoints are absent from [tools.md](tools.md) — `sign-hap`, `check`, `transcribe-pack`, `resource-map`, `dependency-advisor`, `arkts-query`, `corpus`, `ai-touch`, `big-const` — and `transcribe-pack` is used in this runbook. Run `node cli/<tool>.ts --help` for their current flags.
+Documentation status: the nine CLI entrypoints that used to be absent from [tools.md](tools.md) — `sign-hap`, `check`, `transcribe-pack`, `resource-map`, `dependency-advisor`, `arkts-query`, `corpus`, `ai-touch`, `big-const` — now have entries there (added 2026-11-21), including `transcribe-pack`, which is used in this runbook. `node cli/<tool>.ts --help` remains the authority for current flags.
