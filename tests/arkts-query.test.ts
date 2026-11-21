@@ -745,6 +745,102 @@ test('表头误判防护：API / 平台 / 侧 / 端 / android 作为数据行不
   }
 });
 
+test('D-1 畸形表格：数据行后紧跟分隔行 → 保留数据行、分隔行忽略并告警（数据表 + manual 节）', (t) => {
+  // 旧实现把「数据行 + 紧随分隔行」当表头，LostApi 从 JSON 消失且 stderr 为空。
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `KeepApi` | `keepApi` | symbol | measured | |',
+    '| `LostApi` | `lostApi` | symbol | measured | 后接多余分隔行 |',
+    '|---|---|---|---|---|',
+    '| `AfterApi` | `afterApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    '| `ManualOne` | 原因一 |',
+    '| `ManualTwo` | 原因二 |',
+    '|---|---|',
+    '| `ManualThree` | 原因三 |', '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build', '--json']);
+  assert.equal(res.code, 0, '畸形分隔行按告警处理，不阻断生成：' + res.stderr);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  assert.deepEqual(
+    doc.mappings.filter((item: Record<string, any>) => item.kind !== 'none').map((item: Record<string, any>) => item.android),
+    ['KeepApi', 'LostApi', 'AfterApi'],
+    '数据行不得被当表头吞掉');
+  assert.deepEqual(
+    doc.manualRules.map((rule: Record<string, any>) => rule.android),
+    ['ManualOne', 'ManualTwo', 'ManualThree'],
+    'manual 节数据行不得被当表头吞掉');
+  const skipped = res.stderr.split('\n').filter((line) => line.includes('android-mapping-stray-separator'));
+  assert.equal(skipped.length, 2, '两条多余分隔行各告警一次：' + res.stderr);
+  assert.match(skipped[0], /api-mapping\.md:7/);
+  assert.match(skipped[0], /LostApi/);
+  assert.match(skipped[0], /第二组表头/);
+  assert.match(skipped[1], /api-mapping\.md:16/);
+  assert.match(skipped[1], /ManualTwo/);
+});
+
+test('D-1 畸形表格：同一节出现第二组表头 → 告警，后续数据行不被静默丢弃', (t) => {
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `FirstApi` | `firstApi` | symbol | measured | |',
+    '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `SecondApi` | `secondApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |', '|---|---|',
+    '| `GoneApi` | 无对应 |', '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build', '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const doc = JSON.parse(readFileSync(join(rules, 'android-equivalence.json'), 'utf8')) as Record<string, any>;
+  assert.deepEqual(
+    doc.mappings.map((item: Record<string, any>) => item.android),
+    ['FirstApi', 'SecondApi', 'GoneApi'],
+    '第二组表头之后的数据行不得被静默丢弃');
+  const skipped = res.stderr.split('\n').filter((line) => line.includes('android-mapping-header-skip'));
+  assert.equal(skipped.length, 1, '第二组表头必须告警：' + res.stderr);
+  assert.match(skipped[0], /api-mapping\.md:7/);
+  assert.match(skipped[0], /第二组表头/);
+});
+
+test('D-2 畸形表格：manual 节表头缺紧随分隔行 → fail-closed 报错且不写 JSON', (t) => {
+  // 表头与分隔行之间插了空行：旧实现把表头当 manual 数据行，静默生成一条 android=Android 的规则。
+  const dir = makeTmp(t);
+  const sdk = makeSdk(join(dir, 'sdk'));
+  const rules = join(dir, 'rules');
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(join(rules, 'api-mapping.md'), [
+    '## 数据', '',
+    '| Android | HarmonyOS | kind | automation | note |',
+    '|---|---|---|---|---|',
+    '| `KeepApi` | `keepApi` | symbol | measured | |',
+    '', '## 无对应（manual）', '',
+    '| Android | 原因 |',
+    '',
+    '|---|---|',
+    '| `GoneApi` | 无对应 |', '',
+  ].join('\n'), 'utf8');
+  const res = run(['--sdk', sdk, '--index', join(dir, 'index'), '--rules-dir', rules, '--build']);
+  assert.equal(res.code, 1, 'manual 节表头缺分隔行必须 fail-closed：' + res.stderr);
+  assert.match(res.stderr, /manual 节表格首行必须是表头/);
+  assert.match(res.stderr, /缺分隔行/);
+  assert.equal(existsSync(join(rules, 'android-equivalence.json')), false, '解析失败时不得写出 JSON');
+});
+
 test('版本守卫：compileSdkVersion 与 SDK platformVersion 一致才放行，否则 exit 2', (t) => {
   const dir = makeTmp(t);
   const sdk = makeSdk(join(dir, 'sdk'));

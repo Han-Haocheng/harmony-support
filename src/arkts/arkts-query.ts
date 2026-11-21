@@ -448,6 +448,9 @@ function isTableSeparatorRow(line: string | undefined): boolean {
   return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s/g, '')));
 }
 
+/** Markdown 表格行（首尾都为 `|`）。 */
+const TABLE_ROW_LINE = /^\|(.+)\|$/;
+
 const MANUAL_SECTION = /manual|无对应/i;
 
 function stripCell(cell: string): string {
@@ -468,6 +471,26 @@ function warnSameSectionDuplicate(android: string, where: string): void {
     '（同节重复，保留首条并丢弃后续行）');
 }
 
+/** 表头/分隔行结构诊断：畸形表格必须在 stderr 留痕，不能静默吞行或静默生成垃圾规则。
+ *  api-mapping.md 表格结构契约（与 rules/ 文档同步维护）：
+ *  1) 表头 = 表格块首行（上一行不是表格行：空行/标题/普通文本）且下一行是 |---| 分隔行；
+ *     表头只允许出现在表格块首行，出现第二组表头时必须告警。
+ *  2) 分隔行只能紧跟在表头之后；出现在数据行之后属于畸形表格（D-1）：
+ *     解析器保留该数据行、丢弃多余分隔行，并输出 android-mapping-stray-separator 告警。
+ *  3) manual 节表格必须以「表头 + 分隔行」开头；首行缺分隔行时直接报错（fail-closed），
+ *     因为无分隔行时表头与「首列为 Android 的数据行」无法区分（D-2）。
+ */
+function warnMappingStructure(code: string, message: string): void {
+  console.error('arkts-query: warning: ' + code + '：' + message);
+}
+
+/** 取表格行的首格（用于告警上下文）；非表格行按普通文本处理。 */
+function firstCellOf(line: string | undefined): string {
+  if (line === undefined) return '';
+  const row = TABLE_ROW_LINE.exec(line.trim());
+  return row === null ? stripCell(line.trim()) : stripCell(row[1].split('|')[0]);
+}
+
 function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRules: ManualRule[] } {
   const mappings: AndroidMapping[] = [];
   // 与 mappings 一一对应：true = 该条由 manual 节生成（manual 节是「无对应」的权威来源）。
@@ -480,20 +503,64 @@ function parseApiMapping(text: string): { mappings: AndroidMapping[]; manualRule
   const manualSeen = new Set<string>();
   const dataSeen = new Set<string>();
   const lines = text.split('\n');
+  // 结构状态（按 ## 节重置）：本节是否已出现过表头；上一行被判定为表头并跳过的索引；
+  // manual 节是否已确认过「表格首行 = 表头」。
+  let headerSeen = false;
+  let headerRowIndex = -1;
+  let manualHeaderChecked = false;
   for (let index = 0; index < lines.length; index++) {
     lineNo = index + 1;
     const line = lines[index];
     const heading = /^##\s+(.+)$/.exec(line.trim());
-    if (heading !== null) { section = heading[1].trim(); continue; }
-    const row = /^\|(.+)\|$/.exec(line.trim());
+    if (heading !== null) {
+      section = heading[1].trim();
+      headerSeen = false;
+      headerRowIndex = -1;
+      manualHeaderChecked = false;
+      continue;
+    }
+    const row = TABLE_ROW_LINE.exec(line.trim());
     if (row === null) continue;
     const cells = row[1].split('|').map(stripCell);
     if (cells.length < 2) continue;
-    if (cells[0] === '' || /^:?-{3,}:?$/.test(cells[0].replace(/\s/g, ''))) continue;
-    // 表头判定用结构性位置：只有「下一行是 |---| 分隔行」的行才是表头（Markdown 表格第一行），
+    if (cells[0] === '') continue;
+    // 分隔行只能紧跟在表头之后。出现在数据行之后是畸形表格（D-1）：保留上一数据行、
+    // 丢弃本分隔行，并告警——绝不能把上一数据行当表头静默吞掉。
+    if (isTableSeparatorRow(line)) {
+      if (index - 1 !== headerRowIndex) {
+        warnMappingStructure('android-mapping-stray-separator',
+          'api-mapping.md:' + lineNo + ' 分隔行前面不是表头（上一行是数据行 ' +
+          firstCellOf(lines[index - 1]) + '）；已保留该数据行并忽略此分隔行，' +
+          '表头必须是表格首行且紧跟分隔行（疑似第二组表头或多余分隔行）');
+      }
+      continue;
+    }
+    // 表头判定用结构性位置：表头 = 表格块首行（上一行不是表格行）且下一行是 |---| 分隔行。
     // 不再靠首列词表——否则 `API` / `平台` / `侧` / `端` 这类真实数据行会被静默吞掉。
-    if (isTableSeparatorRow(lines[index + 1])) continue;
-    if (/Android/i.test(cells[0]) && /Harmony/i.test(cells[1] ?? '')) continue;
+    const previousIsTableRow = index > 0 && TABLE_ROW_LINE.test(lines[index - 1].trim());
+    if (isTableSeparatorRow(lines[index + 1]) && !previousIsTableRow) {
+      if (headerSeen) {
+        warnMappingStructure('android-mapping-header-skip',
+          'api-mapping.md:' + lineNo + ' 同一节内出现第二组表头（' + cells.join(' | ') + '），' +
+          '已跳过该行与紧随的分隔行；表头只允许出现在表格首行，请检查是否把小标题表插进了数据表');
+      }
+      headerSeen = true;
+      headerRowIndex = index;
+      if (MANUAL_SECTION.test(section)) manualHeaderChecked = true;
+      continue;
+    }
+    // manual 节（D-2）：表格首行必须是「表头 + 分隔行」。首行缺分隔行时无法与
+    // 「首列为 Android 的数据行」区分，按 fail-closed 报错，而不是静默生成一条名为 Android 的规则。
+    if (MANUAL_SECTION.test(section) && !manualHeaderChecked) {
+      reject('manual 节表格首行必须是表头且紧跟 |---| 分隔行（缺分隔行时无法与数据行区分，fail-closed）：' +
+        cells.join(' | '));
+    }
+    if (/Android/i.test(cells[0]) && /Harmony/i.test(cells[1] ?? '')) {
+      // 兜底：5 列表头缺分隔行时仍按表头跳过，但必须告警，不能静默（D-2 同源问题）。
+      warnMappingStructure('android-mapping-header-skip',
+        'api-mapping.md:' + lineNo + ' 表头（' + cells.join(' | ') + '）缺少紧随的 |---| 分隔行，已按表头跳过；请补分隔行');
+      continue;
+    }
     const source = 'api-mapping.md#' + sectionSlug(section);
     if (MANUAL_SECTION.test(section)) {
       // manual 节：每行同时生成 kind=none 的 mapping 与 manualRules 记录，避免同一原因写两遍。
