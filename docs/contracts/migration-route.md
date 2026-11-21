@@ -1,8 +1,8 @@
 # 路线注册表契约：migration-route
 
-契约版本: 2
+契约版本: 3
 
-> 2026-11-21（Lead 裁决 R1/R2/R6/R7/R8/E1/E4：kind 与栈解耦、cannot-recover 改为「kind≠unknown 且无路线可匹配」、6 收窄、补 schemaVersion、数字补来源；preconditions 增加必填 `passCriteria`；新增 `--routes` 运行时说明）。注册表 schemaVersion: `migration-route/2`（所有条目共享，缺省即失败）。依据：out/verify/report.md §1、§2、§6；docs/migration-routes.md §4/§8。
+> 2026-11-21（Lead 裁决 R1/R2/R6/R7/R8/E1/E4/F2/H1：kind 与栈解耦、cannot-recover 判据、6 收窄、补 schemaVersion、数字来源、preconditions `passCriteria`、`--routes` 运行时说明；新增 `recompile-cordova`/`recompile-ionic` 两条 hybrid 路线，id 集合 8→10）。注册表 schemaVersion: `migration-route/3`（所有条目共享，缺省即失败）。依据：out/verify/report.md §1、§2、§6；docs/migration-routes.md §4/§8。
 
 ## 1. 契约目的
 
@@ -17,7 +17,7 @@
 
 | 字段 | 类型 | 必填 | 语义 |
 |---|---|---|---|
-| `id` | string（小写连字符） | 是 | 全局唯一，v1 固定 8 个 |
+| `id` | string（小写连字符） | 是 | 全局唯一，v1 固定 10 个 |
 | `title` | string | 是 | 人读名称，不参与判定 |
 | `detect.source` | array | 是 | `{id, check, evidenceRefs[]}`；源码形态判据 |
 | `detect.apk` | array | 是 | 同上，但只允许用 zip 条目名；不可判时为 `[]` |
@@ -34,11 +34,11 @@
 | `evidence` | string[] | 是（≥1） | 可复算引用（file:line 或 report 章节） |
 | `notes` | string | 否 | 自由说明，不得承载结论 |
 
-evidenceLevel 定义：`official` = 厂商一手文档或官方 target 声明；`ecosystem` = 生态内可复现的第三方实践；`community` = 社区案例/讨论；`self` = 仅本仓库实测（含合成夹具）。**当前 8 条全部是 self**：out/verify 只证明「判定逻辑」，没有一条路线有外部一手证据。
+evidenceLevel 定义：`official` = 厂商一手文档或官方 target 声明；`ecosystem` = 生态内可复现的第三方实践；`community` = 社区案例/讨论；`self` = 仅本仓库实测（含合成夹具）。当前 10 条中 `source-translate` 与 `cannot-recover` 为 self，其余为 ecosystem / official（条目级证据，未直连）。
 
 detect 注：判据是「证据收集」，不是「分数门槛」。门槛与歧义处理在 stack-verdict.md §2.3；本表只定义收集什么。
 
-### 2.2 全量注册表（v1，8 条）
+### 2.2 全量注册表（v1，10 条）
 
 | id | title | detect.source 摘要 | detect.apk 摘要 | evidenceLevel / depth | selectable | lastVerified |
 |---|---|---|---|---|---|---|
@@ -47,11 +47,15 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 | `kmp-cmp-reuse` | KMP + Compose Multiplatform（逻辑 + UI） | 同上，另加 `org.jetbrains.compose` 依赖（加分项，非门槛）（report.md:12） | 不可判：同 kmp-logic-reuse | ecosystem / entry-level | **false** | 2026-11-21 |
 | `recompile-flutter` | Flutter 重新编译 | 根 `pubspec.yaml` 含 `sdk: flutter` 依赖（report.md:13） | `lib/**/libflutter.so`（flutter.apk 实测命中） | ecosystem / entry-level | true | 2026-11-21 |
 | `recompile-rn` | React Native 重新编译 | `package.json` 依赖 `react-native` / `expo` / `@react-native-*`（report.md:14） | `assets/index.android.bundle` + `libhermes` / `libreactnativejni.so`（rn.apk 命中） | ecosystem / entry-level | true | 2026-11-21 |
+| `recompile-cordova` | Cordova 工程重编译 | 根 `config.xml` + `package.json` 依赖 `cordova`/`cordova-android`，或 `www/` + `platforms/android` | `assets/www/**` 含 `cordova.js`；dex 含 `android/webkit/WebView` | ecosystem / entry-level | true | 2026-11-21 |
+| `recompile-ionic` | Ionic / Capacitor 工程重编译 | `package.json` 依赖 `@ionic/*` 或 `@capacitor/core`，或 `capacitor.config.*` 存在 | `assets/public/**`（Capacitor）或 `assets/www/**`（Cordova 兼容） | ecosystem / entry-level | true | 2026-11-21 |
 | `electron-desktop` | Electron 桌面壳迁移 | `package.json` 依赖 `electron` 或存在 `electron-builder.yml`（report.md:15） | 无 APK 形态；桌面产物需先解 asar 才能再判（report.md:15） | ecosystem / entry-level | true | 2026-11-21 |
 | `arkweb-host` | ArkWeb 承载 web 资产 | index.html + vite/webpack 且无 electron/tauri；或 `@tauri-apps/api` / `src-tauri`；或 capacitor/cordova / `assets/www`（report.md:16） | `assets/www` 存在（hybrid.apk 2 分，report.md:16） | official / entry-level | true | 2026-11-21 |
 | `cannot-recover` | kind≠unknown 且无任何路线可匹配 | kind≠unknown 且无任何路线可匹配（例如 APK 指纹只指向不可还原框架）（report.md:17） | APK 指纹不指向任何可执行路线（plain.apk 3 分，report.md:17） | self / repo-read | true | 2026-11-21（handoff none；整体 6 仅当无任何可执行部分） |
 
 等级与深度取自 docs/migration-routes.md §4/§8（Lead 提供的条目级证据：gitcode / gitee / npm / 华为文档，**未直连**）；本契约只登记，不擅自升降级。source-translate 与 cannot-recover 仍是 self（仓库内实测）。
+
+**两条 hybrid 路线（Cordova / Ionic）的共同点与已知限制**：均为 WebView 托管 + 源码与 Har 模块内嵌 + 原生桥 + **必须重编译**。Cordova 侧 82 个仓库（77 个插件）、Ionic 侧 50 个仓库（44 个插件）均需**手工集成 openssl**；Cordova CLI 没有 `build`/`run`，Ionic `buildapp` 仅 Windows 可用。以上均为条目级证据（entry-level），无真机与工具链实测。
 
 ### 2.3 条目完整示例（`kmp-cmp-reuse`）
 
@@ -120,7 +124,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 - 判定器义务：当某个 `selectable=false` 的路线进入候选时，该层必须 `route=null`、`requiresHuman=true`，并在 `ambiguous.candidates` 里同时列出它与默认可裁决候选；不得静默跳过它、也不得直接选它。
 - 与 `preconditions[].blocking` 的区别：blocking 假定「未来某条件满足就能执行」，selectable=false 承认「现在还不能判」；两者不能互相替代。
 - `kmp-cmp-reuse` 当前为 `false`，解除条件：拿到一手构建记录（能编出 OHOS target），写进 `evidence`，`verificationDepth` 至少 `full-read`，并更新 `lastVerified`。
-- 其余 7 条当前为 `true`；`selectable` 只表示「证据够不够自动裁决」，不表示证据等级是 official/ecosystem。
+- 其余 9 条当前为 `true`；`selectable` 只表示「证据够不够自动裁决」，不表示证据等级是 official/ecosystem。
 
 ### 2.6 运行时注册表选择（--routes，E4）
 
@@ -130,7 +134,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 
 ## 3. 不变约束
 
-1. **id 集合在 v1 固定为上述 8 个。** 新增、删除、改名都必须升 major（下一版 `migration-route/3`）并同步 gate-exit-codes.md 的 0/5/6 归属。
+1. **id 集合在 v1 固定为上述 10 个。** 新增、删除、改名都必须升 major（下一版 `migration-route/4`）并同步 gate-exit-codes.md 的 0/5/6 归属。
 2. **limits 永远非空**，且单条 text 是单行、可原样打印；删除某条 limit 属于语义变更，必须升 major。
 3. `detect` 的每条 check 必须机械可判；禁止写入「看起来像 KMP」这类需要模型判断的描述（report.md:8）。
 4. `evidenceLevel` 为 official/ecosystem/community 时，必须同时给 `verificationDepth`、外部 URL 与 `lastVerified`；entry-level 证据不得描述为「已验证可用」。self 的 `evidence` 必须指向仓库内产物。`verificationDepth` 的条件是「evidenceLevel≠self 时必填，字段名永久不可删」（R7）。
@@ -143,14 +147,14 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 
 ## 4. 校验方式
 
-1. 解析注册表 JSON 后断言：id 集合等于 8 个 id 且无重复。
+1. 解析注册表 JSON 后断言：id 集合等于上述 10 个 id 且无重复。
 2. 每条 `limits.length >= 1`、每条 `text` 非空且不含换行。
 3. `detect.apk` 为空时 `apkUnavailableReason` 非空；source 路线的 `detect.source` 至少 1 条。
 4. `evidenceLevel` 属于四值枚举；`verificationDepth` ∈ {`entry-level`,`full-read`,`reproduced`,`repo-read`}，其中 `repo-read` 仅 evidenceLevel=self 使用；非 self 必须有 `verificationDepth` 与 ≥1 个 `http` 链接；self 的 `evidence` 必须指向仓库内产物（out/verify 等）。
 5. `lastVerified` 匹配 `YYYY-MM-DD` 且不晚于今天。
 6. 交叉检查：`kmp-logic-reuse` 与 `kmp-cmp-reuse` 的 limits 都必须出现「HarmonyOS target / 未核实」语义；缺一条即回归失败。
 7. 与 stack-verdict.md 联检：verdict 中出现的每个 route（`.projectRoute.route` 或 `moduleRoutes[].route`）必须在本表；本表每条 handoff.exitCode 必须与 gate-exit-codes.md 的映射表一致。
-8. 与 docs/migration-routes.md 联检：两文件的 8 个 route id 集合必须相等；证据级别不一致时以该文件 §4 为准并在此登记。
+8. 与 docs/migration-routes.md 联检：两文件的 10 个 route id 集合必须相等；证据级别不一致时以该文件 §4 为准并在此登记。
 9. `verify` 非空、`unverified` 键存在（可为空数组）、`selectable` 为布尔。
 10. `kmp-cmp-reuse.selectable === false` 且其 `unverified` 非空（CMP target 必须列进未验证）。
 11. `selectable=false` 的 id 不得出现在任何 verdict 的 `route`；出现在 `ambiguous.candidates` 才算合规。
@@ -169,6 +173,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 9. **与 docs/migration-routes.md 的关系已定**：该文件是「路线表」，证据级别取自它的 §4/§8；字段命名以 stack-verdict.md 为准（Lead 裁决 #2：`projectRoute{route,...}`、`moduleRoutes[].route`、`residual.modules|members`），该文件作者负责对齐，本契约不再保留待裁决项；两文件 id 集合必须一致。
 10. **证据只到「条目级」**：gitcode / gitee / npm / 华为文档均为 Lead 提供或搜索摘要，未直连、未跑工具链（docs/migration-routes.md:8、§8）；official/ecosystem 在本契约里不等于「本地可复现」。
 11. **R8 数字来源**：Electron 支持率 1,294 条 / 66 模块 / 998 支持 / 77.1% 来自 out/refs-electron-ohos（api-index.md、api-modules.md、README.md，2026-11-21），条目级复核见 docs/migration-routes.md:168；「22 文件基线」指 legado 闭包 22 文件（docs/case-runner.md:195、docs/tooling-backlog.md:68），本轮未重跑。上述数字不在本注册表字段内，只在本条登记来源。
+13. **Cordova / Ionic 两条 hybrid 路线未实测**：仓库数（82/77、50/44）、手工集成 openssl、Cordova CLI 无 `build`/`run`、Ionic `buildapp` 仅 Windows 均为条目级证据，未真机验证（H1）。
 12. **`passCriteria` 重复判定是逐字符比较**（F2）：只有与 `check` 完全相同的字符串会被机械拦下；只差空白、标点或同义改写的重复不会被发现，需人工审。
 
 ## 变更记录
@@ -181,3 +186,4 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 | 1（v1.2） | 2026-11-21 | `packSchema` 引用随 handoff-pack/2 更新，字段未变，不升版；避免后人误以为漏升 | **否（明确不升版）** |
 | 2 | 2026-11-21 | `preconditions[]` 增加必填 `passCriteria`（E1）；新增 §2.6 `--routes` 运行时说明与 `E_ROUTES_REGISTRY`（E4） | **是（必填字段新增，破坏性，升 2）** |
 | 2（v2.1） | 2026-11-21 | 明确 `passCriteria` 与 `check` 的重复判定为逐字符比较，不做归一化；同义改写需人工审（F2） | 否（校验说明澄清，非字段变更） |
+| 3 | 2026-11-21 | 新增 `recompile-cordova` / `recompile-ionic` 两条 hybrid 路线 id（8→10），登记 WebView 托管、源码+Har 内嵌、原生桥、必须重编译及 openssl/CLI 限制（H1） | **是（id 集合变更，破坏性，升 3）** |

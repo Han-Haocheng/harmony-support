@@ -165,7 +165,7 @@
 2. `jq -e '(.moduleRoutes|length)>0 or ((.moduleRoutes|length)==0 and .projectRoute.route==null and .projectRoute.requiresHuman==true)' v.json`（R3；后半支只用于 §2.3 第 7 条「作用域无法解析」，其它情形空数组仍失败）。
 3. `jq -e '([.projectRoute] + .moduleRoutes) | all(if ((.confidence=="low") or ((.ambiguous.candidates|length)>0)) then (.route==null and .requiresHuman==true) else true end)' v.json
 4. `jq -e 'if .projectRoute.route==null then ([.moduleRoutes[].route]|all(.==null)) else true end' v.json
-5. route 闭包：`.projectRoute.route?, .moduleRoutes[].route?` 去 null 后必须是注册表 8 个 id 的子集。
+5. route 闭包：`.projectRoute.route?, .moduleRoutes[].route?` 去 null 后必须是注册表 10 个 id 的子集。
 6. 模块覆盖：`moduleRoutes[].module` 集合与 `scope.modules[].name` 集合相等；多出或缺失都报错（作用域无法解析时两侧同时为空，且 verdict 必须 `route=null` + `requiresHuman=true`）。
 7. 双解：`kind=="unknown"` ⇒ `projectRoute.route==null` 且 exit 2；非 unknown（`source-tree`/`apk` 均有输入证据）且全部 route=cannot-recover 且无 external ⇒ exit 6；部分可执行 ⇒ exit 0 且 `blockers` 非空时必须出现在 stdout。
 8. 6 的守卫：exit 6 时，`blockers.length` 必须等于 `moduleRoutes.length`，且每项 route 均为 `cannot-recover`。

@@ -1,4 +1,4 @@
-# 八条迁移路线表（APK → HAP）
+# 十条迁移路线表（APK → HAP）
 
 [文档索引](README.md)
 
@@ -57,11 +57,13 @@
 | 3 | [kmp-cmp-reuse](#53-kmp-cmp-reuse) | KMP + CMP 连 UI 一起复用（HarmonyOS target） | 是 | 外部（5）；**selectable=false** | ecosystem / entry-level（target 未核实） |
 | 4 | [recompile-flutter](#54-recompile-flutter) | Flutter 代码不动，用 OHOS 版 Flutter 重编 HAP | 是 | 外部（5） | ecosystem / entry-level |
 | 5 | [recompile-rn](#55-recompile-rn) | RN 代码不动，按 ohos RN 适配清单重打包 | 是 | 外部（5） | ecosystem / entry-level |
-| 6 | [electron-desktop](#56-electron-desktop) | Electron 运行时 + ArkTS 桥接套件，跑桌面应用 | 是（或可解包 asar） | 外部（5） | ecosystem + community / entry-level |
-| 7 | [arkweb-host](#57-arkweb-host) | 不迁 Web 代码，装进 ArkWeb 并用 JSBridge 给原生能力 | 否（Web 资产即可） | 外部（5） | official / entry-level |
-| 8 | [cannot-recover](#58-cannot-recover) | 判定不可源码级迁移，出证据，不转写 | 不限 | 本工具判定（0 或 6，视是否还有可执行部分） | self / repo-read |
+| 6 | [recompile-cordova](#56-recompile-cordova) | Cordova 工程不动，用 hcordova + @cordova-ohos 重建 HAP | 是 | 外部（5） | ecosystem / entry-level |
+| 7 | [recompile-ionic](#57-recompile-ionic) | Ionic/Capacitor 工程不动，用 hionic + openHarmony-capacitor 重建 HAP | 是 | 外部（5） | ecosystem / entry-level |
+| 8 | [electron-desktop](#58-electron-desktop) | Electron 运行时 + ArkTS 桥接套件，跑桌面应用 | 是（或可解包 asar） | 外部（5） | ecosystem + community / entry-level |
+| 9 | [arkweb-host](#59-arkweb-host) | 不迁 Web 代码，装进 ArkWeb 并用 JSBridge 给原生能力 | 否（Web 资产即可） | 外部（5） | official / entry-level |
+| 10 | [cannot-recover](#510-cannot-recover) | 判定不可源码级迁移，出证据，不转写 | 不限 | 本工具判定（0 或 6，视是否还有可执行部分） | self / repo-read |
 
-> `selectable`：`kmp-cmp-reuse` = false（登记但不可自动选中；遇到时 `projectRoute.route=null`、requiresHuman=true、`ambiguous.candidates` 列出本条）；其余 7 条 = true。
+> `selectable`：`kmp-cmp-reuse` = false（登记但不可自动选中；遇到时 `projectRoute.route=null`、requiresHuman=true、`ambiguous.candidates` 列出本条）；其余 9 条 = true。
 
 ## 5. 路线详情（固定十项）
 
@@ -69,7 +71,7 @@
 
 | 十项 | 注册表字段 | 说明 |
 |---|---|---|
-| 1 route id / 定义 | `id` / `title` | id 是判定、退出码、交接包的连接键，v1 固定 8 个 |
+| 1 route id / 定义 | `id` / `title` | id 是判定、退出码、交接包的连接键；本表 10 条，契约 registry 同步见 §7.2 D6 |
 | 2 技术栈与 UI 范式 | 无对应 | 本表补充，用于人工判断 |
 | 3 检测判据 | `detect.source[]` / `detect.apk[]` | APK 不可判时 `detect.apk=[]` + `apkUnavailableReason` |
 | 4 前置条件 | `preconditions[]` | `blocking=true` 表示未满足不得执行 |
@@ -87,7 +89,7 @@
 |---:|---|---|
 | 1 | route id / 定义 | **source-translate**：把源码逻辑转成本项目 TS，再经 `adapt-arkts` 到 ArkTS；机械部分确定性改写，其余按白名单做语义转写。不迁移 UI 等价。 |
 | 2 | 适用技术栈与 UI 范式 | Android JVM（Kotlin/Java）、JS/TS 生态的纯逻辑与数据层；UI 范式不限，因为 UI 不在本路线。 |
-| 3 | 检测判据（源码 / APK） | 源码：`src/main/java` 或 `src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.7 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
+| 3 | 检测判据（源码 / APK） | 源码：`src/main/java` 或 `src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.9 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
 | 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md):136）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
 | 5 | 交接方式 | null（本工具执行）：`node cli/port.ts`（L2–L6 九阶段）、`cli/adapt-arkts.ts`、`cli/transcribe-pack.ts`。 |
 | 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`src/arkts/reachability-probe.ts:17`）。 |
@@ -156,7 +158,37 @@
 | 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitcode.com/CPF-RN/ohos_react_native](https://gitcode.com/CPF-RN/ohos_react_native)、[gitcode.com/CPF-RN/usage-docs](https://gitcode.com/CPF-RN/usage-docs)。 |
 | 10 | 未验证项 | ① RN 版本矩阵与 usage-docs 条目数未核实；② 本项目未跑通；③ 第三方库覆盖率无数据；④ Expo 适用性未核实；⑤ 产物 HAP 的 native ABI 拆分未核实。 |
 
-### 5.6 electron-desktop
+### 5.6 recompile-cordova
+
+| # | 字段 | 内容 |
+|---:|---|---|
+| 1 | route id / 定义 | **recompile-cordova**：保留 Cordova 工程与 Web 代码，用 OpenHarmony 版 Cordova 工具链（`hcordova` + `@cordova-ohos/ohos`）重建 HAP；形态是 WebView 托管 + 源码 Har 模块内嵌 + 原生桥，必须重编译。 |
+| 2 | 适用技术栈与 UI 范式 | Cordova（HTML/JS/CSS + `cordova-plugin-*`）；UI 范式为 WebView 承载的 Web 页面 + 原生壳。 |
+| 3 | 检测判据（源码 / APK） | 源码：`config.xml`（`<widget>`）、`www/index.html` + `cordova.js`/`cordova_plugins.js`、`package.json` 含 `cordova` 字段（platforms/plugins）、`plugins/cordova-plugin-*/`。APK：`assets/www/**` + `assets/www/config.xml`（Cordova 资产典型形态）+ `assets/www/cordova.js`。 |
+| 4 | 前置条件 | OpenHarmony SDK API12+；DevEco 5.0+；编译前**必须手工集成 openssl**，否则链接失败；Node >=16（推荐 18）；框架 npm `@cordova-ohos/ohos` 14.0.2（基于 cordova-android 14.0.1）、CLI npm `hcordova` 1.0.7（对标 cordova 13.0.0）；需源码。 |
+| 5 | 交接方式 | 外部：[gitcode.com/CPF-Cordova](https://gitcode.com/CPF-Cordova)（82 仓库 = 77 插件 + 5 基建）；命令 `hcordova create` → `hcordova platform add ohos` → `hcordova plugin add cordova-plugin-xxx --platform ohos`；**CLI 没有 build/run**，必须由 DevEco 编译签名出 HAP。交接包：已鸿蒙化插件清单（`@cordova-ohos/*`）+ openssl 集成说明 + www 落位说明。 |
+| 6 | 验收方式 | `hcordova platform add ohos` 成功；DevEco 编译签名出 HAP；安装启动；`rawfile/www` 页面加载无白屏；已鸿蒙化插件的调用链通。 |
+| 7 | 能力边界 limits | ① 原生能力只认已鸿蒙化插件（77 个，包名 `@cordova-ohos/*`），未鸿蒙化的原版插件不能直接用，须自写 ArkTS/C++ 插件；② 本工具不执行构建：CLI 无 build/run，只交接给 DevEco；③ h5 资源必须落 `entry/src/main/resources/rawfile/www`（index.html + cordova.js/cordova_plugins.js 齐备）；④ rawfile 不能用 `file://`，必须用虚拟域 `https://www.example.com`；⑤ WebAttribute 动态属性设置不支持（抛 Method not implemented）；⑥ p12 客户端证书不支持别名，iframe 三方 cookie 需 `SameSite=None;Secure`；⑦ 插件 engines 声明 `@cordova-ohos/ohos>=2.0.0` 而框架已 14.0.2，版本错位风险未验证。 |
+| 8 | 证据级别 / verificationDepth | ecosystem（CPF 生态组织）；verificationDepth：entry-level（只读 README 与包元数据，未本地跑通构建） |
+| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitcode.com/CPF-Cordova](https://gitcode.com/CPF-Cordova)；npm `@cordova-ohos/ohos` 14.0.2、`hcordova` 1.0.7。 |
+| 10 | 未验证项 | ① 77 个插件的生态覆盖率未逐一核对；② 未在本地跑通 `hcordova create`/`platform add` 与 DevEco 编译；③ 插件 engines（`>=2.0.0`）与框架 14.0.2 的版本错位风险未验证；④ openssl 手工集成步骤未复核；⑤ SDK API12+/DevEco 5.0+ 之外的兼容性未核实。 |
+
+### 5.7 recompile-ionic
+
+| # | 字段 | 内容 |
+|---:|---|---|
+| 1 | route id / 定义 | **recompile-ionic**：保留 Ionic/Capacitor 工程与 Web 代码，用 OpenHarmony 版 Capacitor（`openHarmony-capacitor` + `hionic`）重建 HAP；形态是 WebView 托管 + 源码 Har 模块内嵌 + 原生桥，必须重编译。 |
+| 2 | 适用技术栈与 UI 范式 | Ionic（Angular/React/Vue）+ Capacitor 插件；UI 范式为 WebView 承载的 Web 页面 + 原生壳。 |
+| 3 | 检测判据（源码 / APK） | 源码：`capacitor.config.ts`/`capacitor.config.json`、`ionic.config.json`、`package.json` 含 `@ionic/*` 或 `@capacitor/*` 依赖、`dist/` 或 `www/` 资产、Capacitor 生成的 `android/`。APK：`assets/public/**` + `assets/capacitor.config.json`；Cordova 风格混合包则为 `assets/www/**` + (config.xml 或 capacitor.config)。 |
+| 4 | 前置条件 | OpenHarmony 5.0+；实测 SDK 5.0.5(17)、DevEco 6.0.0；必须集成 openssl 3.5；Node >=16；框架 `openHarmony-capacitor` 8.0.0-ohos-8.0.2（基于 `@capacitor/android` 8.0.0），**没有 npm 发行，必须 vendor 源码 `file:./capacitor`**；CLI `hionic`（bin `hcap`）2.1.16（基于 `@ionic/cli` 2.1.15）；需源码。 |
+| 5 | 交接方式 | 外部：[gitcode.com/CPF-Ionic](https://gitcode.com/CPF-Ionic)（50 仓库 = 44 插件 + 6 基建）；命令 `hionic start`/`hionic init` → `hionic platform add openharmony` → `hionic plugin add @capacitor/camera` → `hionic buildui` → `hionic buildapp openharmony`（**限 Windows**）→ `hionic run openharmony`。交接包：插件清单（44 个：29 个官方 `@capacitor-ohos/*` + 15 个 `@ionic-native/*`）+ vendor capacitor 说明 + Windows 构建限制。 |
+| 6 | 验收方式 | `hionic platform add openharmony` 成功；`hionic buildui` 产出 UI 资产；`hionic buildapp openharmony`（Windows）成功；`hionic run openharmony` 装机启动；已覆盖插件的调用链通。 |
+| 7 | 能力边界 limits | ① 原生能力只认已鸿蒙化插件（44 个，包名 `@capacitor-ohos/*`），未覆盖的须自写 ArkTS/C++ 插件；② `hionic buildapp openharmony` **限 Windows**，跨平台/CI 流程不可用；③ 框架无 npm 发行，必须 vendor 源码 `file:./capacitor`；④ h5 资源落 `rawfile/www`，不能用 `file://`，须用虚拟域 `https://www.example.com`；⑤ WebAttribute 动态属性设置不支持（Method not implemented）；⑥ p12 不支持别名，iframe 三方 cookie 需 `SameSite=None;Secure`；⑦ 版本按 tag 隔离（8.0.0-ohos-8.0.2 / 3.0.0-ohos-3.0.2 / 5.36.0-ohos-5.36.1 混线），选错 tag 的风险未验证；⑧ 本工具不执行构建。 |
+| 8 | 证据级别 / verificationDepth | ecosystem（CPF 生态组织）；verificationDepth：entry-level（只读 README 与包元数据，未本地跑通构建） |
+| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitcode.com/CPF-Ionic](https://gitcode.com/CPF-Ionic)；`hionic` 2.1.16、`openHarmony-capacitor` 8.0.0-ohos-8.0.2。 |
+| 10 | 未验证项 | ① 44 个插件的生态覆盖率未逐一核对；② 未本地跑通 `hionic` 全链路（含 Windows 构建）；③ 版本 tag 混线（8.0.0 / 3.0.0 / 5.36.0 三线）风险未验证；④ openssl 3.5 集成未复核；⑤ SDK 5.0.5(17)/DevEco 6.0.0 之外的兼容性未核实。 |
+
+### 5.8 electron-desktop
 
 | # | 字段 | 内容 |
 |---:|---|---|
@@ -171,7 +203,7 @@
 | 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitee.com/openharmony-sig/electron](https://gitee.com/openharmony-sig/electron)、[npm: @henan4254/electron-arkts-bridge-kit](https://www.npmjs.com/package/@henan4254/electron-arkts-bridge-kit)。 |
 | 10 | 未验证项 | ① 本项目未安装、未真机跑通桥接套件；② API 矩阵对应的 Electron 版本未核实；③ 6.0.0 以下/7.0.0 以上兼容性未核实；④ 一行 `init` 的确切 API 与返回未核实；⑤ 构建耗时无实测。 |
 
-### 5.7 arkweb-host
+### 5.9 arkweb-host
 
 | # | 字段 | 内容 |
 |---:|---|---|
@@ -186,7 +218,7 @@
 | 9 | 最后核实日期 + 依据链接 | 2026-11-21；[页面内调用应用侧方法](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/web-in-page-app-function-invoking)、[ArkWeb NDK JSBridge](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkweb-ndk-jsbridge)、[Web 组件 WebviewController](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-basic-components-web-webcontroller)。 |
 | 10 | 未验证项 | ① 未真机验证 JSBridge；② deprecated 接口与替代接口的关系只按官方条目转述（`registerJavaScriptProxy`→`registerJavaScriptProxyEx`、`ArkWeb_ProxyObject`→`ArkWeb_ProxyObjectWithResult`），未在目标 API 版本实测；③ WebView 私有 API 差异清单未建立；④ DevEco/SDK 门槛未核实。 |
 
-### 5.8 cannot-recover
+### 5.10 cannot-recover
 
 | # | 字段 | 内容 |
 |---:|---|---|
@@ -205,7 +237,7 @@
 
 | # | 检查 | 通过条件 |
 |---:|---|---|
-| 1 | 条目数 | `### 5.N` 恰好 8 个，N=1..8 |
+| 1 | 条目数 | `### 5.N` 恰好 10 个，N=1..10 |
 | 2 | 字段数 | 每条恰好 10 行，行号 1–10 固定，无空单元格 |
 | 3 | limits 非空 | 第 7 行至少 3 条，且每条说清"不覆盖什么" |
 | 4 | 证据级别 / depth | 第 8 行含 evidenceLevel ⊆ {`official`,`ecosystem`,`community`,`self`}（混合时先写主级别）与 verificationDepth（四值：`entry-level`/`full-read`/`reproduced`/`repo-read`；非 self 时必填，`repo-read` 仅 evidenceLevel=self 可用） |
@@ -222,7 +254,7 @@
 node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");const sec=s.split("## 5. ")[1].split("## 6. ")[0];const r=sec.split("\n").filter(l=>/^\| (10|[1-9]) \| /.test(l));console.log("fieldRows",r.length,"emptyCells",r.filter(l=>l.split("|").slice(2,-1).some(c=>!c.trim())).length)'
 ```
 
-期望：`fieldRows 80 emptyCells 0`。
+期望：`fieldRows 100 emptyCells 0`。
 
 ## 7. 未核实项与裁决记录
 
@@ -235,6 +267,8 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | kmp-cmp-reuse | CMP HarmonyOS target 是否存在/可用 | 整条路线 `selectable=false`，不能作为结论 |
 | recompile-flutter | 插件覆盖率、API12 之外版本、签名链 | 只能承诺已验证组合 |
 | recompile-rn | RN 版本矩阵、usage-docs 条目、第三方库覆盖率 | 适配清单可能不完整 |
+| recompile-cordova | 77 个插件覆盖率、hcordova 全链路、engines 2.0.0 vs 14.0.2 | 只能承诺已验证组合 |
+| recompile-ionic | 44 个插件覆盖率、hionic Windows 构建、三线 tag 混用 | 选错 tag 可能整包失败 |
 | electron-desktop | 矩阵对应的 Electron 版本、套件真实跑通、构建耗时 | 77.1% 支持率的适用范围不清 |
 | arkweb-host | JSBridge 真机行为、WebView 私有 API 差异、SDK 门槛 | 只到"官方文档存在"级 |
 | cannot-recover | 加固特征清单、"不可迁移"的证据门槛 | 结论依赖人工判断 |
@@ -248,6 +282,7 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | D3 | 3.7% / 80.3% / 588 行口径 | 两个口径都保留但写清分母：我们 = 闭包内 agent 可写行 15,798，本轮实测，`out/verify/` 未入库，跨环境不可复算；manual-reduction = 全仓 404,343 行 | 本表已写 |
 | D4 | [README.md](README.md) 索引 | 另开小卡处理，本卡不动 README | 待小卡 |
 | D5 | 注册表字段 | 补 `verify`（验收）与 `unverified`（未验证）为必填；映射表加 `selectable` | 已落地（schema 3），本表映射已更新 |
+| D6 | 注册表 id 集合 | 新增 `recompile-cordova` / `recompile-ionic`，注册表应从 8 条升到 10 条；契约第 1 条要求「改 id 集合必须升 major」，故需升 major 并同步 0/5/6 归属 | 本表已加 10 条；契约线需升 major 后联检（当前 migration-route 仍写 8 个） |
 
 ## 8. 证据来源与复核深度
 
@@ -264,6 +299,8 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | [docs/language-adapters.md](language-adapters.md):13,141 | self | 本机无 flutter、0 个 Dart 文件（2026-11-10） | 读原文 |
 | [gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter) | ecosystem | Flutter-OHOS 工具链、命令、产物路径 | 条目级（Lead 证据，未直连） |
 | [gitcode.com/CPF-RN/ohos_react_native](https://gitcode.com/CPF-RN/ohos_react_native) / [usage-docs](https://gitcode.com/CPF-RN/usage-docs) | ecosystem | RN-OHOS 适配层与清单 | 条目级（Lead 证据，未直连） |
+| [gitcode.com/CPF-Cordova](https://gitcode.com/CPF-Cordova) | ecosystem | Cordova-OHOS 工具链、插件与版本 | 条目级（只读 README/包元数据，未跑通构建） |
+| [gitcode.com/CPF-Ionic](https://gitcode.com/CPF-Ionic) | ecosystem | Ionic/Capacitor-OHOS 工具链、插件与版本 | 条目级（只读 README/包元数据，未跑通构建） |
 | [gitcode.com/CPF-KMP-CMP](https://gitcode.com/CPF-KMP-CMP) | ecosystem | KMP/CMP 发布物 2.2.21-1.0.0 / 1.9.2-1.0.0 | 条目级（Lead 证据，未直连） |
 | [gitee.com/openharmony-sig/electron](https://gitee.com/openharmony-sig/electron) | ecosystem | Electron OHOS 运行时与构建门槛 | 条目级（Lead 证据；作者只见搜索摘要） |
 | [gitee.com/openharmony-sig/aki](https://gitee.com/openharmony-sig/aki) | ecosystem | C++ ↔ ArkTS 绑定底座（API >= 15、零第三方依赖） | 条目级（搜索摘要；未读 README 全文） |
