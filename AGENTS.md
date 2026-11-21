@@ -29,10 +29,17 @@
 | id | 阶段 | 作用 |
 |---|---|---|
 | `precommit` | commit | 空白字符、决策阻塞、任务归档、描述漂移 |
-| `tests` | commit | `node --test tests/*.test.ts`（耗时以实测为准，不在文档里追写死数字） |
+| `tests` | commit | `npm test --silent -- --test-timeout=60000`（耗时以实测为准，不在文档里追写死数字） |
 | `staged-files` | commit | 暂存区必须落在允许路径前缀内 |
 | `session-open` | manual | 要求会话心跳活跃 |
 | `release` | release | 占位：未定义发布基线标记，保持关闭 |
+
+为什么 tests 门禁不直接写 `node --test`：
+
+- project-flow 在 `lib/gates/records.mjs:385` 硬编码：工作区改动全为 `.md` 时，「重」步骤整步跳过，本次运行仍记 `ok=true`；而 T 卡 done 前置只看最近一次 tests 的 `ok=true`，一次空跳就能满足「刚测过」。
+- 绕开方式：步骤命令不出现 `node` 与 `--test` 连写的字面量，改走 `npm test`（`package.json` 的 `scripts.test` 即 `node --test tests/`，语义不变）。
+- 维护注意一：任何 `flow gate update` 或重写 steps 的路径都会把它打回，并可能把 `timeoutSeconds` 重置为 600；改完必须用 `flow gate show tests --json` 核对命令与 900。
+- 维护注意二：这是绕上游硬编码的变通，不是设计；上游修好后应改回直白写法。
 
 跑门禁：
 
