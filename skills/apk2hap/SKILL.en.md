@@ -2,128 +2,157 @@
 
 [Documentation index](../../docs/README.md) · [简体中文](SKILL.md)
 
-**The agent procedure for apk2hap**: a source-level APK→HAP migration pipeline (current language adapter: ArkTS; tool names remain `arkts-*`). A conversion without a golden comparison is not accepted; **the agent only makes judgments, mechanical actions go to the CLI**.
+**The apk2hap orchestration manual**: source-level APK→HAP migration advances through **six layers (L1–L6) plus a cross-cutting orchestration surface (X)**, not a linear runbook. Every layer states its entry criteria, execution, exit criteria, and failure rollback; the module contracts (inputs/outputs/exit codes) live in [docs/modules.md](../../docs/modules.md) §1–§4, while command truth and the full parameter set live in [docs/workflow.md](../../docs/workflow.md) and each CLI's `--help`. A conversion without a golden comparison is not accepted; **the agent only makes judgments, mechanical actions go to the CLI**.
 
 ## When to use / when not to
-- Use: pure logic modules; when you need to prove "it was converted correctly"; when upstream will sync repeatedly.
-- Do not use: UI (Compose→ArkUI rewrite), reflection/pluginization, rendering/gestures/animation, or other modules that cannot produce golden.
-- No automatic conversion below 15% coverage (hand-written port only).
+- Use: pure logic modules; when you must prove "it was converted correctly"; when upstream syncs repeatedly; when the migration must be split into acceptable layers.
+- Do not use: reflection/pluginization, rendering/gestures/animation, or other modules that cannot produce a golden; UI only goes through L4 skeletons plus manual work, with no equivalence promised.
+- No automatic conversion below 15% coverage (hand-written port only); when triage returns `verdict=low`, stop.
 
 ## Token discipline
-1. Doctor/triage first, then extract-closure; read only files inside the closure, not the entire source tree.
-2. pack-context before the transcript: read the context pack (legado closure 21,244 B ≈ 5.6k tokens), not the 138 KB of source.
-3. Read only packs / reports / DIFFs, never re-read full logs; complete logs go to `out/logs/` and are grepped when needed.
-4. explain-errors instead of hand-written scripts; handle only residuals / needs-review.
-5. Stop chaining commands by hand: prefer port; do one module per semantic transcript, with only the pack + this skill in context.
+1. Doctor + triage first, then extract-closure; read only files inside the closure, not the entire source tree.
+2. Run `transcribe-pack` before transcription and read only `prompt.md` plus this skill; do not re-read the source.
+3. Read only task packs / reports / DIFFs / `out/port-report.json`; full logs go to `out/logs/` and are grepped on demand.
+4. Use `explain-errors` to locate errors; look only at `residuals` / `needs-review` / `manual`.
+5. Use `port` for the mechanical L2–L6 segment instead of chaining commands by hand; transcribe one module at a time.
 
-## Tool status (2026-11-10 v4)
-✅ Implemented (23 entrypoints = 21 cli/*.ts + 2 scripts, including case): doctor / analyze-coupling / triage-boundary / assess-conversion / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / arkts-fix / ui-skeleton / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / device-test / docs-metrics / mcp-server / case + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`. Review records are in `docs/review-report.md`.
-All entrypoints' `--help` exits 0, an unknown argument exits 2; port/doctor are now fail-closed (empty values / missing prerequisites are not let through).
+## Orchestration rules
+- Layers hand off only through on-disk artifacts (closure, task pack, golden, report, HAP), never through conversation memory; a missing artifact means the work is not done.
+- Gates are fail-closed: a stage that could run but did not (SKIP) is as bad as a failure; never write down a "known failure" and never hand-edit logs.
+- One module, one layer, one write scope; never modify the same tree in parallel across layers.
+- Every rollback carries the artifact path plus the raw gate output so the next layer or a human can reproduce it directly.
 
-## Fixed command sequence
-### 0 Environment precheck (mandatory)
-```bash
-node cli/doctor.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--case <dir>] [--json] [--report <path>]
-```
-Exit code 0 = no FAIL (WARN is allowed); fix any FAIL before running gates — never run gates on an unhealthy environment.
-### 1 Triage
-```bash
-node cli/analyze-coupling.ts --list-langs
-node cli/analyze-coupling.ts --root <project> --lang <jvm|js-ts|dart|c-cpp|swift> [--json] [--top 15]
-```
-`verdict=low` (<15%) → stop.
-### 2 Extract the closure
-```bash
-node cli/extract-closure.ts --root <project> --entry <file.kt> [--lang jvm] [--out <dir>] [--report <path.json>] [--json]
-```
-Read only the `files/role/boundaries` report; do not read `coupled` files one by one. `--out` must point outside `--root` (rejected by default); a rerun cleans up old artifacts according to the managed manifest.
-### 3 Transcript context pack
-```bash
-node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--max-bytes 200000] [--exclude <glob>] [--json] [--report <path>]
-```
-Read the Markdown pack (file list / signatures / F32 markers) to prepare the transcript; do not re-read the entire source.
-### 3b js-ts branch (semantic transcript can be skipped)
-```bash
-node cli/extract-closure.ts --root <web> --lang js-ts --entry <entry.ts> --out ../out/closure
-node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
-node cli/gen-golden.ts --lang js-ts --main <harness.mjs> --out out/gen-golden
-```
-The closure resolves tsconfig/jsconfig paths and vite aliases by default (`--no-alias` turns it off; look at unresolved.alias/target for broken links); pack-context includes one level of member signatures by default (`--no-members` turns it off). After golden, go straight to adapt-arkts → diff-gate → lint/reach/build; the mechanism case is `cases/js-ts` (`node cases/js-ts/run.mjs` reruns G1-G4); the scale case is `cases/js-ts-yoga` (`node cases/js-ts-yoga/run.mjs`, MIT-licensed 3,303 lines, 4/4 PASS, ArkTS 136→0).
-### 4 Produce golden (agent decides scenarios)
-```bash
-node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
-```
-Scenarios cover empty/full/overlong/multi-segment/special characters; exit 3 = the two outputs differ, exit 4 = missing harness (write Main.kt first).
-### 5 Semantic transcript (the agent's main arena)
-Kotlin → TS: line-by-line equivalence; no any/unknown/as const/globalThis; mark floating-point accumulation points with `// F32:`; keep class and method names; use erasable syntax. For rules, consult only `rules/arkts-restrictions.en.md`.
-### 6 Fidelity gate (must be 100%)
-```bash
-node cli/verify-fidelity.ts --golden <golden.json> --actual <actual.json> [--key scenario] [--items pages] [--field text] [--json]
-```
-FAIL / MISSING → locate it from the DIFF lines only; do not re-read the full text.
-### 7 Mechanical ArkTS adaptation
-```bash
-node cli/adapt-arkts.ts --src <ts-dir> --out <ets-dir> --ets --report out/adapt-report.json [--json] [--fail-on-residual]
-```
-Look only at `report.residuals`; `crossfile-type-ref` / `rename-uncertain` need human review (cross-file type references through value imports are not renamed automatically; change them to import type or handle them by hand); after fixing, **rerun step 6**.
-### 8 Residual error localization
-```bash
-node cli/explain-errors.ts --log <hvigor.log|errors.json> [--root <ets-root>] [--max 20] [--rule arkts-*] [--json] [--report <path>]
-```
-Output = rule / file:line:col / source snippet / fix anchor; `file="?"` is listed separately; stop writing your own scan scripts.
-### 9 Compile gates (both steps required, must be 0)
-```bash
-node cli/lint-arkts.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
-node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [--entry pages/Index.ets] [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
-```
-The second step is not optional: entry reachability checks only some files, and only full reachability sees everything. **WARN-level `arkts-*` diagnostics count as violations** (globalThis was measured as a WARN). lint does a clean build every time by default (clears .hvigor/cache and the module build, about 6-7s); gates/CI must not use `--no-clean`; on failure run step 8 explain-errors first.
-### 10 One-shot gate (optional, recommended)
-```bash
-node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all [--autofix] [--no-autofix] [--arkts-fix-out <dir>] [--fidelity-key <k>] [--fidelity-items <items>] [--fidelity-field <field>] --report out/port-report.json [--json] [--continue]
-```
-Stage order: analyze→adapt→autofix→diff→fidelity→lint→reach→build→device. **Strict by default**: adapt residuals (exit 3) → FAIL; `--allow-residuals` is the only waiver switch (the reason must be recorded in the report). **device is optional**: enabled only with `--device <ip:port>`; `--signed-hap <hap> --bundle <id> --ability EntryAbility` performs install+launch+screenshot, and without signed-hap it only checks; the default 7 stages are unchanged. **autofix is optional and off by default**: only `--autofix` enables it (requires `cli/arkts-fix.ts`), and `--no-autofix` turns it off explicitly; it affects diff only (diff uses the fixed directory when transforms>0), while lint/reach/build still use `--project`. **The diff stage is a WARN**: needs-review>0 only warns and does not block, and only `--strict-diff` treats it as a failure; report counts include warn. **lint/reach FAIL automatically runs explain-errors** (`--no-explain` disables it, `--explain-max` defaults to 5), and the summary gives the rule + file:line directly. **A device failure stops immediately**; the screenshot is written to `<logs>/device.jpeg`, and metrics include check/install/launch/screenshot.
-### 11 Build
-```bash
-node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]
-```
+## Which layer am I in? (locate first)
+Check whether the artifact exists first, then whether the gate passed; a missing artifact means the layer was never entered, so do not guess from chronological order.
+
+| State at hand | Layer / submodule | How to tell |
+|---|---|---|
+| Environment readiness unknown | Before any layer | `doctor --json` reports FAIL: fix it first |
+| Only Android source, no closure | L1a | No triage report, no `closure` |
+| Closure present, no context pack | L1b | `context.md` missing |
+| Context pack present, no golden | L2a | `golden.json` missing, or `gen-golden` non-zero |
+| Golden present, no task pack | L2b | `transcription-task.json` missing |
+| Task pack produced, `agentSlots` unwritten | L2c | TS not on disk, `actual.json` missing |
+| TS complete, `.ets` missing or residuals > 0 | L2d | adapt report `residuals` non-empty |
+| Compile complains about unconverted Android APIs | L3 | Mapping miss, or `blocked` slots still listed |
+| Compiles but the UI is a shell | L4 | `manualPoints` non-empty in `mapping.md` |
+| Build / signing / install not passing | L5 | No `BUILD SUCCESSFUL`, no signed HAP, no device report |
+| All gates green but no equivalence evidence | L6a | `verify-fidelity` never run, or not 100% |
+
+## L1 Triage and scope
+- **L1a Feasibility** (reports only, no code tree): `node cli/analyze-coupling.ts --root <project> --lang <jvm|js-ts|dart|c-cpp|swift> --json`; low-API files via `node cli/triage-boundary.ts --root <dir> --json`; shares via `node cli/assess-conversion.ts --root <repo> --lang <jvm> --json`.
+- **L1b Closure and environment**: `node cli/extract-closure.ts --root <project> --entry <file> --out ../out/closure --report ../out/closure.json --json` (`--out` may be outside `--root`, or inside one of the safe subdirectories `.refs/`, `out/`, `dist/`, `build/`; any other subdirectory needs `--allow-out-in-root`, which `--force` mirrors with a warning), then `node cli/pack-context.ts --closure ../out/closure --out out/context.md --json`.
+- **Language adapters**: check supported langs with `analyze-coupling --list-langs`; add a new language against the contract in `adapters/README.md`.
+- **Entry criteria**: source root and candidate entries identified; `node cli/doctor.ts --project <harmony> --json` exits 0 (WARN may pass); do not proceed on an unhealthy environment.
+- **Execution**: triage the `verdict` first, then extract the closure; read only `files/role/boundaries` from the report and never read `coupled` files one by one; read only the Markdown context pack.
+- **Exit criteria**: three triage reports + closure directory + `context.md`; `verdict != low`; `coupled` boundaries recorded (L2 handles them as boundary stubs). Numbers are measured, not asserted.
+- **Failure rollback**: `verdict=low` → stop automatic transcription and port by hand; closure out of bounds or broken link → back to L1b to fix the entry or `--lang`; doctor FAIL → fix the environment before entering L2.
+
+## L2 Semantic transcription
+- **L2a Entry bar**: `node cli/gen-golden.ts --lang <jvm|js-ts> --src <closure> --main <Main.kt> --out <dir> --json` (for js-ts use `--main <harness.mjs>`). This is the hard prerequisite for starting L2; the tool belongs to L6a.
+- **Revalidating an existing golden**: rerun `gen-golden` into a temporary `--out` (for example `out/<case>/golden-recheck`, so the existing golden is not overwritten) and compare its sha256 with the existing `golden.json`: a match lets the layer proceed, a mismatch means the golden is stale and must be regenerated through L2a.
+- **L2b Task pack**: `node cli/transcribe-pack.ts --closure <dir> --out out/transcription --golden <golden.json> --json` → `transcription-task.json` + `prompt.md`, carrying `editPlan` (`auto` / `agent` / `blocked` classification, `agentSlots`, batches) and the acceptance commands.
+- **L2c Semantic writing**: the agent or a human writes runnable TS slot by slot from `agentSlots` (no any/unknown/as const/globalThis; mark floating-point accumulation points with `// F32:`), with `cases/<case>/replay.ts` producing `actual.json`; never write `blocked` slots.
+- **L2d Structural adaptation**: `node cli/adapt-arkts.ts --src <ts-dir> --out <ets-dir> --ets --report out/adapt-report.json --fail-on-residual`; exit 3 = residuals remain and need human work.
+- **js-ts branch**: with `--lang js-ts` the golden runs the harness directly, semantic transcription can be skipped, and the path goes adapt → diff → lint/reach/build.
+- **Entry criteria**: L1 exit criteria met; `gen-golden` exits 0 twice with identical output; exit 4 means the harness is missing, so write `Main.kt` or `harness.mjs` first and return to L2a.
+- **Execution**: `transcribe-pack` → write TS from `agentSlots` → replay → adapt; do not touch `auto` slots and leave `blocked` slots to a human with a recorded note.
+- **Exit criteria**: `verify-fidelity` 100% with no MISSING; adapt `residuals=0`; `diff-gate` reports no `needs-review` (or the exception is adjudicated and recorded).
+- **Failure rollback**: fidelity fails → back to L2c with the `scenario` key and the DIFF items, never edit the golden to match; adapt exit 3 → back to L2d and fix per `residuals` (`crossfile-type-ref` / `rename-uncertain` always need a look); unstable golden → back to L6a and fix the harness.
+
+## L3 Platform API adaptation
+- **L3a Mapping data**: `rules/api-mapping.md` is the single source of truth; after editing it, regenerate `rules/android-equivalence.json` with `node cli/arkts-query.ts --build` (or `--refresh`); the generated file carries a `sourceSha256` guard, so hand-editing the JSON gets overwritten.
+- **L3b Mapping consumption**: inside `transcribe-pack`, `loadMappings` / `matchMapping` / `detectApis` write hits into the task pack; the three `automation` grades (`measured` / `inferred` / `manual-only`) land in `auto`, `agent`, and `manual`, while `kind=none` goes to `blocked`.
+- **L3c Query surface**: `node cli/arkts-query.ts --android <api>` finds the equivalent symbol, `--query <text>` searches SDK APIs, `--rule <id>` looks up ArkTS rules; offline, with no SDK copied into the repo.
+- **SDK index**: `arkts-query --index <dir>` reuses a local index and `--sdk` defaults to `$OHOS_BASE_SDK_HOME`; when a lookup misses, first confirm the index covers that version.
+- **Entry criteria**: the closure exists; to extend mappings, edit the md first and regenerate the JSON (L3a), confirm `sourceSha256` matches the md, then rerun L2b.
+- **Execution**: query before editing; write `agent` hits into the TS and `manual` hits into the manual list; handle repeated uses of one API in task-pack batches.
+- **Exit criteria**: every hit traces to `api` + `kind` + `automation` + `note` (rule ids exist only in the task pack's ArkTS rule list, not mapped per hit); every `blocked` slot has a recorded human disposition; no Android symbols remain in the `.ets` tree.
+- **Failure rollback**: symbol missing or semantics doubtful → back to L3c to verify, then downgrade to `manual` and add the mapping in L3a; wrong `kind` / `automation` → back to L3a, regenerate, and rerun `transcribe-pack`.
+
+## L4 UI adaptation
+- **L4a Skeleton generation**: `node cli/ui-skeleton.ts --src <one .kt> --out <dir> --json` turns a single-file Compose screen into `<Name>.ets` + `mapping.md`; only single files and allowlisted components are accepted, and the output carries `manualPoints`.
+- **L4b Resources and themes (currently zero implementation)**: themes / resources / icons / Sheet / Dialog / animation / gestures / platform APIs are all out of scope; only `excludedRules` and `manualRules` in `rules/ui-mapping.json` record the policy, so a human must fill them in — never present them as covered.
+- **Integrating into the project**: `ui-skeleton --integrate <copy>` (equivalent to `--out-project`) writes only to the project copy and adds routing; the upstream project is untouched.
+- **Entry criteria**: the module contains Compose UI; the corresponding logic has passed L2 (or the UI carries no semantics); the single file can be located.
+- **Execution**: run the skeleton first, then rewrite interaction and theme by hand using `unmapped` / `manualPoints` in `mapping.md`; the output is not compiled, so it must pass L5c.
+- **Exit criteria**: in `mapping.md`, append one `### Disposition: <Component>` section per `manualPoint`, stating adopt/replace/drop + reason + landing file:line (mapping.md is generated by ui-skeleton and overwritten on rerun, so backfill after the final run); and build / lint / reach are green (enforced in L5c / L6b); never cite the skeleton as fidelity evidence.
+- **Failure rollback**: a component outside the allowlist → rewrite by hand and backfill the rules; needing themes/resources → mark as unimplemented and hand over; skeleton does not compile → fix the structure instead of widening the allowlist.
+
+## L5 Engineering and build
+- **L5a Dependencies and resources**: `node cli/dependency-advisor.ts --root <android> --out out/dependency-advisor --json` produces a four-grade worklist (`auto` / `partial` / `manual` / `none`); `node cli/resource-map.ts --project <android> --out out/resource-map --json` produces manifest fragments plus element JSON for string/color, and `manual[]` needs a human.
+- **L5b Project assembly**: `module.json5` only has a fragment emitted by `resource-map`; `app.json5` and `oh-package.json5` have no generation code anywhere under `src/` (`app.json5` is only existence-checked by doctor); assembly is a manual step and the output must parse.
+- **L5c Build, signing, install**: `doctor` → `build-hap` → `sign-hap` → `device-test`; signing parameters are in `node cli/sign-hap.ts --help`, and `--install` / `--launch` talk to the device directly.
+- **Release framing**: `build-hap --mode release` goes through the same gates as debug, but signing material and profile differ, so never share one HAP between them.
+- **Entry criteria**: `.ets` passed L2/L4; SDK and hvigor are ready (`doctor` reports no FAIL); signing material (p7b / p12 / cer / alias / password env vars) is present.
+- **Execution**: run the advisor and resource-map to clear the worklist, assemble the project, then build; send the build log to disk and read only its tail and error lines.
+- **Exit criteria**: `BUILD SUCCESSFUL`; the signed HAP installs; `device-test` produces JSON evidence for check / install / launch / screenshot; every `manual` / `none` item is disposed of.
+- **Failure rollback**: dependency `none` → write an adapter by hand and backfill the worklist; build failure → locate with `explain-errors` and return to L2d/L3; signing failure → supply the material and never bypass signing; map install error codes per workflow §7.
+
+## L6 Behavior verification
+- **L6a Behavioral equivalence**: `gen-golden` produces the golden, `node cli/verify-fidelity.ts --golden <g.json> --actual <a.json> --json` compares it, and `corpus` does sampling/filtering/diffing (`node cli/corpus.ts sample|filter|diff`). This is the only evidence that the conversion is correct.
+- **L6b Compile acceptability**: `diff-gate` (type-level drift only, WARN), `lint-arkts`, `reachability-probe`, and `check` (build + full-graph reachability in one command); this only proves "compiles and installs", not equivalence.
+- **L6c Evidence and audit**: `explain-errors` (error → rule/location/fix anchor), `docs-metrics` (recomputes canonical numbers from truth files), `ai-touch` (counts auto/agent/blocked lines), `case` (reruns a case stage by stage).
+- **Falsification boundary**: fully green L6b only means it compiles and installs; behavioral equivalence must be proven separately by L6a fidelity, and neither substitutes for the other.
+- **Entry criteria**: L2–L5 artifacts all exist (TS / ETS / golden / actual / project); `golden.json` and `replay.ts` are in `cases/<case>/`.
+- **Execution**: run L6a before L6b; make equivalence green before discussing compilation; `lint` / `reach` do a clean build by default, so gates must not use `--no-clean`.
+- **Exit criteria**: fidelity 100% with no MISSING; lint 0 ERROR + 0 WARN-level `arkts-*`; full reachability 0; build succeeds; evidence is recomputable (sha256 / counts / error counts).
+- **Failure rollback**: fidelity → back to L2c (with scenario and DIFF); lint/reach → run `explain-errors`, then back to L2d or L3; build → back to L5c; green L6b never implies L6a passed.
+
+## X Cross-cutting: orchestration and interfaces
+`port` is the only integrator for L2–L6 and runs nine stages only (`STAGE_ORDER` at `src/orchestration/port.ts:22`): analyze → adapt → autofix → diff → fidelity → lint → reach → build → device. The prepare chain (extract-closure / pack-context / gen-golden / transcribe-pack) sits outside it; `port` produces neither a closure nor a golden.
+`SKIP` is not a pass: `report.pass` requires no FAIL, no SKIP, and at least one PASS/WARN; only diff exit 3 counts as WARN. Strict is the default: adapt residuals are FAIL, and `--allow-residuals` is the only waiver switch, with a recorded reason.
+The one prepare exception is `--transcribe-pack`: it is inserted before the first non-analyze stage and reuses `--src` / `--adapt-src` as the closure directory, while still not extracting a closure.
+Other interfaces: `case.ts` reruns a case by stage (`--list` shows the inventory); `mcp-server.ts` exposes the tool surface; `scripts/acceptance.mjs` is the release regression, and `scripts/stage-case.mjs` stages external evidence (`--check` verifies sha256).
+Release regression runs `node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]`: it hard-asserts stage artifacts and sha256, auto-SKIPs arkts-gate without an SDK, and FAILs when the evidence changed.
+
+## Mandatory human intervention points (artifact + location)
+| Point | Artifact and location | Decision |
+|---|---|---|
+| Whether to port the module | Triage report `verdict` | <15% → stop |
+| Scenario design / harness | `cases/<case>/harness/`, `<out>/Main.kt` | `gen-golden` exit 0 twice, identical |
+| Semantic transcription | `agentSlots` in `out/transcription/transcription-task.json` | fidelity 100%, `blocked` untouched |
+| Boundary stubs | `--manual-extractions` JSON | golden compiles |
+| Residuals and needs-review | `out/logs/adapt-report.json`, diff report | `residuals=0` or a recorded exception |
+| After the UI skeleton | `<Name>.ets` + `manualPoints` in `mapping.md` | lint/reach/build green, behavior not promised |
+| Dependencies and resources | `dependency-worklist.json`, `manual[]` in `resource-map.json` | no item left undisposed |
+| Signing material and install | AGC profile, keystore, cert | `sign-hap` exit 0 and device evidence complete |
 
 ## Three gates
-| Gate | Pass condition | On failure |
+| Gate | Pass condition | Rollback on failure |
 |---|---|---|
-| Fidelity | 100% (every item equal; MISSING also counts as FAIL) | Return to step 5 and locate it by DIFF |
-| ArkTS | lint 0 + full reachability 0; **including WARN-level `arkts-*`** | Fix with explain-errors + rules; changing semantics is forbidden |
-| Build | BUILD SUCCESSFUL | Check `rules/pitfalls.en.md` |
+| Fidelity (L6a) | 100%, every item equal; MISSING also counts as FAIL | Back to L2c, locate by DIFF, never edit the golden |
+| ArkTS (L6b) | lint 0 + full reachability 0, **including WARN-level `arkts-*`** | Run `explain-errors`, then back to L2d / L3; never change semantics |
+| Build (L5c) | `BUILD SUCCESSFUL` + installable | Back to L5c and check `rules/pitfalls.md` |
 
-## Release regression (one command)
-```bash
-node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
-```
-5-stage hard assertions: stage 22/4,925, golden sha256, replay 62/62, adapt 43/41/9/9/7, arkts-gate in two framings (codemod 9 diagnostics vs reference 0 errors + build). Without an SDK it automatically SKIPs arkts-gate; if the evidence changes it FAILs.
+## Common failures
+| Symptom | Cause | Action |
+|---|---|---|
+| `port` reports SKIP | A prerequisite flag is missing, so the stage never ran | Supply the flag; SKIP still exits 1 and is not a pass |
+| SDK layout incomplete | `--sdk` is not the root containing `26.0.0/ets` | Point it at the correct SDK root |
+| adapt FAIL: scan of 0 files | `--adapt-src` points at Kotlin/Java | Point it at the TS transcript directory |
+| adapt exit 3 | The codemod left constructs it will not rewrite | Fix the residuals; `--allow-residuals` is a recorded exception only |
+| `gen-golden` exit 3 | Two runs differ | Remove timestamps / randomness / absolute paths / unstable ordering |
+| `gen-golden` exit 4 | No harness exists | Write `Main.kt` or `harness.mjs`, then rerun |
+| fidelity reports MISSING | replay never covered a scenario | Add the replay scenario; do not edit the golden |
+| lint/reach 0 ERROR but WARN | WARN-level `arkts-*` is also a violation | Fix the rule named by `explain-errors` |
+| The second lint suddenly passes | hvigor reused its cache | Gates use a clean build; `--no-clean` is forbidden |
+| Install errors 9568320 / 9568257 / 9568258 | Unsigned / profile not trusted / deviceTypes mismatch | Sign, switch to an AGC profile, align deviceTypes |
+| `sign-hap` exit 2 | hap-sign-tool.jar or java is missing | Supply `--tool` and `--java` explicitly (JDK 17+) |
+| `port` reports INCOMPLETE | At least one SKIP and no FAIL | Fill the prerequisites behind each SKIP; never accept it |
+| `ui-skeleton` cannot find components | Not a single file, or no mappable `@Composable` | Hand over for a manual rewrite; do not widen the allowlist |
+| The task pack still has `blocked` slots | An equivalent symbol is missing | Back to L3 to add the mapping, or implement by hand with a record |
+| `--stages device` without `--device` | device is opt-in | Add `--device <ip:port>` or drop the stage |
+| `--signed-hap` without `--bundle` | Install/launch inputs are incomplete | Add `--bundle`, and `--device` as well |
 
-## Real device (optional)
-```bash
-node cli/device-test.ts --target <ip:port> --check [--hdc <sdk>/toolchains/hdc]
-node cli/device-test.ts --target <ip:port> --hap <signed.hap> --install --bundle <id> --ability EntryAbility --screenshot out/device.jpeg
-```
-On install failure read errorCode: 9568320 unsigned / 9568257 profile not trusted / 9568258 deviceType mismatch; do not bypass signing. After signing, use `--bundle --ability` to launch and capture hilog.
-
-## Case reproduction (external evidence)
-Cases depend on TS artifacts from external `.refs` (GPL-derived, not committed): `node scripts/stage-case.mjs --refs <refs> --case cases/legado`; `--check` verifies sha256; `cases/*/ts/` is already in `.gitignore`.
-
-## The agent only makes judgments
-- Do: whether a module is pure logic / can produce golden; scenario design; semantic transcript; residuals/needs-review judgment; deciding to give up when coverage is insufficient.
-- Do not: chaining commands by hand, re-reading logs, copying errors one by one, redoing codemod adaptation, UI rewrites, real-device verification, treating diff-gate as semantic proof.
-
-## Environment and references
-Node ≥22 (measured 26.13.0); for `OHOS_BASE_SDK_HOME` and `HVIGOR_HOME` see HANDOFF §7; rules `rules/arkts-restrictions.en.md`, `rules/pitfalls.en.md`, `rules/api-mapping.en.md`; adapters `adapters/README.en.md`; cases `cases/legado/README.md`.
-
-## New case checklist (templates: `cases/legado`, `cases/js-ts`, `cases/js-ts-yoga`)
-1. Triage: `node cli/analyze-coupling.ts --root <project> --lang <id> --json` (<15% stop).
-2. Closure: `node cli/extract-closure.ts --root <project> --entry <entry> --lang <id> --out out/<case>/closure --report out/<case>/closure.json --json` (`--out` must be outside `--root`).
-3. Context: `node cli/pack-context.ts --closure out/<case>/closure --lang <id> --out out/<case>/context.md --json`.
-4. harness/golden: `node cli/gen-golden.ts --lang <id> --main cases/<case>/harness/<name>.mjs --out out/<case>/golden --json` (jvm: `--src <closure> --main <closure>/Main.kt`; `--out` outside the harness directory).
-5. replay/fidelity: `node cases/<case>/replay.ts > out/<case>/actual.json` (or `cases/js-ts/replay.mjs`); `node cli/verify-fidelity.ts --golden out/<case>/golden/golden.json --actual out/<case>/actual.json` (if the shapes differ add `--items/--field`; must be 100%).
-6. adapt/diff: `node cli/adapt-arkts.ts --src out/<case>/closure --out out/<case>/adapt --ets --report out/<case>/adapt.json`; `node cli/diff-gate.ts --before out/<case>/closure --after out/<case>/adapt --json`.
-7. probe: `node cli/reachability-probe.ts --project <parity> --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME --json` (0 ERROR + 0 WARN).
-8. Write to disk: `cases/<case>/README.md` (scope/commands/expected numbers/evidence) + `harness/` + `replay.*` + `golden.json`; use `stage-case`/closure copies for external evidence, and put logs in `out/` (gitignored).
-9. Evidence/templates: write sha256, counts, and error counts into the README; JVM template `cases/legado/README.md`, js-ts templates `cases/js-ts/README.md`, `cases/js-ts-yoga/README.md`.
+## New case checklist
+0. Environment: `node cli/doctor.ts --project <harmony> --json` reports no FAIL; take the entrypoint inventory from `ls cli` as measured, and do not maintain a count in docs.
+1. Triage: `node cli/analyze-coupling.ts --root <project> --lang <id> --json`; for low-API share also run `triage-boundary`.
+2. Closure: `extract-closure --out out/<case>/closure --report out/<case>/closure.json` (`--out` outside `--root`, or inside a safe subdirectory of `--root`).
+3. Context: `pack-context --closure out/<case>/closure --out out/<case>/context.md --json`.
+4. Harness and golden: `gen-golden --lang <id> --main cases/<case>/harness/<name>.mjs --out out/<case>/golden` (add `--src` for jvm).
+5. Task pack and transcript: `transcribe-pack --closure out/<case>/closure --out out/<case>/transcription --json`, then write TS from `agentSlots`.
+6. Replay and fidelity: `cases/<case>/replay.ts > out/<case>/actual.json`, and `verify-fidelity` must be 100%.
+7. adapt and diff: `adapt-arkts --ets`, `diff-gate --before <ts> --after <ets>`; bring `residuals` to zero.
+8. Project gates: `lint-arkts` + `reachability-probe` (or `check`) at 0 ERROR / 0 WARN, and `build-hap` succeeds.
+9. Write to disk: `cases/<case>/README.md` with scope / commands / expected numbers / sha256 + `harness/` + `replay.*` + `golden.json`; stage external evidence with `stage-case`, logs into `out/` (gitignored).

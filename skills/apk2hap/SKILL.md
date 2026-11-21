@@ -2,128 +2,157 @@
 
 [文档索引](../../docs/README.md) · [English](SKILL.en.md)
 
-**apk2hap 的 agent 操作流程**：APK→HAP 源码级迁移流水线（当前语言适配器：ArkTS；工具名保留 `arkts-*`）。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
+**apk2hap 的编排手册**：APK→HAP 源码级迁移按**六层（L1–L6）+ 横切编排面（X）**推进，不是顺序 runbook。每层给出准入、执行、准出、失败回退；子模块契约（输入/输出/退出码）见 [docs/modules.md](../../docs/modules.md) §1–§4，命令真源与参数全集见 [docs/workflow.md](../../docs/workflow.md) 与各 CLI `--help`。没有 golden 对照的转换不予采信；**agent 只做判断，机械动作交给 CLI**。
 
 ## 何时用 / 不用
-- 用：纯逻辑模块；需要证明「转对了」；上游会反复同步。
-- 不用：UI（Compose→ArkUI 重写）、反射/插件化、渲染/手势/动画等跑不出 golden 的模块。
-- 覆盖率 <15% 不做自动转换（只做人写移植）。
+- 用：纯逻辑模块；需要证明「转对了」；上游会反复同步；要把迁移拆成可验收的层。
+- 不用：反射/插件化、渲染/手势/动画等跑不出 golden 的模块；UI 只走 L4 骨架 + 人工，不承诺等价。
+- 覆盖率 <15% 不做自动转换（只做人写移植）；分诊 `verdict=low` 直接停。
 
 ## Token 纪律
-1. 先 doctor/分诊，再 extract-closure；只读闭包内文件，不读整棵源码树。
-2. 先 pack-context 再转写：读上下文包（legado 闭包 21,244 B ≈ 5.6k token），不读 138 KB 源码。
-3. 只读包 / 报告 / DIFF，不复读全文日志；完整日志落盘 `out/logs/`，需要时再 grep。
-4. explain-errors 替代手写脚本；只处理 residuals / needs-review。
-5. 不再手工串命令：优先 port；语义转写一次一个模块，上下文只放 pack + 本 skill。
+1. 先 doctor + 分诊，再 extract-closure；只读闭包内文件，不读整棵源码树。
+2. 转写前先 `transcribe-pack` 出任务包，只读 `prompt.md` + 本 skill；不重读源码。
+3. 只读任务包 / 报告 / DIFF / `out/port-report.json`；完整日志落 `out/logs/`，按需 grep。
+4. 错误定位用 `explain-errors`；只看 `residuals` / `needs-review` / `manual`。
+5. L2–L6 的机械段用 `port`，不手工串命令；语义转写一次一个模块。
 
-## 工具状态（2026-11-10 v4）
-✅ 已实现（23 个入口 = 21 个 cli/*.ts + 2 个脚本）：doctor / analyze-coupling / triage-boundary / assess-conversion / extract-closure / pack-context / gen-golden / verify-fidelity / adapt-arkts / arkts-fix / ui-skeleton / diff-gate / explain-errors / lint-arkts / reachability-probe / port / build-hap / device-test / docs-metrics / mcp-server / case + `scripts/stage-case.mjs` / `scripts/acceptance.mjs`。审查记录见 `docs/review-report.md`。
-所有入口 `--help` exit 0、未知参数 exit 2；port/doctor 已按 fail-closed 收口（空值/缺前置不放过）。
+## 编排原则
+- 层间只通过磁盘产物交接（闭包、任务包、golden、报告、HAP），不靠对话记忆；缺产物就是没完成。
+- 门禁 fail-closed：能跑没跑（SKIP）与跑失败同罪；不写「已知失败」，不手改日志。
+- 一个模块、一个层次、一个写域；跨层不并行改同一棵树。
+- 回退必须带产物路径 + 门禁原始输出，让人或下一层能直接复现。
 
-## 固定命令序列
-### 0 环境预检（必做）
-```bash
-node cli/doctor.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--case <dir>] [--json] [--report <path>]
-```
-退出码 0 = 无 FAIL（WARN 允许）；有 FAIL 先修环境，不带病跑门禁。
-### 1 分诊
-```bash
-node cli/analyze-coupling.ts --list-langs
-node cli/analyze-coupling.ts --root <project> --lang <jvm|js-ts|dart|c-cpp|swift> [--json] [--top 15]
-```
-`verdict=low`（<15%）→ 停。
-### 2 抽闭包
-```bash
-node cli/extract-closure.ts --root <project> --entry <file.kt> [--lang jvm] [--out <dir>] [--report <path.json>] [--json]
-```
-只读报告 `files/role/boundaries`；`coupled` 文件不要逐个读。`--out` 必须指向 `--root` 之外的目录（默认拒绝）；重跑会按受管清单清理旧产物。
-### 3 转写上下文包
-```bash
-node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--max-bytes 200000] [--exclude <glob>] [--json] [--report <path>]
-```
-读 Markdown 包（文件清单/签名/F32 标记）做转写准备；不要重读整份源码。
-### 3b js-ts 分支（可跳过语义转写）
-```bash
-node cli/extract-closure.ts --root <web> --lang js-ts --entry <entry.ts> --out ../out/closure
-node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
-node cli/gen-golden.ts --lang js-ts --main <harness.mjs> --out out/gen-golden
-```
-closure 默认解析 tsconfig/jsconfig paths 与 vite alias（`--no-alias` 可关；断链看 unresolved.alias/target）；pack-context 默认带一层成员签名（`--no-members` 可关）。golden 后直接 adapt-arkts → diff-gate → lint/reach/build；机制案例见 `cases/js-ts`（`node cases/js-ts/run.mjs` 复跑 G1-G4）；规模化案例见 `cases/js-ts-yoga`（`node cases/js-ts-yoga/run.mjs`，3,303 行 MIT，4/4 PASS，ArkTS 136→0）。
-### 4 产 golden（agent 判断场景）
-```bash
-node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
-```
-场景覆盖空/满/超长/多段/特殊字符；exit 3 = 两次输出不一致，exit 4 = 缺 harness（先写 Main.kt）。
-### 5 语义转写（agent 主战场）
-Kotlin → TS：逐行等价；禁 any/unknown/as const/globalThis；浮点累加点标 `// F32:`；保留类名方法名；用可擦除语法。规则只查 `rules/arkts-restrictions.md`。
-### 6 保真门禁（必须 100%）
-```bash
-node cli/verify-fidelity.ts --golden <golden.json> --actual <actual.json> [--key scenario] [--items pages] [--field text] [--json]
-```
-FAIL / MISSING → 只读 DIFF 行定位，不回读全文。
-### 7 ArkTS 机械适配
-```bash
-node cli/adapt-arkts.ts --src <ts-dir> --out <ets-dir> --ets --report out/adapt-report.json [--json] [--fail-on-residual]
-```
-只看 `report.residuals`；`crossfile-type-ref` / `rename-uncertain` 要人工看（值 import 的跨文件类型引用不会自动改名；改成 import type 或手工处理）；修完**重跑第 6 步**。
-### 8 残余错误定位
-```bash
-node cli/explain-errors.ts --log <hvigor.log|errors.json> [--root <ets-root>] [--max 20] [--rule arkts-*] [--json] [--report <path>]
-```
-输出 = 规则 / file:line:col / 源码片段 / 修法锚点；`file="?"` 单列；不再自己写扫描脚本。
-### 9 编译门禁（两步都要，必须 0）
-```bash
-node cli/lint-arkts.ts --project <harmony> [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
-node cli/reachability-probe.ts --project <harmony> [--src entry/src/main/ets] [--entry pages/Index.ets] [--sdk <p>] [--hvigor <p>] [--json] [--report <path>]
-```
-第二步不可省：入口可达只检查一部分文件，全量可达才看得到全部。**WARN 级 arkts-* 也算违规**（globalThis 实测 WARN）。lint 默认每次干净构建（清 .hvigor/cache 与模块 build，约 6-7s），门禁/CI 禁止 `--no-clean`；失败先跑第 8 步 explain-errors。
-### 10 一键门禁（可选，推荐）
-```bash
-node cli/port.ts --project <harmony> --src <src-root> --adapt-src <ts-dir> --adapted <ets-dir> --case <case-dir> --sdk <p> --hvigor <p> --stages all [--autofix] [--no-autofix] [--arkts-fix-out <dir>] [--fidelity-key <k>] [--fidelity-items <items>] [--fidelity-field <field>] --report out/port-report.json [--json] [--continue]
-```
-阶段顺序：analyze→adapt→autofix→diff→fidelity→lint→reach→build→device。**默认 strict**：adapt 残留（exit 3）→ FAIL；`--allow-residuals` 是唯一放行开关（需在报告中记录理由）。**device 可选**：`--device <ip:port>` 才启用；`--signed-hap <hap> --bundle <id> --ability EntryAbility` 做 install+launch+screenshot，无 signed-hap 只 check；默认 7 阶段不变。**autofix 可选、默认关**：`--autofix` 才启用（需 `cli/arkts-fix.ts`），`--no-autofix` 显式关闭；只影响 diff（transforms>0 时 diff 用 fixed 目录），lint/reach/build 仍按 `--project`。**diff 阶段是 WARN**：needs-review>0 只告警不阻断，`--strict-diff` 才把它当失败；报告 counts 含 warn。**lint/reach FAIL 自动跑 explain-errors**（`--no-explain` 关闭，`--explain-max` 默认 5），摘要直接给规则 + file:line。**device 失败即停**；截图写 `<logs>/device.jpeg`，metrics 含 check/install/launch/screenshot。
-### 11 构建
-```bash
-node cli/build-hap.ts --project <harmony> [--mode debug|release] [--sdk <p>] [--hvigor <p>] [--log <path>]
-```
+## 当前在哪一层（先判层位）
+先看产物在不在，再看门禁过没过；产物缺失就是没进层，不按时间顺序猜。
+
+| 手上的状态 | 层 / 子模块 | 判定依据 |
+|---|---|---|
+| 环境就绪未知 | 任意层之前 | `doctor --json` 有 FAIL 就先修 |
+| 只有 Android 源码，无闭包 | L1a | 无分诊报告、无 `closure` |
+| 有闭包，无上下文包 | L1b | `context.md` 缺失 |
+| 有上下文包，无 golden | L2a | `golden.json` 缺失，或 `gen-golden` 非 0 |
+| 有 golden，无任务包 | L2b | `transcription-task.json` 缺失 |
+| 任务包已出，`agentSlots` 未写 | L2c | TS 未落盘、`actual.json` 缺失 |
+| TS 已齐，`.ets` 未产或残余 >0 | L2d | adapt 报告的 `residuals` 非空 |
+| 编译报 Android API 未替换 | L3 | mapping 未命中，或 `blocked` 槽位在列 |
+| 编译过但界面是空壳 | L4 | `mapping.md` 里 `manualPoints` 非空 |
+| 构建 / 签名 / 装机未过 | L5 | 无 `BUILD SUCCESSFUL`、无签名 HAP、无 device 报告 |
+| 门禁全绿但没有等价证据 | L6a | `verify-fidelity` 未跑或非 100% |
+
+## L1 分诊与范围
+- **L1a 可行性**（只产报告，不产代码树）：`node cli/analyze-coupling.ts --root <project> --lang <jvm|js-ts|dart|c-cpp|swift> --json`；低 API 文件用 `node cli/triage-boundary.ts --root <dir> --json`；占比用 `node cli/assess-conversion.ts --root <repo> --lang <jvm> --json`。
+- **L1b 闭包与环境**：`node cli/extract-closure.ts --root <project> --entry <file> --out ../out/closure --report ../out/closure.json --json`（`--out` 可落在 `--root` 外，或 `--root` 内的安全子目录 `.refs/`、`out/`、`dist/`、`build/`；其它子目录需 `--allow-out-in-root`，`--force` 等价但会告警），再 `node cli/pack-context.ts --closure ../out/closure --out out/context.md --json`。
+- **语言适配器**：`analyze-coupling --list-langs` 先看当前支持的 lang；新增语言按 `adapters/README.md` 的契约接入。
+- **准入**：拿到源码根与候选入口；`node cli/doctor.ts --project <harmony> --json` exit 0（WARN 可放行），环境不通不往下走。
+- **执行**：先分诊判 `verdict`，再抽闭包；只读报告里的 `files/role/boundaries`，不逐个读 `coupled` 文件；上下文包只读 Markdown。
+- **准出**：三份分诊报告 + 闭包目录 + `context.md`；`verdict != low`；`coupled` 边界已登记（L2 按边界 stub 处理）。数字以实测为准。
+- **失败回退**：`verdict=low` → 停自动转写，改人写移植；闭包越界/断链 → 回 L1b 修正入口或 `--lang`；doctor FAIL → 修环境，不带病进 L2。
+
+## L2 语义转写
+- **L2a 准入门槛**：`node cli/gen-golden.ts --lang <jvm|js-ts> --src <closure> --main <Main.kt> --out <dir> --json`（js-ts 用 `--main <harness.mjs>`）。这是 L2 开工的硬前置，工具归属 L6a。
+- **已有 golden 的复验**：把 `gen-golden` 重跑到临时 `--out`（如 `out/<case>/golden-recheck`，不覆盖现有 golden），与现有 `golden.json` 比 sha256：一致则放行，不一致说明现有 golden 已失效、须重产并重跑 L2a。
+- **L2b 任务包**：`node cli/transcribe-pack.ts --closure <dir> --out out/transcription --golden <golden.json> --json` → `transcription-task.json` + `prompt.md`，含 `editPlan` 的 `auto` / `agent` / `blocked` 分类、`agentSlots`、批次与验收命令。
+- **L2c 语义编写**：agent 或人按 `agentSlots` 逐槽写可运行 TS（禁 any/unknown/as const/globalThis，浮点累加点标 `// F32:`），配 `cases/<case>/replay.ts` 产出 `actual.json`；`blocked` 槽位不写。
+- **L2d 结构适配**：`node cli/adapt-arkts.ts --src <ts-dir> --out <ets-dir> --ets --report out/adapt-report.json --fail-on-residual`；exit 3 = 有残留，需人工。
+- **js-ts 分支**：`--lang js-ts` 时 golden 直接跑 harness，语义转写可跳过，从 adapt → diff → lint/reach/build 直走。
+- **准入**：L1 准出齐；`gen-golden` exit 0 且两次输出一致；exit 4 表示缺 harness，先补 `Main.kt` 或 `harness.mjs` 再回到 L2a。
+- **执行**：`transcribe-pack` 出包 → 按 `agentSlots` 写 TS → replay → adapt；`auto` 槽位不改，`blocked` 槽位留给人工并登记。
+- **准出**：`verify-fidelity` 100% 且无 MISSING；adapt `residuals=0`；`diff-gate` 无 `needs-review`（或已裁决记录）。
+- **失败回退**：保真不过 → 回 L2c，带 `scenario` key 与 DIFF 项，禁止改 golden 迁就；adapt exit 3 → 回 L2d 按 `residuals` 手修（`crossfile-type-ref` / `rename-uncertain` 必看）；golden 不稳定 → 回 L6a 修 harness。
+
+## L3 平台 API 适配
+- **L3a 映射数据**：`rules/api-mapping.md` 是唯一真源；改完用 `node cli/arkts-query.ts --build`（或 `--refresh`）生成 `rules/android-equivalence.json`，生成物带 `sourceSha256` 守卫，手改 JSON 会被覆盖。
+- **L3b 映射消费**：`transcribe-pack` 内的 `loadMappings` / `matchMapping` / `detectApis` 把命中写进任务包；三档 `automation`（`measured` / `inferred` / `manual-only`）分别落到 `auto`、`agent`、`manual`，`kind=none` 进 `blocked`。
+- **L3c 查询面**：`node cli/arkts-query.ts --android <api>` 查等价符号，`--query <text>` 查 SDK API，`--rule <id>` 查 ArkTS 规则；不联网、不拷 SDK 进仓库。
+- **SDK 索引**：`arkts-query --index <dir>` 复用本地索引，`--sdk` 缺省取 `$OHOS_BASE_SDK_HOME`；查不到时先确认索引覆盖版本。
+- **准入**：闭包已抽；若要扩映射，先改 md 再重生成 JSON（L3a），确认 `sourceSha256` 与 md 一致后再跑 L2b。
+- **执行**：先查再改；`agent` 命中写进 TS，`manual` 命中写进人工清单；同一 API 多处使用按任务包批次处理。
+- **准出**：每条命中可追到 `api` + `kind` + `automation` + `note`（规则 id 只存在于任务包的 ArkTS 规则清单，不逐条映射）；`blocked` 槽位全部有人工处置记录；`.ets` 里无遗留 Android 符号。
+- **失败回退**：符号不存在或语义存疑 → 回 L3c 查证，仍无则降级为 `manual` 并在 L3a 补映射；`kind` / `automation` 标错 → 回 L3a 修正后重生成、重跑 `transcribe-pack`。
+
+## L4 UI 适配
+- **L4a 骨架生成**：`node cli/ui-skeleton.ts --src <one .kt> --out <dir> --json`，单文件 Compose → `<Name>.ets` + `mapping.md`；只接受单文件、白名单组件，产物带 `manualPoints`。
+- **L4b 资源与主题（当前零实现）**：主题 / 资源 / 图标 / Sheet / Dialog / 动画 / 手势 / 平台 API 都不在实现范围；只有 `rules/ui-mapping.json` 的 `excludedRules` 与 `manualRules` 记录口径，必须人工补，禁止当作已覆盖。
+- **接入工程**：`ui-skeleton --integrate <copy>`（等价 `--out-project`）只写工程副本并加路由，不改上游工程。
+- **准入**：模块含 Compose UI；对应逻辑已过 L2（或 UI 不承载语义）；单文件可定位。
+- **执行**：先跑骨架，再按 `mapping.md` 的 `unmapped` / `manualPoints` 人工重写交互与主题；生成物未编译，必须过 L5c 门禁。
+- **准出**：在 `mapping.md` 里为每条 `manualPoint` 追加 `### 处置：<组件名>` 小节，写清 采用/替代/放弃 + 理由 + 落地文件:行（mapping.md 由 ui-skeleton 生成，重跑会覆盖，故在最后一次生成后回填）；且 build / lint / reach 绿（在 L5c / L6b 执行）；不得引用骨架为保真证据。
+- **失败回退**：组件不在白名单 → 人工重写并回填规则；需要主题/资源 → 明确标未实现、转人工；骨架编不过 → 先修结构，不扩白名单掩盖。
+
+## L5 工程与构建
+- **L5a 依赖与资源**：`node cli/dependency-advisor.ts --root <android> --out out/dependency-advisor --json` 出四档工作单（`auto` / `partial` / `manual` / `none`）；`node cli/resource-map.ts --project <android> --out out/resource-map --json` 出 manifest 片段与 string/color 等元素 JSON，`manual[]` 需人工。
+- **L5b 工程装配**：`module.json5` 目前只有 `resource-map` 产出的片段；`app.json5` 与 `oh-package.json5` 在 `src/` 下没有任何生成代码（`app.json5` 只被 doctor 校验存在性）；装配是人工步骤，产物必须可解析。
+- **L5c 构建签名装机**：`doctor` → `build-hap` → `sign-hap` → `device-test`；签名参数见 `node cli/sign-hap.ts --help`，`--install` / `--launch` 可直连设备。
+- **release 口径**：`build-hap --mode release` 与 debug 走同一套门禁，但签名材料与 profile 不同，不共用一个 HAP。
+- **准入**：`.ets` 已过 L2/L4；SDK 与 hvigor 就绪（`doctor` 无 FAIL）；签名材料（p7b / p12 / cer / alias / 密码环境变量）齐。
+- **执行**：先跑 advisor 与 resource-map 清工作单，再装配工程，最后构建；构建日志落盘，只看尾部与错误行。
+- **准出**：`BUILD SUCCESSFUL`；签名 HAP 可安装；`device-test` 的 check / install / launch / screenshot 有 JSON 证据；`manual` / `none` 全部处置。
+- **失败回退**：依赖 `none` → 手写适配器并回填工作单；构建失败 → `explain-errors` 定位后回 L2d/L3；签名失败 → 补材料，不绕过签名；装机错误码按 workflow §7 处置。
+
+## L6 行为验证
+- **L6a 行为等价**：`gen-golden` 产 golden，`node cli/verify-fidelity.ts --golden <g.json> --actual <a.json> --json` 比对，`corpus` 做采样/过滤/差异（`node cli/corpus.ts sample|filter|diff`）。这是「转对了」的唯一证据。
+- **L6b 编译可接受性**：`diff-gate`（只告警类型层漂移）、`lint-arkts`、`reachability-probe`、`check`（build + 全图可达一条命令）；只证「能编译、能装」，不等于等价。
+- **L6c 证据与审计**：`explain-errors`（错误→规则/位置/修法）、`docs-metrics`（从真值重算 canonical 数字）、`ai-touch`（统计 auto/agent/blocked 行数）、`case`（按 stage 复跑案例）。
+- **证伪边界**：L6b 全绿只说明能编译能装；行为等价必须由 L6a 的 fidelity 单独证明，两者不可互替。
+- **准入**：L2–L5 产物齐（TS / ETS / golden / actual / 工程）；`golden.json` 与 `replay.ts` 在 `cases/<case>/`。
+- **执行**：先 L6a 再 L6b；先把等价证明跑绿，再谈编译；`lint` / `reach` 默认干净构建，门禁禁用 `--no-clean`。
+- **准出**：fidelity 100% 且无 MISSING；lint 0 ERROR + 0 WARN 级 `arkts-*`；全量可达 0；build 成功；证据可复算（sha256 / 条数 / 错误数）。
+- **失败回退**：fidelity → 回 L2c（带 scenario 与 DIFF）；lint/reach → `explain-errors` 后回 L2d 或 L3；构建 → 回 L5c；L6b 绿不得反推 L6a 通过。
+
+## X 横切：编排与接口
+`port` 是 L2–L6 的唯一集成器，只跑九阶段（`STAGE_ORDER` 在 `src/orchestration/port.ts:22`）：analyze → adapt → autofix → diff → fidelity → lint → reach → build → device。prepare 链（extract-closure / pack-context / gen-golden / transcribe-pack）在它外面，`port` 不产闭包、不产 golden。
+`SKIP` 不算过：`report.pass` 要求无 FAIL、无 SKIP、至少一个 PASS/WARN；只有 diff 的 exit 3 算 WARN。默认 strict：adapt 残留即 FAIL，`--allow-residuals` 是唯一放行开关且必须写理由。
+唯一的 prepare 例外是 `--transcribe-pack`：在第一个非 analyze 阶段前插入，且复用 `--src` / `--adapt-src` 当闭包目录，仍不抽闭包。
+其余接口：`case.ts` 按 stage 复跑案例（`--list` 先看清单）；`mcp-server.ts` 暴露工具面；`scripts/acceptance.mjs` 发布回归，`scripts/stage-case.mjs` 落地外部证据（`--check` 校验 sha256）。
+发布回归跑 `node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]`：对阶段产物与 sha256 做硬断言，无 SDK 自动 SKIP arkts-gate；证据变了就 FAIL。
+
+## 必须人介入的点（给产物名与位置）
+| 介入点 | 产物名与位置 | 判定 |
+|---|---|---|
+| 模块做不做 | 分诊报告的 `verdict` | <15% 停 |
+| 场景设计 / harness | `cases/<case>/harness/`、`<out>/Main.kt` | `gen-golden` exit 0 两次一致 |
+| 语义转写 | `out/transcription/transcription-task.json` 的 `agentSlots` | fidelity 100%，`blocked` 未动 |
+| 边界 stub | `--manual-extractions` JSON | golden 可编译 |
+| 残留与 needs-review | `out/logs/adapt-report.json`、diff 报告 | `residuals=0` 或已记录例外 |
+| UI 骨架之后 | `<Name>.ets` + `mapping.md` 的 `manualPoints` | lint/reach/build 绿，行为不承诺 |
+| 依赖与资源 | `dependency-worklist.json`、`resource-map.json` 的 `manual[]` | 无未处置项 |
+| 签名材料与装机 | AGC profile、keystore、cert | `sign-hap` exit 0，device 证据齐 |
 
 ## 三道门禁
-| 门禁 | 通过条件 | 不通过 |
+| 门禁 | 通过条件 | 不通过退回 |
 |---|---|---|
-| 保真 | 100%（逐项全等；MISSING 也算 FAIL） | 回第 5 步，按 DIFF 定位 |
-| ArkTS | lint 0 + 全量可达 0；**含 WARN 级 arkts-*** | explain-errors + rules 修，禁止改语义 |
-| 构建 | BUILD SUCCESSFUL | 查 `rules/pitfalls.md` |
+| 保真（L6a） | 100%，逐项全等，MISSING 也算 FAIL | 回 L2c，按 DIFF 定位，禁止改 golden |
+| ArkTS（L6b） | lint 0 + 全量可达 0，**含 WARN 级 `arkts-*`** | `explain-errors` 后回 L2d / L3，禁止改语义 |
+| 构建（L5c） | `BUILD SUCCESSFUL` + 可安装 | 回 L5c，查 `rules/pitfalls.md` |
 
-## 发布回归（一条命令）
-```bash
-node scripts/acceptance.mjs --refs <refs> [--sdk <p> --hvigor <p>]
-```
-5 阶段硬断言：stage 22/4,925、golden sha256、replay 62/62、adapt 43/41/9/9/7、arkts-gate 两种口径（codemod 9 诊断 vs 参考 0 错误 + build）。无 SDK 自动 SKIP arkts-gate；证据变了就 FAIL。
+## 常见失败处置
+| 症状 | 原因 | 处置 |
+|---|---|---|
+| `port` 报 SKIP | 缺前置 flag，阶段没跑 | 补参数；SKIP 仍 exit 1，不算过 |
+| SDK layout incomplete | `--sdk` 不是含 `26.0.0/ets` 的根 | 指向正确 SDK 根 |
+| adapt FAIL: scan of 0 files | `--adapt-src` 指向了 Kotlin/Java | 指向 TS 转录目录 |
+| adapt exit 3 | codemod 留下不处理的结构 | 手修 residual；`--allow-residuals` 只作记录例外 |
+| `gen-golden` exit 3 | 两次运行输出不同 | 去掉时间戳 / 随机 / 绝对路径 / 不稳定排序 |
+| `gen-golden` exit 4 | 没有 harness | 先写 `Main.kt` 或 `harness.mjs` 再重跑 |
+| fidelity 有 MISSING | replay 没覆盖某 scenario | 补 replay 场景，不改 golden |
+| lint/reach 0 ERROR 但 WARN | WARN 级 `arkts-*` 也算违规 | 按 `explain-errors` 给的规则修 |
+| 第二次 lint 突然 PASS | hvigor 复用了缓存 | 门禁用干净构建，禁用 `--no-clean` |
+| 装机 9568320 / 9568257 / 9568258 | 未签名 / profile 不受信 / deviceTypes 不配 | 签名、换 AGC profile、对齐 deviceTypes |
+| `sign-hap` exit 2 | 缺 hap-sign-tool.jar 或 java | 显式补 `--tool` 与 `--java`（JDK 17+） |
+| `port` 报 INCOMPLETE | 至少一个 SKIP、没有 FAIL | 补齐 SKIP 的前置，不能当验收 |
+| `ui-skeleton` 报找不到组件 | 非单文件或无可映射 `@Composable` | 转人工重写，不扩白名单 |
+| 任务包仍有 `blocked` | 等价符号缺失 | 回 L3 补映射，或人工实现并登记 |
+| `--stages device` 但无 `--device` | device 是 opt-in 阶段 | 加 `--device <ip:port>` 或去掉该 stage |
+| `--signed-hap` 无 `--bundle` | 安装/启动输入不全 | 补 `--bundle`，且需同时给 `--device` |
 
-## 真机（可选）
-```bash
-node cli/device-test.ts --target <ip:port> --check [--hdc <sdk>/toolchains/hdc]
-node cli/device-test.ts --target <ip:port> --hap <signed.hap> --install --bundle <id> --ability EntryAbility --screenshot out/device.jpeg
-```
-安装失败读 errorCode：9568320 未签名 / 9568257 profile 不被信任 / 9568258 deviceType 不匹配；不绕过签名。签名后用 `--bundle --ability` 启动并抓 hilog。
-
-## 案例复现（外部证据）
-案例依赖外部 `.refs` 的 TS 产物（GPL 派生，不入库）：`node scripts/stage-case.mjs --refs <refs> --case cases/legado`；`--check` 校验 sha256；`cases/*/ts/` 已在 `.gitignore`。
-
-## agent 只做判断
-- 做：模块是否纯逻辑/能否产 golden；场景设计；语义转写；residuals/needs-review 判断；覆盖率不足时决定放弃。
-- 不做：手工串命令、复读日志、逐条复制错误、重做 codemod 适配、UI 重写、真机验证、把 diff-gate 当语义证明。
-
-## 环境与参考
-Node ≥22（实测 26.13.0）；`OHOS_BASE_SDK_HOME`、`HVIGOR_HOME` 见 HANDOFF §7；规则 `rules/arkts-restrictions.md`、`rules/pitfalls.md`、`rules/api-mapping.md`；适配器 `adapters/README.md`；案例 `cases/legado/README.md`。
-
-## 新案例落盘清单（模板：`cases/legado`、`cases/js-ts`、`cases/js-ts-yoga`）
-1. 分诊：`node cli/analyze-coupling.ts --root <project> --lang <id> --json`（<15% 停）。
-2. 闭包：`node cli/extract-closure.ts --root <project> --entry <entry> --lang <id> --out out/<case>/closure --report out/<case>/closure.json --json`（`--out` 必须在 `--root` 外）。
-3. 上下文：`node cli/pack-context.ts --closure out/<case>/closure --lang <id> --out out/<case>/context.md --json`。
-4. harness/golden：`node cli/gen-golden.ts --lang <id> --main cases/<case>/harness/<name>.mjs --out out/<case>/golden --json`（jvm：`--src <closure> --main <closure>/Main.kt`；`--out` 在 harness 目录外）。
-5. replay/保真：`node cases/<case>/replay.ts > out/<case>/actual.json`（或 `cases/js-ts/replay.mjs`）；`node cli/verify-fidelity.ts --golden out/<case>/golden/golden.json --actual out/<case>/actual.json`（形状不同加 `--items/--field`；必须 100%）。
-6. adapt/diff：`node cli/adapt-arkts.ts --src out/<case>/closure --out out/<case>/adapt --ets --report out/<case>/adapt.json`；`node cli/diff-gate.ts --before out/<case>/closure --after out/<case>/adapt --json`。
-7. probe：`node cli/reachability-probe.ts --project <parity> --sdk $OHOS_BASE_SDK_HOME --hvigor $HVIGOR_HOME --json`（0 ERROR + 0 WARN）。
-8. 落盘：`cases/<case>/README.md`（范围/命令/期望数字/证据）+ `harness/` + `replay.*` + `golden.json`；外部证据用 `stage-case`/闭包副本、日志进 `out/`（gitignored）。
-9. 证据/模板：sha256、条数、错误数写进 README；JVM 模板 `cases/legado/README.md`，js-ts 模板 `cases/js-ts/README.md`、`cases/js-ts-yoga/README.md`。
+## 新案例落盘清单
+0. 环境：`node cli/doctor.ts --project <harmony> --json` 无 FAIL；入口清单以 `ls cli` 实测为准，不在文档里维护计数。
+1. 分诊：`node cli/analyze-coupling.ts --root <project> --lang <id> --json`；低 API 再跑 `triage-boundary`。
+2. 闭包：`extract-closure --out out/<case>/closure --report out/<case>/closure.json`（`--out` 在 `--root` 外，或落在 `--root` 内的安全子目录）。
+3. 上下文：`pack-context --closure out/<case>/closure --out out/<case>/context.md --json`。
+4. harness 与 golden：`gen-golden --lang <id> --main cases/<case>/harness/<name>.mjs --out out/<case>/golden`（jvm 加 `--src`）。
+5. 任务包与转写：`transcribe-pack --closure out/<case>/closure --out out/<case>/transcription --json`，按 `agentSlots` 写 TS。
+6. replay 与保真：`cases/<case>/replay.ts > out/<case>/actual.json`，`verify-fidelity` 必须 100%。
+7. adapt 与 diff：`adapt-arkts --ets`，`diff-gate --before <ts> --after <ets>`，`residuals` 归零。
+8. 工程门禁：`lint-arkts` + `reachability-probe`（或 `check`）0 ERROR / 0 WARN，`build-hap` 成功。
+9. 落盘：`cases/<case>/README.md` 写范围 / 命令 / 期望数字 / sha256 + `harness/` + `replay.*` + `golden.json`；外部证据用 `stage-case`，日志进 `out/`（gitignored）。
