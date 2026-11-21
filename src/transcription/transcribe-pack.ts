@@ -826,7 +826,8 @@ function splitTopLevelParams(text: string): string[] {
 
 function mapFunctionTypes(text: string): string {
   let out = text;
-  for (let guard = 0; guard < 8; guard++) {
+  // 每轮改写可识别的函数类型；嵌套/成组括号需要下探，上限比旧实现宽松。
+  for (let guard = 0; guard < 16; guard++) {
     let changed = false;
     let index = 0;
     while (index < out.length) {
@@ -842,22 +843,146 @@ function mapFunctionTypes(text: string): string {
       }
       if (close < 0) break;
       const arrow = /^\s*->\s*/.exec(out.slice(close + 1));
-      if (arrow === null) { index = close + 1; continue; }
+      // 成组括号（其后不是 ->）内部仍可能有函数类型：下探一个字符，不能整组跳过。
+      // 旧实现整组跳过导致 ((Int) -> Unit)、(() -> Unit)? 泄漏裸 ->（P3-D1）。
+      if (arrow === null) { index++; continue; }
+      // 带接收者函数类型 A.() -> R / A.(B) -> R：接收者类型紧贴在 ( 前（P3-D2）。
+      const receiver = /([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^<>]*>)?)\s*\.\s*$/.exec(out.slice(0, index));
+      const receiverType = receiver === null ? null : receiver[1];
+      const receiverStart = receiver === null ? index : index - receiver[0].length;
       const retStart = close + 1 + arrow[0].length;
-      const retMatch = /^[^,)]+/.exec(out.slice(retStart));
-      if (retMatch === null) { index = close + 1; continue; }
+      const ret = readTypeExpr(out, retStart);
+      if (ret === null) { index++; continue; }
       const params = mapFunctionTypes(out.slice(index + 1, close)).trim();
-      const mappedParams = params === '' ? '' : splitTopLevelParams(params)
-        .map((part, position) => (/^\s*\w+\s*:/.test(part) ? part.trim() : 'p' + position + ': ' + part.trim()))
-        .join(', ');
-      const ret = retMatch[0].trim();
-      out = out.slice(0, index) + '(' + mappedParams + ') => ' + ret + out.slice(retStart + retMatch[0].length);
+      // (Unit) -> R 在 Kotlin 里等价于无参；p0: void 不是合法 ArkTS（P3-D2）。
+      const parts = (params === '' ? [] : splitTopLevelParams(params).map((part) => part.trim()))
+        .filter((part) => part !== '' && part !== 'Unit' && part !== 'Unit?');
+      const mappedParams: string[] = [];
+      if (receiverType !== null) mappedParams.push('receiver: ' + receiverType);
+      for (let position = 0; position < parts.length; position++) {
+        const part = parts[position];
+        mappedParams.push(/^\w+\s*:/.test(part) ? part : 'p' + position + ': ' + part);
+      }
+      const replacement = '(' + mappedParams.join(', ') + ') => ' + mapFunctionTypes(ret);
+      out = out.slice(0, receiverStart) + replacement + out.slice(retStart + ret.length);
       changed = true;
-      index += mappedParams.length + 8;
+      index = receiverStart + replacement.length;
     }
     if (!changed) break;
   }
   return out;
+}
+
+/**
+ * 读取一个完整类型表达式：()、[]、<> 配平，遇顶层逗号或外层闭合符停止。
+ * 与旧的 /^[^,)]+/ 相比，(A) -> (B, C) -> R 的返回类型不会被括号/逗号截断（P3-D1）。
+ */
+function readTypeExpr(text: string, start: number): string | null {
+  let cursor = start;
+  while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+  const from = cursor;
+  let round = 0;
+  let square = 0;
+  let angle = 0;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === '(') round++;
+    else if (ch === ')') {
+      if (round === 0) break;
+      round--;
+    } else if (ch === '[') square++;
+    else if (ch === ']') {
+      if (square === 0) break;
+      square--;
+    } else if (ch === '<') angle++;
+    else if (ch === '>') {
+      // 箭头 -> 与 => 的 > 不是泛型闭合
+      if (text[cursor - 1] === '-' || text[cursor - 1] === '=') { cursor++; continue; }
+      if (angle === 0) break;
+      angle--;
+    } else if ((ch === ',' || ch === ';' || ch === '}') && round === 0 && square === 0 && angle === 0) break;
+    cursor++;
+  }
+  if (cursor === from) return null;
+  return text.slice(from, cursor).trim();
+}
+
+/**
+ * 递归映射 Kotlin 容器泛型：List<Map<String, Int>> -> Array<Map<String, Int>>。
+ * 旧的扁平正则在参数里含 < 时整条失配，嵌套容器/函数类型实参因此漏映射（P3-D1）。
+ */
+function mapGenericTypes(text: string): string {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    if (!/[A-Za-z_]/.test(text[index]) || (index > 0 && /\w/.test(text[index - 1]))) {
+      out += text[index];
+      index++;
+      continue;
+    }
+    const name = /^[A-Za-z_]\w*/.exec(text.slice(index))?.[0];
+    if (name === undefined) { out += text[index]; index++; continue; }
+    const tail = /^\s*</.exec(text.slice(index + name.length));
+    if (tail === null) {
+      out += name;
+      index += name.length;
+      continue;
+    }
+    const open = index + name.length + tail[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let cursor = open; cursor < text.length; cursor++) {
+      const ch = text[cursor];
+      if (ch === '<') depth++;
+      else if (ch === '>') {
+        if (text[cursor - 1] === '-' || text[cursor - 1] === '=') continue;
+        depth--;
+        if (depth === 0) { close = cursor; break; }
+      }
+    }
+    if (close < 0) {
+      out += name;
+      index += name.length;
+      continue;
+    }
+    const inner = mapGenericTypes(text.slice(open + 1, close));
+    const args = splitTopLevelParams(inner).map((part) => part.trim()).filter((part) => part !== '');
+    if (name === 'Pair' && args.length === 2) out += '[' + args.join(', ') + ']';
+    else if (name === 'Triple' && args.length === 3) out += '[' + args.join(', ') + ']';
+    else if (/^(MutableList|ArrayList|List)$/.test(name)) out += 'Array<' + args.join(', ') + '>';
+    else if (/^(MutableMap|HashMap|LinkedHashMap|Map)$/.test(name)) out += 'Map<' + args.join(', ') + '>';
+    else if (/^(MutableSet|HashSet|Set)$/.test(name)) out += 'Set<' + args.join(', ') + '>';
+    else out += name + '<' + args.join(', ') + '>';
+    index = close + 1;
+  }
+  return out;
+}
+
+/**
+ * P3-D3：函数类型/lambda 是静态形态替换，ArkTS 不推断 lambda 形参类型；
+ * 接收者、Unit 形参、可空函数类型还有额外语义差，必须给 agent 可执行的提示。
+ */
+function functionTypeHints(signature: string): string[] {
+  if (!signature.includes('->')) return [];
+  const hints: string[] = ['函数类型已按形态映射为 (p0: T) => R；ArkTS 不推断 lambda 形参类型，调用点（含 map/filter 等高阶函数的入参）必须按签名显式标注参数类型或抽成具名函数'];
+  if (/[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^<>]*>)?\s*\.\s*\([^()]*\)\s*->/.test(signature)) {
+    hints.push('带接收者的函数类型 A.() -> R 已映射为显式首参 (receiver: A) => R；apply/run/with 一类调用点必须改成显式传 receiver 或普通函数');
+  }
+  if (/\(\s*Unit\s*[,)]/.test(signature)) {
+    hints.push('Unit 形参在 ArkTS 无合法类型（(p0: void) 非法），已按 Kotlin 语义折叠为空参数表；调用点不要传哑参');
+  }
+  if (/\)\s*\?/.test(signature)) {
+    hints.push('可空函数类型 (...)? 已映射成函数类型与 null 的联合，调用前必须显式判空');
+  }
+  if ((signature.match(/->/g) ?? []).length >= 2) {
+    hints.push('高阶函数：形参/返回值里嵌套了函数类型，每个 lambda 层都要显式标注类型，不要依赖推断');
+  }
+  return hints;
+}
+
+function withFunctionTypeHints(signature: string, context: string): string {
+  const hints = functionTypeHints(signature);
+  return hints.length === 0 ? context : context + ' | fn-type: ' + hints.join('；');
 }
 
 function mapType(text: string): string {
@@ -867,12 +992,8 @@ function mapType(text: string): string {
     out = out
       .replace(/\bCharArray\b/g, 'Array<string>')
       .replace(/\bBooleanArray\b/g, 'Array<boolean>')
-      .replace(/\b(Float|Int|Long|Short|Byte|Double)Array\b/g, 'Array<number>')
-      .replace(/\b(MutableList|ArrayList|List)<([^<>]*)>/g, 'Array<$2>')
-      .replace(/\b(MutableMap|HashMap|LinkedHashMap|Map)<([^<>]*)>/g, 'Map<$2>')
-      .replace(/\b(MutableSet|HashSet|Set)<([^<>]*)>/g, 'Set<$2>')
-      .replace(/\bPair<([^<>]*),\s*([^<>]*)>/g, '[$1, $2]')
-      .replace(/\bTriple<([^<>]*),\s*([^<>]*),\s*([^<>]*)>/g, '[$1, $2, $3]');
+      .replace(/\b(Float|Int|Long|Short|Byte|Double)Array\b/g, 'Array<number>');
+    out = mapGenericTypes(out);
     // Kotlin 函数类型 `(A, B) -> R` / 嵌套 `(() -> Unit) -> Unit` -> `(p0: A) => R`
     out = mapFunctionTypes(out);
   }
@@ -887,7 +1008,7 @@ function mapType(text: string): string {
     .replace(/\bUnit\b/g, 'void')
     .replace(/\bAny\b/g, 'Object')
     .replace(/\bNothing\b/g, 'never')
-    .replace(/\?(\s*[,)>\]])/g, ' | null$1');
+    .replace(/\?(?=\s*(?:[,)>\]};]|$))/g, ' | null');
   return out.replace(/\s+/g, ' ').trim();
 }
 
@@ -1416,7 +1537,10 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
       signature: symbol.signature,
       risks: sortedUnique(symbolRisks.map((risk) => risk.id)),
       rules, apis: apiList,
-      context: symbol.signature + (symbol.memberSignatures.length > 0 ? ' | members: ' + symbol.memberSignatures.join(' ; ') : ''),
+      context: withFunctionTypeHints(
+        symbol.signature,
+        symbol.signature + (symbol.memberSignatures.length > 0 ? ' | members: ' + symbol.memberSignatures.join(' ; ') : ''),
+      ),
       scaffold: buildScaffold(symbol),
       acceptance: ['lint', 'fidelity'],
       tokenEstimate: Math.ceil((symbol.signature.length + 400) / 4),

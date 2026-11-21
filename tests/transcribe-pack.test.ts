@@ -710,6 +710,117 @@ test('C5 scaffold：壳里的类型必须已映射成 ArkTS（原始数组/嵌�
   assert.ok(!bytes.includes("throw new Error('TODO(C5)')"), 'void 壳不需要 throw：' + bytes);
 });
 
+test('P3-D1：可空/成组/嵌套/泛型实参位置的函数类型不泄漏裸 ->', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'FnTypes.kt'), [
+    'package com.acme',
+    '',
+    'fun nullableCb(cb: (() -> Unit)?) { }',
+    '',
+    'fun groupedCb(cb: ((Int) -> Unit)) { }',
+    '',
+    'fun nestedRet(f: (Int) -> (String) -> Unit) { }',
+    '',
+    'fun genericParam(cb: (List<Map<String, Int>>) -> Unit) { }',
+    '',
+    'fun nullableRet(): ((Int) -> Unit)? = null',
+    '',
+    'fun listFnParam(cb: List<(Int) -> Unit>) { }',
+    '',
+  ].join('\n'), 'utf8');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/FnTypes.kt',
+    '--out', join(data.dir, 'out-fntypes'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const slots = task.editPlan.files.find((item: any) => item.path.endsWith('/FnTypes.kt')).agent;
+  const scaffoldOf = (name: string) => {
+    const slot = slots.find((item: any) => item.symbol === name);
+    assert.ok(slot !== undefined && slot.scaffold !== null, name + ' 必须有 scaffold');
+    return slot.scaffold as string;
+  };
+  const nullable = scaffoldOf('nullableCb');
+  assert.ok(nullable.includes('cb: (() => void) | null'), '可空函数类型必须映射成联合类型：' + nullable);
+  const grouped = scaffoldOf('groupedCb');
+  assert.ok(grouped.includes('(p0: number) => void'), '成组括号内的函数类型必须继续映射：' + grouped);
+  const nested = scaffoldOf('nestedRet');
+  assert.ok(nested.includes('(p0: number) => (p0: string) => void'), '嵌套返回函数类型必须逐层映射：' + nested);
+  const generic = scaffoldOf('genericParam');
+  assert.ok(generic.includes('(p0: Array<Map<string, number>>) => void'), '函数类型实参里的嵌套泛型必须映射：' + generic);
+  assert.ok(scaffoldOf('nullableRet').includes('((p0: number) => void) | null'), '可空返回函数类型必须映射');
+  const listFn = scaffoldOf('listFnParam');
+  assert.ok(listFn.includes('Array<(p0: number) => void>'), '容器实参位置的函数类型必须映射：' + listFn);
+  for (const slot of slots) {
+    if (slot.scaffold === null) continue;
+    assert.ok(!slot.scaffold.includes('->'), slot.symbol + ' 的壳不得残留裸 ->：' + slot.scaffold);
+  }
+});
+
+test('P3-D2：接收者函数类型映射为显式 receiver 首参，Unit 形参折叠且提示可诊断', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'FnReceiver.kt'), [
+    'package com.acme',
+    '',
+    'fun receiverCb(block: String.() -> Unit) { }',
+    '',
+    'fun receiverArg(block: Int.(String) -> Boolean) { }',
+    '',
+    'fun receiverNested(block: (String.() -> Unit) -> Unit) { }',
+    '',
+    'fun unitCb(cb: (Unit) -> Unit) { }',
+    '',
+    'fun unitParam(cb: (Unit) -> String): String { return "" }',
+    '',
+  ].join('\n'), 'utf8');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/FnReceiver.kt',
+    '--out', join(data.dir, 'out-fnreceiver'), '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const slots = task.editPlan.files.find((item: any) => item.path.endsWith('/FnReceiver.kt')).agent;
+  const byName = (name: string) => slots.find((item: any) => item.symbol === name);
+  const receiver = byName('receiverCb');
+  assert.ok(receiver.scaffold.includes('(receiver: string) => void'), '接收者必须映射为显式首参：' + receiver.scaffold);
+  assert.ok(!receiver.scaffold.includes('.() =>'), '不得生成 string.() => void 形态：' + receiver.scaffold);
+  assert.ok(receiver.context.includes('带接收者的函数类型'), '接收者映射必须有可诊断提示：' + receiver.context);
+  assert.ok(byName('receiverArg').scaffold.includes('(receiver: number, p0: string) => boolean'), byName('receiverArg').scaffold);
+  assert.ok(byName('receiverNested').scaffold.includes('(p0: (receiver: string) => void) => void'), byName('receiverNested').scaffold);
+  const unitCb = byName('unitCb');
+  assert.ok(unitCb.scaffold.includes('cb: () => void'), 'Unit 形参必须折叠为空参数表：' + unitCb.scaffold);
+  assert.ok(!unitCb.scaffold.includes('p0: void'), '不得生成 p0: void：' + unitCb.scaffold);
+  assert.ok(unitCb.context.includes('Unit 形参'), 'Unit 折叠必须有提示：' + unitCb.context);
+  const unitParam = byName('unitParam');
+  assert.ok(unitParam.scaffold.includes('cb: () => string'), unitParam.scaffold);
+  assert.ok(unitParam.scaffold.includes("throw new Error('TODO(C5)')"), '非 void 壳必须有终止语句');
+});
+
+test('P3-D3：高阶函数/lambda 位置的类型推断提示落到 agentSlot.context 并渲染进 prompt', (t) => {
+  const data = fixture(t);
+  const pkg = join(data.root, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'FnHints.kt'), [
+    'package com.acme',
+    '',
+    'fun hof(list: List<Int>, mapper: (Int) -> String): List<String> { return list.map(mapper) }',
+    '',
+    'fun higher(cb: ((Int) -> String) -> Unit) { }',
+    '',
+    'fun nullableCb(cb: (() -> Unit)?) { }',
+    '',
+    'fun plain(x: Int): Int { return x }',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(data.dir, 'out-fnhints');
+  const task = jsonOf(run(['--root', data.root, '--entry', 'src/main/java/com/acme/FnHints.kt',
+    '--out', outDir, '--golden', data.golden, '--harmony-project', data.harmony, '--json']));
+  const slots = task.editPlan.files.find((item: any) => item.path.endsWith('/FnHints.kt')).agent;
+  const byName = (name: string) => slots.find((item: any) => item.symbol === name);
+  const hof = byName('hof');
+  assert.ok(hof.context.includes('| fn-type: '), '函数类型槽必须带 fn-type 提示：' + hof.context);
+  assert.ok(hof.context.includes('ArkTS 不推断 lambda 形参类型'), 'lambda 推断提示缺失：' + hof.context);
+  const higher = byName('higher');
+  assert.ok(higher.context.includes('高阶函数：'), '嵌套函数类型必须给高阶提示：' + higher.context);
+  assert.ok(byName('nullableCb').context.includes('可空函数类型'), '可空函数类型提示缺失');
+  assert.ok(!byName('plain').context.includes('| fn-type: '), '无函数类型的槽不得加提示：' + byName('plain').context);
+  const prompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
+  assert.ok(prompt.includes('ArkTS 不推断 lambda 形参类型'), 'prompt.md 必须渲染函数类型提示');
+});
+
 test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -740,6 +851,15 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots
   for (const slot of nullSlots) nullByKind[slot.kind] = (nullByKind[slot.kind] || 0) + 1;
   assert.deepEqual(nullByKind, { imports: 49, interface: 10, enum: 7, val: 13 }, 'null 槽分布：映射扩到 58 条后 4 个 imports 槽收敛成可映射调用');
   for (const slot of scaffolded) assert.ok(slot.scaffold.includes('TODO(C5)'), slot.id);
+  // P3-D3：只断言壳存在不够，非 void 的 export 壳必须有终止语句（删掉 throw/return 时本用例必须红）
+  const exportShells = scaffolded.filter((slot: any) => String(slot.scaffold).startsWith('export function'));
+  assert.ok(exportShells.length > 0, '真实闭包必须有可编译壳');
+  for (const slot of exportShells) {
+    const head = String(slot.scaffold).split('\n')[0];
+    const isVoid = /:\s*void\s*\{\s*$/.test(head) || !/\)\s*:/.test(head);
+    assert.ok(isVoid || /throw\s+new\s+Error\(|return\b/.test(slot.scaffold),
+      '非 void export 壳必须有 throw/return 终止语句：' + slot.symbol);
+  }
   const epilogue = realSlots.find((slot: any) => slot.kind === 'fun' && !slot.signature.includes('.'));
   assert.ok(epilogue && epilogue.scaffold.startsWith('export function '), '普通 fun 生成签名壳');
   const firstJson = readFileSync(join(outDir, 'transcription-task.json'), 'utf8');
