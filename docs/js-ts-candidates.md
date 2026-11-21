@@ -122,14 +122,14 @@
 |---|---|---|---|---|
 | `extract-closure` | 只支持 jvm；`--lang js-ts` → exit 2「当前只实现 jvm」 | 相对 import 图（`./x` → `x.ts/.tsx/.js/.mjs/index.ts`）+ tsconfig paths 别名（`@/`、`@api`、`@utils/`）+ **把相对 import 规范成带扩展名**（Node ESM 要求）+ 外部包/资源(`.vue/.css/.png`)/`.d.ts` 分类为 boundary/type-only + 识别 79 个 auto-import 隐式全局 | ❌ 需改 | 1-2 天 |
 | `pack-context` | ✅ 已支持 js-ts（顶层 + 一层成员；`--no-members` 可关） | `.ts/.js` 的顶层 export 签名索引（正则，无 TS 编译器；零依赖约束下可接受）+ 附 tsconfig paths / package.json 依赖 / auto-import 全局清单 + 可选收录 `.d.ts` 类型定义；无 F32 段 | ❌ 需改 | 1 天 |
-| `gen-golden` | **js-ts 已实现（工作区实测）**：`--lang js-ts --main <harness.mjs 或 .js>`，`node` 跑两次逐字节比较，exit 0/1/2/3/4；缺 harness → exit 4 复制 `templates/node-harness` 骨架；`--out` 必须位于 harness 目录之外 | 无需改代码（注意 `gen-golden.ts` 当前是未提交修改，HEAD 版本可能仍只支持 jvm） | ✅ 可直接复用 | 0 |
+| `gen-golden` | **js-ts 已实现并提交（cddb296），2026-11-21 实测 exit 0**：`--lang js-ts --main <harness.mjs 或 .js>`，`node` 跑两次逐字节比较，exit 0/1/2/3/4；缺 harness → exit 4 复制 `templates/node-harness` 骨架；`--out` 必须位于 harness 目录之外 | 无需改代码（实现位于 `src/golden/gen-golden.ts:33`；`cli/gen-golden.ts` 只是薄 wrapper） | ✅ 可直接复用 | 0 |
 | `analyze-coupling` | 能跑 js-ts，但只匹配 RN/tarojs/少量 DOM 成员 | 为 js-ts 增加 vue/pinia/vue-router/element-plus/axios/资源 import 的 platformPatterns；并把 `.d.ts` 从「可自动转写」里剔除（或单列 type-only） | ✅ 可用但**口径偏乐观** | 0.5 天 |
 | `adapt-arkts` | 可直接处理任意 `.ts`；实测 `src/utils` → 4 文件扫描 / 0 改动 / 3 条 residual（`any`×2、`as const`×1） | 无需改代码（ArkTS 规则级变换）；但 residual 是 ArkTS 语义，Web 代码会有噪声；对 Vue/DOM 平台 API 不负责 | ✅ 可复用 | 0 |
 | `lint-arkts` / `reachability-probe` / `build-hap` | 面向 ArkTS 工程（需要 module.json5/entry/SDK/hvigor） | 无 | ✅ 产物阶段可复用；TS harness 阶段不适用 | 0 |
 | `stage-case` | 只复制 `arkts-adapt-baseline/{layout,model,style}`（legado 专用） | 案例布局参数化（`--from` 或 case manifest），支持 JS fixture | ⚠️ 需小改 | 0.5 天 |
 | `doctor` | 环境预检 | 无 | ✅ 可复用 | 0 |
 
-**结论**：`extract-closure` + `pack-context` 的 js-ts 分支已收口（alias + 成员签名）；`gen-golden` 的 js-ts 支持已在工作区实测跑通（exit 0/3/4 均验证），adapt/lint/reach/build 可复用。（工具状态采集：2026-11-09 21:30，以工作区 `--help` 为准；`cli/gen-golden.ts` 在 git status 中为 `M`。）
+**结论**：`extract-closure` + `pack-context` 的 js-ts 分支已收口（alias + 成员签名）；`gen-golden` 的 js-ts 支持已提交（cddb296）并经实测跑通（exit 0/3/4 均验证，2026-11-21），adapt/lint/reach/build 可复用。（工具状态采集：2026-11-09 21:30；2026-11-21 复核：上述分支已在 HEAD 提交，`cli/gen-golden.ts` 只是薄 wrapper，`--help` 仍可用于核对 flag。）
 
 ## 5. Go / No-Go
 

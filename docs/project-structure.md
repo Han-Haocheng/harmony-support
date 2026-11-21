@@ -3,6 +3,7 @@
 > 项目：**apk2hap**（原名 arkts-port；仓库工作目录仍为 arkts-port）。定位：APK→HAP 的源码级流水线，输入 Android 源码，输出 HarmonyOS 源码/工程与证据，不做 APK 反编译/二进制翻译。
 > 口径：2026-11-11 10:55。**基线** = git HEAD（项目重命名、phase1 重组前）；**当前快照** = phase1（task-99）迁移中；两者不一致之处以基线清单和本文目标树为准。
 > 依据：git HEAD 的 25 个 CLI、当前工作区、task-99 域映射、docs/positioning.md、docs/tools.md。本文只描述结构，不改代码。
+> 数字时效（2026-11-21）：本文 §1 的「25 个 CLI」「17 个 MCP 工具」等数字是 2026-11-11 **基线快照的原始数字，保持不改**；**截至 2026-11-21 的当前口径为 32 个入口（30 个 CLI + 2 个 scripts）、18 个 MCP 工具**，以 [tools.md](tools.md) 为准，勿把本文基线数字当作现状。
 
 ## 0. 结论
 
@@ -75,7 +76,7 @@ apk2hap/（仓库目录：arkts-port）
 | 14 | cli/arkts-query.ts | SDK API / ArkTS 规则 / Android 映射本地查询 | arkts / 知识层 |
 | 15 | cli/explain-errors.ts | hvigor 日志/错误 JSON → 规则、file:line:col、修复锚点 | arkts / 知识层 |
 | 16 | cli/diff-gate.ts | 适配前后行级 diff，分类 type-only/import-path/needs-review | arkts / 知识层 |
-| 17 | cli/ui-skeleton.ts | 单 Compose 文件 → ArkUI 骨架（rules/ui-mapping.json v3） | ui / UI 层 |
+| 17 | cli/ui-skeleton.ts | 单 Compose 文件 → ArkUI 骨架（rules/ui-mapping.json version 5） | ui / UI 层 |
 | 18 | cli/build-hap.ts | hvigor 构建 HAP，保留完整日志 | build / 构建设备层 |
 | 19 | cli/device-test.ts | 设备检查/安装/启动/hilog/截图 | device / 构建设备层 |
 | 20 | cli/sign-hap.ts | 本地签名 HAP，可选 install/launch/screenshot | device / 构建设备层 |

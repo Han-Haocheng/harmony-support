@@ -10,7 +10,7 @@
 
 - **GO**：3 个候选都有确定性输入输出、可用 Node harness，规模是 js-ts 机制案例（139 行）的 **4-30 倍**；其中 2 个需把闭包副本里的 `.js` import 改成 `.ts`（1 处 / 4 处），1 个可直接跑。
 - **落地状态**：**Top1 yoga-layout 已实现为 `cases/js-ts-yoga`**（G1-G4 PASS；G3 由 `arkts-fix.mjs` 从 136 ERROR 修到 0 ERROR / 0 WARN；`node cases/js-ts-yoga/run.mjs --stage all` 可复跑）——选择路径已被 3.3k 行真实模块验证。剩余推荐顺序：parse-keypress（下一个规模化候选，4,108 行）→ aur-sync（最快、已有 43 条离线测试）。
-- **工具面已就绪**：`extract-closure` / `pack-context` / `gen-golden` 的 js-ts 分支当前工作区实测可用（详见 §4；`cli/extract-closure.ts`/`cli/pack-context.ts` 的 js-ts 支持是未提交修改，HEAD 可能没有）。
+- **工具面已就绪**：`extract-closure` / `pack-context` / `gen-golden` 的 js-ts 分支**已提交并可用**（提交 `cddb296`；实现位于 `src/closure/extract-closure.ts:249`、`src/closure/pack-context.ts:37`、`src/golden/gen-golden.ts:33`，`cli/` 下只是**薄 wrapper**——核能力请看 `src/`，只 grep `cli/` 会得到 0 命中而误判「能力不存在」）。2026-11-21 实测：`--help` 列出 js-ts；`node cli/extract-closure.ts --lang js-ts --root . --entry cli/extract-closure.ts --json` 与 `node cli/pack-context.ts --lang js-ts --closure cases/js-ts/lib --out <dir> --json` 均 exit 0，输出 `"lang": "js-ts"`。
 - **许可**：dsh-TUI 与 project-flow 为 MIT；aur-sync **未声明 LICENSE**（入库/上游化前必须确认）；lx-music 的 `fft.js` 来自 indutny/fft.js（MIT 头）。
 - legado `modules/web` 仍是 **no-go 于规模化**（task-23：139 行纯逻辑、4.6%）；本文件给出替代。
 
@@ -195,5 +195,5 @@ node --input-type=module -e "const m=await import('file://<closure>/parse-keypre
 - **1-4 处 import 重写**是闭包副本预处理，必须写进案例 README（可复跑）；长期应固化到工具（`--rewrite-relative-ext`）。
 - **aur-sync 无 LICENSE**：对外分发/入库其代码或派生 fixture 前需确认；建议 harness 用合成 PKGBUILD（不复制真实上游内容）。
 - **未读整棵项目**：只读候选闭包与 package/README；project-flow 等备选未做完整纯函数筛选。
-- **工具状态有时效**：`cli/extract-closure.ts`/`cli/pack-context.ts` 当前为工作区未提交修改（`git status` 显示 `M`），HEAD 版本可能仍只支持 jvm；复跑前先看 `--help`。
+- **工具状态**：上述 js-ts 分支已在 HEAD 提交（实现锚点同上：`src/closure/extract-closure.ts:249`、`src/closure/pack-context.ts:37`、`src/golden/gen-golden.ts:33`），工作区无未提交改动；`cli/` 只是薄 wrapper，复跑前看 `--help` 即可确认。
 - **不做**：本文件不实现 harness、不改 cli、不声称 ArkTS 迁移已通过（那是下一阶段案例的任务）。
