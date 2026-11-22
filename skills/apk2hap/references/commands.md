@@ -11,9 +11,9 @@
 | 闭包（默认切片） | `node cli/extract-closure.ts` | `--root --entry --lang --out --report --closure-mode minimal`；`closureMode` 记口径、`closureSha256` 供 golden 复验 | `out/<case>/closure/` + `out/<case>/closure.json` |
 | 闭包（可选/慎用） | 同上命令，`--closure-mode package-complete` 或 `full` | 规模大一个数量级、产物不保证可编译；仅在需要整包符号时用 | 同左，产物更大 |
 | 上下文包 | `node cli/pack-context.ts` | `--closure --out --json` | context.md |
-| golden | `node cli/gen-golden.ts` | `--lang --src --main --out` | golden.json（两次一致才写） |
-| 转写任务包 | `node cli/transcribe-pack.ts` | `--closure --out --golden --json` | transcription-task.json + prompt.md |
-| 结构适配 | `node cli/adapt-arkts.ts` | `--src --out --ets --report --fail-on-residual` | .ets 树 + adapt-report.json |
+| golden | `node cli/gen-golden.ts` | `--lang --src --main --out`；顶层 JSON 数组：jvm `[{scenario, pages:[{text}]}]`、js-ts `[{scenario, results:[{case, value}]}]`（js-ts 兼容 `pages[]` 但打弃用警告，新案例用 `results`）；契约不符 exit 1 并打印期望形状与最小示例，确需纯文本用 `--allow-text`（写 `golden.txt`，js-ts 拒绝），但下游只认 JSON 契约 | golden.json（两次一致才写） |
+| 转写任务包 | `node cli/transcribe-pack.ts` | `--closure --out --golden --json [--exclude <glob>]... [--include-harness]`；默认排除 harness（Main.kt / Main.java / *Harness*.kt / *Harness*.java / *replay*），避免 harness 被计入转写面（实测 slots 5→11） | transcription-task.json + prompt.md |
+| 结构适配 | `node cli/adapt-arkts.ts` | `--src --out --ets --report --fail-on-residual [--exclude <glob>]... [--include-harness]` | .ets 树 + adapt-report.json |
 | UI 模板替换（ui-skeleton 仅单文件骨架） | `node cli/ui-skeleton.ts` | `--src --out --json --integrate <copy>` | `.ets` + `mapping.md`（含 `## 人工点`） |
 | 依赖工作单 | `node cli/dependency-advisor.ts` | `--root --out --json` | dependency-worklist.json |
 | 资源片段 | `node cli/resource-map.ts` | `--project --out --json` | resource-map.json + 片段 |

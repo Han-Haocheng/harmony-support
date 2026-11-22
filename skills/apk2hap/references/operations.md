@@ -3,7 +3,7 @@
 本文件放正文放不下的判层、门禁、人工介入与失败处置；命令参数以各 CLI `--help` 与 [docs/workflow.md](../../docs/workflow.md) 为准。
 
 ## Token 纪律
-1. 先 doctor + 分诊，再 extract-closure；只读闭包内文件，不读整棵源码树。
+1. 先 doctor + 分诊，再 extract-closure（`--closure-mode minimal`）；只读闭包内文件，不读整棵源码树。
 2. 转写前先 `transcribe-pack` 出任务包，只读 `prompt.md` + 本 skill；不重读源码。
 3. 只读任务包 / 报告 / DIFF / `out/port-report.json`；完整日志落 `out/logs/`，按需 grep。
 4. 错误定位用 `explain-errors`；只看 `residuals` / `needs-review` / `manual`。

@@ -10,7 +10,7 @@ TS 侧写一份镜像实现，用 `compare.mjs` 与 Kotlin 逐字段比较，得
 | `harness.kt` | Kotlin 真值 harness 骨架：JSON 编码器 + 纯逻辑示例 + 内存 Fake + `main()` |
 | `harness.example.ts` | 与 `harness.kt` 场景逐字段一致的 TS 镜像（示例，可直接改成真实实现） |
 | `compare.mjs` | 编译/运行 Kotlin、运行 TS、两次运行稳定性检查、逐字段比较（exit 1 表示不一致） |
-| `Main.example.kt` | 旧的分页 golden 示例（`cli/gen-golden.ts` 复制它做 jvm 骨架；本模板不依赖它） |
+| `Main.example.kt` | 通用最小 golden 骨架（读场景文件 → 调被测函数 → 输出 `[{scenario,pages:[{text}]}]`）；**这是骨架，不是示例业务代码**；旧分页样例已移至 `cases/legado/harness/pagination/Main.kt` |
 
 ## 快速开始
 

@@ -10,6 +10,7 @@
 
 ## L2 语义转写
 - 准入：golden exit 0 且两次一致（已有 golden 先重跑比 sha256）。
+- golden 契约：顶层 JSON 数组，按适配器分——jvm 规范 `[{scenario, pages:[{text}]}]`；js-ts 规范 `[{scenario, results:[{case, value}]}]`（js-ts 兼容 `pages[]` 但会打弃用警告，新案例一律用 `results`）。契约不符时 `gen-golden` exit 1 并打印期望形状与最小示例；确需纯文本用 `--allow-text`（写 `golden.txt`，js-ts 拒绝该 flag），但下游 transcribe-pack / verify-fidelity 只认 JSON 契约。
 - 执行：transcribe-pack 出任务包 → 按 agentSlots 写 TS → replay → adapt-arkts --fail-on-residual。
 - 准出：可运行 TS + actual.json；residuals=0（同 modules §4）。
 - 回退：残留回 L2d 手修；L6a 保真差异回 L2c（带 scenario 与 DIFF，不改 golden）。
