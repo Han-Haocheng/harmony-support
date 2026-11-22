@@ -16,6 +16,8 @@
 - `note` 以 `DEPRECATED:` 开头表示该映射已废弃：解析器置 `deprecated=true` 并去掉该前缀（不新增列）。
 - 生成器写出的表不产生 `match` 字段；`match`（`exact` | `regex`）仅供人工临时手写映射时使用，不构成稳定契约。
 - `kind=none` 的条目写在「无对应（manual）」节：该节每行同时生成 mapping（`kind=none`、`automation=manual-only`、harmony 记为 `—`）与 `manualRules` 记录。
+- `note` 以 `可移除：` 开头的条目，表示该注解 import 可被自动删除（C1 import-annotation）；未以此为前缀且 `automation=manual-only` / `kind=none` 的条目，其 import 槽保留为人工点。
+- `kind=none` 的条目必须位于「无对应（manual）」节，因此其 `automation` 固定为 `manual-only`；这类条目的功能语义（如注解 import 可自动删除）由 `note` 的 `可移除：` 前缀表达，不由 `automation` 字段表达。
 
 ## 数据
 
@@ -34,6 +36,13 @@
 | `@Delete` | `relationalStore.RdbStore.delete` | architecture | inferred | 改 delete(predicates)，条件表达式需手写 |
 | `androidx.room.OnConflictStrategy` | `relationalStore.ConflictResolution` | symbol | inferred | 仅名称可对应，数值不对应（Room REPLACE=1 vs ON_CONFLICT_REPLACE=5），按语义重选 |
 | `androidx.room.Migration` | `relationalStore.RdbStore.version` | architecture | inferred | 无 Migration 链；升级靠读 rdbStore.version 后手写 DDL 并回写版本 |
+| `android.app.Activity` 的 View 体系入口 `android.view.View` | `ui-arkui-patterns` | architecture | manual-only | View 体系无 1:1 对应，随页面整体替换处理；方向见 rules/ui-arkui-patterns.md |
+| `android.view.ViewGroup` | `ui-arkui-patterns` | architecture | manual-only | 容器语义并入 ArkUI 布局容器，随页面整体替换；不保留自定义 ViewGroup |
+| `android.util.AttributeSet` | `ui-arkui-patterns` | architecture | manual-only | 自定义属性体系消失，属性改 ArkTS 字段或 @Prop，随页面重写 |
+| `androidx.appcompat.app.AppCompatActivity` | `ui-arkui-patterns` | architecture | manual-only | Activity 体系整体替换为 UIAbility + 页面结构，见 rules/ui-arkui-patterns.md |
+| `androidx.core.net.toUri()` | `uri.URI` | method | inferred | ArkTS 无 String 扩展函数：x.toUri() 改写为 new uri.URI(x)；参数校验需自写 |
+| `androidx.lifecycle.Lifecycle` | `UIAbility` | architecture | manual-only | 无页面级 Lifecycle 抽象；页面级用 aboutToAppear/aboutToDisappear，进程级用 UIAbility 阶段方法 |
+| `android.text.TextUtils` | `String` | symbol | inferred | isEmpty/isBlank 改写为 length===0 / trim().length===0；join/ellipsize/split 需自写，语义不完全等价 |
 | `androidx.lifecycle.ViewModel` | `AppStorageV2` | architecture | inferred | 状态容器：跨页状态用 AppStorageV2、实例内状态用 @ObservedV2/@Trace；不做 1:1 假设，需逐页核对 |
 | `androidx.lifecycle.AndroidViewModel` | `AppStorageV2 + common.UIAbilityContext` | architecture | inferred | 构造注入的 Application 换成 UIAbilityContext，其余同 ViewModel |
 | `androidx.lifecycle.LiveData` | `ObservedV2 + Trace` | architecture | inferred | 可观察数据换 @ObservedV2 类的 @Trace 字段；observe/removeObserver 改 @Monitor 或手动回调 |
@@ -129,6 +138,16 @@
 | `@Dao` | 无注解处理器/DAO 生成；接口方法逐条改写为 RdbStore 调用 |
 | `@Query` | 无注解；SQL 字符串直接传 query/querySql，参数绑定人工改写 |
 | `@ColumnInfo` | 无列元数据注解；列名对齐需人工，读取用 ResultSet 列索引 |
+| `androidx.room.Dao` | 无注解处理器，DAO 接口方法逐条改写为 RdbStore 调用 |
+| `androidx.room.Query` | SQL 原样搬运，参数绑定需手改 |
+| `androidx.room.Insert` | 插入语义可对应，表名与冲突策略仍需人工确认 |
+| `androidx.room.Update` | 改 update(values, predicates)，条件表达式手写 |
+| `androidx.room.Delete` | 改 delete(predicates)，条件表达式手写 |
+| `androidx.room.Index` | 索引改手写 SQL，唯一索引需人工核对 |
+| `androidx.annotation.Keep` | 可移除：纯编译期保留标记，ProGuard 保活语义在 ArkTS 侧无对应，import 可直接删除 |
+| `androidx.annotation.StringRes` | 可移除：资源 id 注解在编译期展开，资源改 $r 后该 import 不再需要 |
+| `androidx.annotation.ColorInt` | 可移除：颜色类型标注无 ArkTS 对应，值改 ResourceColor 后 import 直接删除 |
+| `android.annotation.SuppressLint` | 可移除：Lint 抑制在 ArkTS 无对应，删除 import 即可，检查改由 hvigor 承担 |
 | `android.content.IntentFilter` | 无注册式过滤机制；EventHub 只有订阅-发布 |
 | `android.content.ContentResolver` | provider 查询/批量操作无等价；仅文件型 URI 可用 fileIo 近似 |
 | `android.content.ContentProvider` | 无 ContentProvider 机制，需 picker + 沙箱复制 |

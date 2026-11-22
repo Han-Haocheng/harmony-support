@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "source": "api-mapping.md",
-  "sourceSha256": "fba37f070835671f513fb05ebb43561dc33a5d04aad3e42a8a3168aa7c3f6346",
+  "sourceSha256": "3df14749609fe1127a7ab9faa69de080195bda18da926205acd3dbdd698cf98b",
   "mappings": [
     {
       "android": "androidx.room.RoomDatabase",
@@ -99,6 +99,69 @@
       "kind": "architecture",
       "automation": "inferred",
       "note": "无 Migration 链；升级靠读 rdbStore.version 后手写 DDL 并回写版本",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "android.app.Activity 的 View 体系入口 android.view.View",
+      "harmony": "ui-arkui-patterns",
+      "kind": "architecture",
+      "automation": "manual-only",
+      "note": "View 体系无 1:1 对应，随页面整体替换处理；方向见 rules/ui-arkui-patterns.md",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "android.view.ViewGroup",
+      "harmony": "ui-arkui-patterns",
+      "kind": "architecture",
+      "automation": "manual-only",
+      "note": "容器语义并入 ArkUI 布局容器，随页面整体替换；不保留自定义 ViewGroup",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "android.util.AttributeSet",
+      "harmony": "ui-arkui-patterns",
+      "kind": "architecture",
+      "automation": "manual-only",
+      "note": "自定义属性体系消失，属性改 ArkTS 字段或 @Prop，随页面重写",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.appcompat.app.AppCompatActivity",
+      "harmony": "ui-arkui-patterns",
+      "kind": "architecture",
+      "automation": "manual-only",
+      "note": "Activity 体系整体替换为 UIAbility + 页面结构，见 rules/ui-arkui-patterns.md",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.core.net.toUri()",
+      "harmony": "uri.URI",
+      "kind": "method",
+      "automation": "inferred",
+      "note": "ArkTS 无 String 扩展函数：x.toUri() 改写为 new uri.URI(x)；参数校验需自写",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.lifecycle.Lifecycle",
+      "harmony": "UIAbility",
+      "kind": "architecture",
+      "automation": "manual-only",
+      "note": "无页面级 Lifecycle 抽象；页面级用 aboutToAppear/aboutToDisappear，进程级用 UIAbility 阶段方法",
+      "source": "api-mapping.md#数据",
+      "deprecated": false
+    },
+    {
+      "android": "android.text.TextUtils",
+      "harmony": "String",
+      "kind": "symbol",
+      "automation": "inferred",
+      "note": "isEmpty/isBlank 改写为 length===0 / trim().length===0；join/ellipsize/split 需自写，语义不完全等价",
       "source": "api-mapping.md#数据",
       "deprecated": false
     },
@@ -895,6 +958,96 @@
       "deprecated": false
     },
     {
+      "android": "androidx.room.Dao",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "无注解处理器，DAO 接口方法逐条改写为 RdbStore 调用",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.room.Query",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "SQL 原样搬运，参数绑定需手改",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.room.Insert",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "插入语义可对应，表名与冲突策略仍需人工确认",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.room.Update",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "改 update(values, predicates)，条件表达式手写",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.room.Delete",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "改 delete(predicates)，条件表达式手写",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.room.Index",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "索引改手写 SQL，唯一索引需人工核对",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.annotation.Keep",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "可移除：纯编译期保留标记，ProGuard 保活语义在 ArkTS 侧无对应，import 可直接删除",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.annotation.StringRes",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "可移除：资源 id 注解在编译期展开，资源改 $r 后该 import 不再需要",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "androidx.annotation.ColorInt",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "可移除：颜色类型标注无 ArkTS 对应，值改 ResourceColor 后 import 直接删除",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
+      "android": "android.annotation.SuppressLint",
+      "harmony": "—",
+      "kind": "none",
+      "automation": "manual-only",
+      "note": "可移除：Lint 抑制在 ArkTS 无对应，删除 import 即可，检查改由 hvigor 承担",
+      "source": "api-mapping.md#无对应-manual",
+      "deprecated": false
+    },
+    {
       "android": "android.content.IntentFilter",
       "harmony": "—",
       "kind": "none",
@@ -1084,6 +1237,56 @@
     {
       "android": "@ColumnInfo",
       "reason": "无列元数据注解；列名对齐需人工，读取用 ResultSet 列索引",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Dao",
+      "reason": "无注解处理器，DAO 接口方法逐条改写为 RdbStore 调用",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Query",
+      "reason": "SQL 原样搬运，参数绑定需手改",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Insert",
+      "reason": "插入语义可对应，表名与冲突策略仍需人工确认",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Update",
+      "reason": "改 update(values, predicates)，条件表达式手写",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Delete",
+      "reason": "改 delete(predicates)，条件表达式手写",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.room.Index",
+      "reason": "索引改手写 SQL，唯一索引需人工核对",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.annotation.Keep",
+      "reason": "可移除：纯编译期保留标记，ProGuard 保活语义在 ArkTS 侧无对应，import 可直接删除",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.annotation.StringRes",
+      "reason": "可移除：资源 id 注解在编译期展开，资源改 $r 后该 import 不再需要",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "androidx.annotation.ColorInt",
+      "reason": "可移除：颜色类型标注无 ArkTS 对应，值改 ResourceColor 后 import 直接删除",
+      "source": "api-mapping.md#无对应-manual"
+    },
+    {
+      "android": "android.annotation.SuppressLint",
+      "reason": "可移除：Lint 抑制在 ArkTS 无对应，删除 import 即可，检查改由 hvigor 承担",
       "source": "api-mapping.md#无对应-manual"
     },
     {
