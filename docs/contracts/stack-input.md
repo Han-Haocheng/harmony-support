@@ -1,8 +1,8 @@
 # 输入契约：stack-input
 
-契约版本: 4
+契约版本: 6
 
-> 2026-11-21（Lead 裁决 R1/C1/C2/H2：kind 只描述输入形态、作用域按栈解析；`stacks` 增加 `web`/`cordova`/`ionic`，`resolvedBy` 增加 `apk-default`；cordova/ionic 互斥规则）。依据：out/verify/report.md、out/verify/results.json、docs/migration-routes.md。判定入口已落地；实现侧需接受 `stack-input/4`（当前接受 `/2` 并兼容 `/1`）。
+> 2026-11-22（Lead 裁决 R1/C1/C2/H2/I1/I2：kind 只描述输入形态、作用域按栈解析；`stacks` 增加 `web`/`cordova`/`ionic`；`scope.excluded[].reason` 扩为四类（补 `not-in-include-closure`/`symlink-skipped`），登记排除优先级与同路径唯一）。依据：out/verify/report.md、out/verify/results.json、docs/migration-routes.md。判定入口已落地；实现侧需接受 `stack-input/6`（此前 `/2` 兼容 `/1`，`/3`–`/5` 已登记）。
 
 ## 1. 契约目的
 
@@ -42,12 +42,13 @@
 11. 被跳过的路径逐条记录 `{path, reason}`，不许汇总成一行数字。
 12. **APK 路径只读 zip 条目名**，不读条目内容；不执行、不反编译、不解析 dex。
 13. **cordova / ionic**：`scope.modules=["."]`；`extraRoots` 取存在的 `www` / `dist`（与 web 一致）。互斥：electron/tauri 命中时不计 cordova/ionic；cordova 与 ionic 同时命中判 **ionic**（Capacitor 是运行时，Cordova 插件可共存）；web 与 cordova/ionic 互斥（WebView 宿主壳优先，否则与 arkweb-host 恒 ambiguous）。
+14. **.gitignore 排除**：扫描工具默认读取作用域内 `.gitignore`（含嵌套），命中路径按 §2.6 记入 `excluded`，reason 为 `gitignore:<pattern>`；`--ignore-gitignore` 可关闭（仅诊断用）。
 
 ### 2.3 输入产物 JSON
 
 ```json
 {
-  "schemaVersion": "stack-input/4",
+  "schemaVersion": "stack-input/6",
   "kind": "source-tree",
   "root": "/mnt/d/Project/legado-with-MD3",
   "stacks": ["android"],
@@ -66,11 +67,14 @@
     "extraRoots": [],
     "excluded": [
       { "path": ".refs/miuix-src", "reason": "deny-segment:.refs" },
-      { "path": "node_modules", "reason": "deny-segment:node_modules" }
+      { "path": "node_modules", "reason": "deny-segment:node_modules" },
+      { "path": "generated", "reason": "gitignore:generated/" },
+      { "path": "docs", "reason": "not-in-include-closure" },
+      { "path": "linked-src", "reason": "symlink-skipped" }
     ]
   },
   "apk": null,
-  "options": { "includeVendor": false },
+  "options": { "includeVendor": false, "ignoreGitignore": false },
   "contentHash": "sha256:…"
 }
 ```
@@ -81,7 +85,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `schemaVersion` | string | 是 | 固定 `"stack-input/4"` |
+| `schemaVersion` | string | 是 | 固定 `"stack-input/6"` |
 | `kind` | enum | 是 | §2.1 三值之一 |
 | `root` | string | 是 | 输入根绝对路径 |
 | `stacks` | string[] | 是 | 命中的栈：`android`/`flutter`/`rn`/`electron`/`webview`/`web`/`cordova`/`ionic`；`unknown` 时为 `[]`；APK 按指纹填 |
@@ -89,9 +93,9 @@
 | `scope.resolvedBy` | string | 是 | 首栈名（含 `cordova`/`ionic`）；`kind=unknown` 固定 `"unknown"`；`"android-default"` 只用于已命中 android 的 `source-tree` 取模块名；`"apk-default"` 用于 `kind=apk` 且八栈指纹全未命中（C2） |
 | `scope.modules` | array | 是 | `{name, path, exists}`；命名按 `kind` 定死：`source-tree` 为命中栈解析出的模块 id 列表（android 用 settings include 名；flutter/rn/electron/webview/web/cordova/ionic 均为 `["."]`）；`apk` 固定 `["apk"]`；`unknown` 固定 `["."]` |
 | `scope.extraRoots` | string[] | 是 | 栈特有目录：flutter 的 `lib`/`ohos`、rn 的载体目录、webview 的 `assets/www`、web/cordova/ionic 的 `www`/`dist`（存在才记） |
-| `scope.excluded` | array | 是 | `{path, reason}`，逐条，可为空数组 |
+| `scope.excluded` | array | 是 | `{path, reason}`，逐条、同路径唯一；`reason` 取 `deny-segment:<segment>` / `gitignore:<pattern>` / `not-in-include-closure` / `symlink-skipped`（优先级见 §2.6） |
 | `apk` | object\|null | 是 | `{path, entryCount, fingerprints[], hasManifest, contentHash}`；非 APK 为 null |
-| `options` | object | 是 | `{includeVendor: boolean}`；默认 false；开启只放宽 vendor/third_party/Pods |
+| `options` | object | 是 | `{includeVendor: boolean, ignoreGitignore: boolean}`；均默认 false；includeVendor 只放宽 vendor/third_party/Pods，ignoreGitignore 仅诊断用 |
 | `contentHash` | string | 是 | 对 `kind`/`stacks`/`root`/`sources` 的有序拼接做 sha256；**含绝对路径，跨机器不可复算**（见上） |
 
 ### 2.4 拒绝条件
@@ -118,6 +122,25 @@
 2. APK 指纹只用于**定栈或推翻**源码侧结论：例如 APK 含 `libflutter.so` 而源码侧判 android，按冲突记入 ambiguous，不得取其一了事。
 3. 指纹只能证明「是哪个框架」，不能证明「能重编」；可重编性写进该路线的 `unverified`。
 
+### 2.6 排除来源与 `excluded[].reason`（schema 6）
+
+1. 扫描工具默认读取作用域内的 `.gitignore`，命中的路径写入 `scope.excluded`，`reason` 为 `gitignore:<pattern>`；`pattern` 是该 `.gitignore` 中的**原始模式串**（例如 `generated/`，不做归一化）。
+2. **优先级（先命中者胜）**：deny 段集合与隐藏目录 → `.gitignore` → include 闭包（`not-in-include-closure`）→ 符号链接（`symlink-skipped`）。同一路径在 `excluded` 中只出现一条；已被前序来源排除的路径不再记后续原因。
+3. gitignore 规则遵循 git 语义的**最小实现**：注释/空行忽略；尾部 `/` 仅匹配目录；前导 `/` 锚定该 `.gitignore` 所在目录；`*` 不跨目录；`**` 跨目录；`!` 取反；嵌套 `.gitignore` **深层优先**。
+4. 默认开启；`--ignore-gitignore` 仅用于诊断，关闭后 `excluded` 不含任何 `gitignore:*` 条目，其余行为与引入前一致。
+5. 不可读或格式异常的 `.gitignore` **不报错**：降级为无规则，并留一条 warning（不影响退出码）。
+6. `not-in-include-closure`：源码树内但不在 settings.gradle(.kts) include 闭包内的目录（android 多模块工程特有；无 settings 文件时不产生该 reason）。
+7. `symlink-skipped`：符号链接不跟随（防止目录环与越界），链接目标不进入 scope。
+
+`excluded[].reason` 的完整取值（四类）：
+
+- `deny-segment:<segment>`：deny 段集合或隐藏目录命中，segment 为原始目录段名（如 `.refs`、`node_modules`、`.git`）；
+- `gitignore:<pattern>`：`.gitignore` 命中的原始模式串，不归一化（如 `generated/`）；
+- `not-in-include-closure`：源码树内但不在 settings.gradle include 闭包内（android 多模块工程特有）；
+- `symlink-skipped`：符号链接不跟随（防环与越界）。
+
+新增第五类 reason 属破坏性变更，必须升 major。`not-in-include-closure` 与 `symlink-skipped` 在引入 gitignore 前已一直产出，本版补齐登记。
+
 ## 3. 不变约束
 
 1. `kind` 三值与语义不可增删改；新增输入形态必须升 major。
@@ -131,10 +154,13 @@
 9. 版本规则：删字段、改名、改 kind 语义、改作用域解析规则 ⇒ major；只新增可选字段或新增 deny 项 ⇒ minor。
 10. `stacks` 枚举固定为 `android`/`flutter`/`rn`/`electron`/`webview`/`web`/`cordova`/`ionic`；`kind=apk` 且八栈指纹全未命中时 `resolvedBy="apk-default"`，不得判 `unknown`（C2）。
 11. cordova/ionic 互斥不可放宽：electron/tauri 命中时不计 cordova/ionic；cordova 与 ionic 同时命中必须判 **ionic**；web 与 cordova/ionic 互斥（H2）。
+12. `.gitignore` 排除默认开启；`--ignore-gitignore` 只能用于诊断，不得成为默认值，也不得改变 deny/隐藏目录的优先级。
+13. 同一路径在 `excluded` 中只允许一条记录，先命中者胜；deny/隐藏目录命中后不得再记 gitignore/include-closure/symlink；`.gitignore` 不可读时只能降级 warning，不得报错或改变退出码。
+14. 排除优先级固定为 deny/隐藏目录 → gitignore → include 闭包 → symlink，不得调换；`not-in-include-closure` 只在 android 栈且 settings 文件存在时产生（I2）。
 
 ## 4. 校验方式
 
-1. 骨架：`schemaVersion=="stack-input/4"`、`kind ∈ {source-tree, apk, unknown}`、`stacks` 与 `scope` 存在、`contentHash` 非空。
+1. 骨架：`schemaVersion=="stack-input/6"`、`kind ∈ {source-tree, apk, unknown}`、`stacks` 与 `scope` 存在、`contentHash` 非空。
 2. 形态一致：`kind=source-tree ⇒ stacks.length ≥ 1`；`kind=unknown ⇒ stacks.length == 0`；`kind=apk ⇒ apk != null`。
 3. 解析规则：`scope.resolvedBy` 只能是 `stacks[0]`、`"unknown"`（`kind=unknown`）、`"android-default"`（仅已命中 android 的 `source-tree`）、`"apk-default"`（仅 `kind=apk` 且 `stacks=[]`）；`kind=unknown` 时不得出现栈名，也不得出现 `android-default`/`apk-default`。
 4. 路径守卫（对 `modules[].path` 与 `extraRoots[]` 一起检查）：
@@ -146,6 +172,12 @@ node -e 'const j=require("./out/stack/input.json");const deny=new Set([".refs","
 7. APK：`unzip -l` 可列且含 `AndroidManifest.xml`；只允许列名，禁止 `unzip -p`。
 8. 拒绝路径：为每个 E_* 造夹具，断言退出码 2 且磁盘无 verdict.json；空目录夹具不得命中任何 E_*（应落 unknown）。
 9. 栈枚举守卫：`stacks` 必须是 {android, flutter, rn, electron, webview, web, cordova, ionic} 的子集；`web` 与 `electron` 不得同时命中（tauri 允许，归 web）；cordova/ionic 与 electron/tauri 不得同时命中，web 与 cordova/ionic 不得同时命中，cordova 与 ionic 同时命中时 `stacks` 只保留 `ionic`（H2）。
+10. `excluded[].reason` 枚举守卫：只允许 `deny-segment:<segment>`、`gitignore:<pattern>`、精确值 `not-in-include-closure`、精确值 `symlink-skipped` 四类；出现其它值即契约失败。
+11. 去重：`excluded[].path` 不得重复；同一路径出现两条（如同时有 deny 与 gitignore）即失败（§2.6 第 2 条）。
+12. 优先级：构造同一目录同时命中 deny、gitignore、include-closure、symlink 的夹具，断言只留最高优先级一条；顺序为 deny → gitignore → include-closure → symlink。
+13. 开关：`options.ignoreGitignore=true` 时 `excluded` 不得含任何 `gitignore:*`；为 false 且仓库有 `.gitignore` 时，命中项必须出现。
+14. include-closure：android 栈且 settings 文件存在时，源码树内未出现在 include 的目录必须记 `not-in-include-closure`；非 android 或无 settings 时不得出现该 reason。
+15. symlink：符号链接不得被跟随进入 scope（不得出现链接目标内的路径）；被跳过的链接记 `symlink-skipped`。
 
 ## 5. 已知未覆盖
 
@@ -160,6 +192,8 @@ node -e 'const j=require("./out/stack/input.json");const deny=new Set([".refs","
 9. **`web` 栈未实测**：本机无纯 web / Tauri 工程；`index.html` + vite/webpack 的判据按 report.md:16 的形态写成，tauri 依赖与 `src-tauri` 的细分未验证。
 10. **`contentHash` 不可跨机器复算**：材料含绝对 `root`，只保证同机同路径稳定；跨机器比对请用 `sources[].sha256` 集合（E2）。
 11. **monorepo 深层 Cordova 工程不识别**：实现只认工程根 `config.xml(widget)`；嵌套在子目录的 Cordova 工程、以及 `platforms/ohos/` 内的 `config.xml` 不识别（H2）。
+12. **`.gitignore` 为最小实现**：只读工程内 `.gitignore`（含嵌套），不读 global excludes、`.git/info/exclude` 与子模块规则；大小写敏感、`!` 取反与嵌套优先的真实工程行为未实测（schema 5 新增，未跑真实仓库回归）。
+13. **`skippedDirs` 与 `excluded` 是两套字段**：assess 的 `skippedDirs` 与 detect 的 `excluded` 来源、语义不同；本契约只约束 `excluded`，两者是否合并未定（I2）。
 
 ## 变更记录
 
@@ -170,3 +204,5 @@ node -e 'const j=require("./out/stack/input.json");const deny=new Set([".refs","
 | 3 | 2026-11-21 | stacks 增加 `web`；`resolvedBy` 增加 `apk-default` | Lead C1/C2 |
 | 3（v3.1） | 2026-11-21 | 明确 `contentHash` 材料（kind/stacks/root/sources）与「含绝对路径、跨机器不可复算」 | 否（语义澄清） |
 | 4 | 2026-11-21 | `stacks` 新增 `cordova`/`ionic` 两栈与作用域、互斥规则；`resolvedBy` 取栈名；APK 指纹仅辅助（H2） | **是（枚举新增取值，破坏性，升 4）** |
+| 5 | 2026-11-22 | `scope.excluded[].reason` 新增 `gitignore:<pattern>`；登记排除优先级、git 语义最小实现、`--ignore-gitignore`、不可读降级（I1） | **是（枚举新增取值，破坏性，升 5）** |
+| 6 | 2026-11-22 | `excluded[].reason` 扩为四类（补 `not-in-include-closure` / `symlink-skipped`），登记优先级 deny→gitignore→include-closure→symlink、同路径一条（I2） | **是（枚举扩权，破坏性，升 6）** |

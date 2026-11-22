@@ -43,7 +43,7 @@
 
 `input` / `inputRef`：至少一个。`input.` 内嵌完整 stack-input；`inputRef` 只给路径与 contentHash。两者同时存在时 contentHash 必须一致（同一份输入，禁止两套作用域）。
 
-`stacks` / `scope`：顶层必填，直接复制 stack-input 的 `stacks` 与 `scope`；`moduleRoutes[].module` 必须与 `scope.modules[].name` 对齐（C3）。
+`stacks` / `scope`：顶层必填，直接复制 stack-input 的 `stacks` 与 `scope`；`moduleRoutes[].module` 必须与 `scope.modules[].name` 对齐（C3）。`scope.excluded[].reason` 的取值与优先级见 stack-input.md §2.6。
 
 `handoffPack.path` 有两个口径，并存是有意的：JSON 里的 `handoffPack.path` 是**相对 cwd** 的路径（机器读、可迁移）；stdout 的 `handoff-pack:` 行是**绝对路径**（人看、可直接复制）。见 handoff-pack.md §2.1（E3）。
 
