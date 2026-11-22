@@ -24,7 +24,7 @@ ArkTS 是 TypeScript 的**受限超集**，所以：
 ## 抽闭包 / 上下文包
 
 ```bash
-node cli/extract-closure.ts --root <project> --lang js-ts --entry src/foo.ts --out ../out/closure
+node cli/extract-closure.ts --root <project> --lang js-ts --entry src/foo.ts --out ../out/closure --closure-mode minimal
 node cli/pack-context.ts --closure ../out/closure --lang js-ts --out out/context.md
 ```
 

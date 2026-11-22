@@ -12,7 +12,7 @@ legado 实测：2108 文件 / 404,343 行，耦合 87%，**可自动覆盖率 13
 
 0. 先跑工具（推荐）：
    ```bash
-   node cli/extract-closure.ts --root <project> --entry <Entry.kt> --out out/closure --report out/closure.json
+   node cli/extract-closure.ts --root <project> --entry <Entry.kt> --out out/closure --report out/closure.json --closure-mode minimal
    ```
    `include` 是可直接复制的闭包；`boundaries` 是耦合边界（不深入）；`manualExtractions` 列出耦合文件里被闭包需要的声明（含行号）。
 1. 从目标入口开始，把被引用的文件收进 `src/`
