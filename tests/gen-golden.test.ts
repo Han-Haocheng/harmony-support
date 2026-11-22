@@ -40,6 +40,8 @@ interface GenReport {
   logPath: string | null;
   goldenSha256?: string | null;
   goldenBytes?: number | null;
+  goldenFormat?: 'json' | 'text';
+  goldenContract?: { expected: string; example: string; error: string };
   skeletonPath?: string;
   skeletonSource?: string;
   runDurations?: number[];
@@ -82,11 +84,11 @@ function makeFakeToolchain(t: TestHooks): string {
     '  printf "%s" "$n" > "$FAKE_COUNTER"',
     '  printf "run-%s" "$n"',
     'elif [ "$mode" = "timestamp" ]; then',
-    '  printf "%s" \'{"builtAt":"2026-11-09T18:30:00"}\'',
+    '  printf "%s" \'[{"scenario":"s1","pages":[{"text":"builtAt 2026-11-09T18:30:00"}]}]\'',
     'elif [ -n "$FAKE_KOTLIN_STDOUT" ]; then',
     '  printf "%s" "$FAKE_KOTLIN_STDOUT"',
     'else',
-    '  printf "%s" \'{"scenario":"s1","pages":[]}\'',
+    '  printf "%s" \'[{"scenario":"s1","pages":[{"text":"hello"}]}]\'',
     'fi',
     'if [ -n "$FAKE_KOTLIN_STDERR" ]; then echo "$FAKE_KOTLIN_STDERR" >&2; fi',
     'if [ -z "$FAKE_KOTLIN_EXIT" ]; then FAKE_KOTLIN_EXIT=0; fi',
@@ -309,7 +311,7 @@ test('成功：exit 0，报告字段完整，golden 与 stdout 逐字节一致',
   const fixture = makeFixture(t, TOP_LEVEL_MAIN);
   const toolchain = makeFakeToolchain(t);
   const reportPath = join(fixture.root, 'report.json');
-  const expectedOutput = '{"scenario":"s1","pages":[]}';
+  const expectedOutput = '[{"scenario":"s1","pages":[{"text":"hello"}]}]';
   const argsPath = join(fixture.root, 'kotlin-args.txt');
 
   const res = runGen(
@@ -336,6 +338,7 @@ test('成功：exit 0，报告字段完整，golden 与 stdout 逐字节一致',
   assert.deepEqual(report.warnings, []);
   assert.equal(typeof report.classesDir, 'string');
   assert.equal(typeof report.goldenPath, 'string');
+  assert.equal(report.goldenFormat, 'json', '契约通过时 goldenFormat=json');
   assert.equal(report.goldenBytes, Buffer.byteLength(expectedOutput));
   assert.equal(typeof report.goldenSha256, 'string');
   assert.match(String(report.logPath), /gen-golden\.log$/);
@@ -393,6 +396,88 @@ test('--package 覆盖 Main.kt 里的 package', (t) => {
   const report = JSON.parse(res.stdout) as GenReport;
   assert.equal(report.package, 'other.pkg');
   assert.match(readFileSync(argsPath, 'utf8'), /other\.pkg\.MainKt/);
+});
+
+// ---------------------------------------------------------------------------
+// golden 契约（jvm 与 transcribe-pack --golden / verify-fidelity 一致）
+// ---------------------------------------------------------------------------
+
+test('golden 契约：jvm stdout 不是 [{scenario,pages:[{text}]}] → exit 1，报形状+最小示例且不写 golden', (t) => {
+  const fixture = makeFixture(t, TOP_LEVEL_MAIN);
+  const toolchain = makeFakeToolchain(t);
+  const reportPath = join(fixture.root, 'report.json');
+  const res = runGen(
+    [...baseArgs(fixture), '--json', '--report', reportPath],
+    fixture.root,
+    fakeEnv(toolchain, { FAKE_KOTLIN_STDOUT: 's1 g1|root|0|true' }),
+  );
+  assert.equal(res.code, 1, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, false);
+  assert.equal(report.stage, 'golden');
+  assert.equal(report.goldenFormat, 'json');
+  assert.equal(report.goldenPath, null, '契约不符不得写 golden');
+  assert.match(report.message, /golden 契约/);
+  assert.match(report.message, /\[\{ "scenario"/, '错误信息必须给出契约形状：' + report.message);
+  assert.equal(report.goldenContract?.example, '[{"scenario":"s1","pages":[{"text":"a"}]}]', '错误信息必须给出最小示例');
+  assert.match(String(report.goldenContract?.error), /不是合法 JSON/);
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false);
+  assert.equal(existsSync(join(fixture.out, 'golden.txt')), false);
+  assert.match(readFileSync(logOf(fixture.root, report), 'utf8'), /契约不符/);
+  assert.deepEqual(readJson(reportPath), report);
+
+  // 旧式顶层对象（jvm harness 常见写法）同样被拒，并点明「必须是数组」
+  const objectCase = runGen(
+    [...baseArgs(fixture), '--json'],
+    fixture.root,
+    fakeEnv(toolchain, { FAKE_KOTLIN_STDOUT: '{"scenario":"s1","pages":[]}' }),
+  );
+  assert.equal(objectCase.code, 1);
+  assert.match(JSON.parse(objectCase.stdout).goldenContract.error, /顶层必须是 JSON 数组/);
+});
+
+test('--allow-text：纯文本 golden 显式放行 → exit 0，写 golden.txt 且 goldenFormat=text（不伪装成 json）', (t) => {
+  const fixture = makeFixture(t, TOP_LEVEL_MAIN);
+  const toolchain = makeFakeToolchain(t);
+  const reportPath = join(fixture.root, 'report.json');
+  const text = 's1 g1|root|0|true';
+  const res = runGen(
+    [...baseArgs(fixture), '--allow-text', '--json', '--report', reportPath],
+    fixture.root,
+    fakeEnv(toolchain, { FAKE_KOTLIN_STDOUT: text }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, true);
+  assert.equal(report.goldenFormat, 'text');
+  assert.match(String(report.goldenPath), /golden\.txt$/);
+  assert.equal(readFileSync(join(fixture.out, 'golden.txt'), 'utf8'), text);
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false, '不得把纯文本伪装成 json');
+  assert.ok(report.warnings.some((warning) => warning.startsWith('golden-text：')), 'text 口径必须留 warning：' + JSON.stringify(report.warnings));
+  assert.match(readFileSync(logOf(fixture.root, report), 'utf8'), /--allow-text 放行/);
+  assert.deepEqual(readJson(reportPath), report);
+});
+
+test('--allow-text 只放行纯文本：stdout 已符合契约时仍写 golden.json（goldenFormat=json）', (t) => {
+  const fixture = makeFixture(t, TOP_LEVEL_MAIN);
+  const toolchain = makeFakeToolchain(t);
+  const res = runGen(
+    [...baseArgs(fixture), '--allow-text', '--json'],
+    fixture.root,
+    fakeEnv(toolchain, { FAKE_KOTLIN_STDOUT: '[{"scenario":"s1","pages":[{"text":"a"}]}]' }),
+  );
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.goldenFormat, 'json');
+  assert.ok(existsSync(join(fixture.out, 'golden.json')));
+  assert.equal(existsSync(join(fixture.out, 'golden.txt')), false);
+});
+
+test('--allow-text 仅 jvm：js-ts 传该参数 exit 2', (t) => {
+  const f = makeJsFixture(t, STABLE_JS);
+  const res = runGen([...jsArgs(f), '--allow-text'], f.root);
+  assert.equal(res.code, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /仅 --lang jvm 支持/);
 });
 
 // ---------------------------------------------------------------------------
@@ -515,7 +600,7 @@ test('真实 kotlinc：小 fixture 编译跑两次并产出 golden', (t) => {
   const fixture = makeFixture(t, OBJECT_MAIN);
   const reportPath = join(fixture.root, 'report.json');
   const res = runGen(
-    [...baseArgs(fixture), '--json', '--report', reportPath],
+    [...baseArgs(fixture), '--json', '--report', reportPath, '--allow-text'],
     fixture.root,
   );
   assert.equal(res.code, 0, res.stdout + res.stderr);
@@ -524,7 +609,11 @@ test('真实 kotlinc：小 fixture 编译跑两次并产出 golden', (t) => {
   assert.equal(report.stable, true);
   assert.equal(report.mainClass, 'Main');
   assert.equal(report.package, 'fixture');
-  assert.equal(readFileSync(join(fixture.out, 'golden.json'), 'utf8'), 'hello\n');
+  // 真实 harness 打印的是纯文本 → 契约校验拒绝写成 json，必须显式 --allow-text 落到 golden.txt
+  assert.equal(report.goldenFormat, 'text');
+  assert.match(String(report.goldenPath), /golden\.txt$/);
+  assert.equal(readFileSync(join(fixture.out, 'golden.txt'), 'utf8'), 'hello\n');
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false);
 });
 
 
@@ -555,11 +644,11 @@ function jsArgs(f: JsFixture): string[] {
 
 const STABLE_JS = [
   "const scenarios = [{ name: 's1', input: { n: 3 } }];",
-  'const out = scenarios.map((s) => ({ scenario: s.name, result: s.input.n * 2 }));',
+  'const out = scenarios.map((s) => ({ scenario: s.name, results: [{ case: "double", value: s.input.n * 2 }] }));',
   'console.log(JSON.stringify(out));',
   '',
 ].join('\n');
-const STABLE_JS_BYTES = '[{"scenario":"s1","result":6}]\n';
+const STABLE_JS_BYTES = '[{"scenario":"s1","results":[{"case":"double","value":6}]}]\n';
 
 test('js-ts 参数校验：--src/--package/越界 out/logs/坏 timeout/未知参数 → exit 2', (t) => {
   const f = makeJsFixture(t, STABLE_JS);
@@ -616,6 +705,71 @@ test('js-ts 稳定输出：exit 0，golden 与 stdout 逐字节一致，报告�
   assert.match(log, /# 运行 #2（node）/);
 });
 
+test('js-ts golden 契约：纯文本/顶层对象/缺 items 数组 → exit 1，报形状且不写 golden', (t) => {
+  const cases: { source: string; match: RegExp }[] = [
+    { source: "console.log('s1 g1|root|0|true');\n", match: /不是合法 JSON/ },
+    { source: 'console.log(JSON.stringify({ scenario: "s1", results: [] }));\n', match: /顶层必须是 JSON 数组/ },
+    { source: 'console.log(JSON.stringify([{ scenario: "s1", result: 6 }]));\n', match: /缺 items 数组/ },
+  ];
+  for (const item of cases) {
+    const f = makeJsFixture(t, item.source);
+    const res = runGen([...jsArgs(f), '--json'], f.root);
+    assert.equal(res.code, 1, item.source + res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout) as GenReport;
+    assert.equal(report.ok, false);
+    assert.equal(report.stage, 'golden');
+    assert.equal(report.goldenFormat, 'json');
+    assert.equal(report.goldenPath, null);
+    assert.match(report.message, /golden 契约/);
+    assert.match(report.message, /results/, '错误信息必须给出 js-ts 形状');
+    assert.match(String(report.goldenContract?.expected), /pages/);
+    assert.match(String(report.goldenContract?.error), item.match);
+    assert.equal(existsSync(join(f.out, 'golden.json')), false);
+    assert.match(readFileSync(logOf(f.root, report), 'utf8'), /契约不符/);
+  }
+});
+
+test('js-ts golden 契约：pages[] 兼容保留 → exit 0，但 stderr 必须有一行弃用警告（不静默通过）', (t) => {
+  const warning = '警告：js-ts golden 使用 pages[]，规范形状为 results[{case,value}]；兼容保留，建议迁移';
+  const legacy = makeJsFixture(t, 'console.log(JSON.stringify([{ scenario: "s1", pages: [{ text: "a" }] }]));\n');
+  const res = runGen([...jsArgs(legacy), '--json'], legacy.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes(warning), '兼容形状必须打 stderr 警告：' + res.stderr);
+  const report = JSON.parse(res.stdout) as GenReport;
+  assert.equal(report.ok, true);
+  assert.equal(report.goldenFormat, 'json');
+  assert.ok(existsSync(join(legacy.out, 'golden.json')));
+  assert.match(readFileSync(logOf(legacy.root, report), 'utf8'), /兼容保留，建议迁移/);
+
+  // 规范 results[] 不应出现该警告
+  const canonical = makeJsFixture(t, 'console.log(JSON.stringify([{ scenario: "s1", results: [{ case: "c", value: 1 }] }]));\n');
+  const ok = runGen([...jsArgs(canonical), '--json'], canonical.root);
+  assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+  assert.ok(!ok.stderr.includes(warning), '规范形状不得打兼容警告：' + ok.stderr);
+});
+
+test('golden 契约：items 为空数组 → exit 1（jvm pages[] / js-ts results[] 同口径）', (t) => {
+  const js = makeJsFixture(t, 'console.log(JSON.stringify([{ scenario: "s1", results: [] }]));\n');
+  const jsRes = runGen([...jsArgs(js), '--json'], js.root);
+  assert.equal(jsRes.code, 1, jsRes.stdout + jsRes.stderr);
+  const jsReport = JSON.parse(jsRes.stdout) as GenReport;
+  assert.equal(jsReport.stage, 'golden');
+  assert.match(String(jsReport.goldenContract?.error), /items 数组不能为空/);
+  assert.equal(existsSync(join(js.out, 'golden.json')), false);
+
+  const fixture = makeFixture(t, TOP_LEVEL_MAIN);
+  const toolchain = makeFakeToolchain(t);
+  const jvmRes = runGen(
+    [...baseArgs(fixture), '--json'],
+    fixture.root,
+    fakeEnv(toolchain, { FAKE_KOTLIN_STDOUT: '[{"scenario":"s1","pages":[]}]' }),
+  );
+  assert.equal(jvmRes.code, 1, jvmRes.stdout + jvmRes.stderr);
+  const jvmReport = JSON.parse(jvmRes.stdout) as GenReport;
+  assert.ok(String(jvmReport.goldenContract?.error).includes('pages[] 不能为空'), String(jvmReport.goldenContract?.error));
+  assert.equal(existsSync(join(fixture.out, 'golden.json')), false);
+});
+
 test('js-ts 人类输出：≤10 行，含 node/耗时/一致/golden/日志', (t) => {
   const f = makeJsFixture(t, STABLE_JS);
   const res = runGen(jsArgs(f), f.root);
@@ -632,14 +786,14 @@ test('js-ts 人类输出：≤10 行，含 node/耗时/一致/golden/日志', (t
 });
 
 test('js-ts 支持 .js harness（CommonJS 亦可）', (t) => {
-  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', result: 'ok' }]));\n", 'harness.js');
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', results: [{ case: 'c', value: 'ok' }] }]));\n", 'harness.js');
   const res = runGen(jsArgs(f), f.root);
   assert.equal(res.code, 0, res.stdout + res.stderr);
-  assert.equal(readFileSync(join(f.out, 'golden.json'), 'utf8'), '[{"scenario":"s1","result":"ok"}]\n');
+  assert.equal(readFileSync(join(f.out, 'golden.json'), 'utf8'), '[{"scenario":"s1","results":[{"case":"c","value":"ok"}]}]\n');
 });
 
 test('js-ts 输出不稳定：exit 3，两次不一致，不写 golden', (t) => {
-  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', result: Math.random() }]));\n");
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', results: [{ case: 'r', value: Math.random() }] }]));\n");
   const reportPath = join(f.root, 'report.json');
   const res = runGen([...jsArgs(f), '--json', '--report', reportPath], f.root);
   assert.equal(res.code, 3, res.stdout + res.stderr);
@@ -716,7 +870,7 @@ test('js-ts 旧 golden 不冒充新结果：运行失败后应被清掉', (t) =>
 });
 
 test('js-ts 输出含时间戳：WARN 但不失败（exit 0）', (t) => {
-  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', builtAt: '2026-11-09T18:30:00' }]));\n");
+  const f = makeJsFixture(t, "console.log(JSON.stringify([{ scenario: 's1', results: [{ case: 'builtAt', value: '2026-11-09T18:30:00' }] }]));\n");
   const res = runGen([...jsArgs(f), '--json'], f.root);
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const report = JSON.parse(res.stdout) as GenReport;
@@ -735,7 +889,7 @@ test('js-ts 真实 node：3 行 harness 导入 .ts 纯逻辑并产出 golden', (
   writeFileSync(main, [
     "import { double } from '../src/math.ts';",
     'const input = 21;',
-    "console.log(JSON.stringify([{ scenario: 's1', result: double(input) }]));",
+    "console.log(JSON.stringify([{ scenario: 's1', results: [{ case: 'double', value: double(input) }] }]));",
     '',
   ].join('\n'), 'utf8');
   const out = join(root, 'out');
@@ -745,7 +899,7 @@ test('js-ts 真实 node：3 行 harness 导入 .ts 纯逻辑并产出 golden', (
     return;
   }
   assert.equal(res.code, 0, res.stdout + res.stderr);
-  assert.equal(readFileSync(join(out, 'golden.json'), 'utf8'), '[{"scenario":"s1","result":42}]\n');
+  assert.equal(readFileSync(join(out, 'golden.json'), 'utf8'), '[{"scenario":"s1","results":[{"case":"double","value":42}]}]\n');
 });
 
 
@@ -801,7 +955,7 @@ function makeBoundaryToolchain(t: TestHooks): string {
   ].join('\n');
   const kotlin = [
     '#!/bin/sh',
-    'printf \'{"ok":1}\'',
+    'printf \'[{"scenario":"s1","pages":[{"text":"ok"}]}]\'',
     '',
   ].join('\n');
   writeFileSync(join(bin, 'kotlinc'), script, 'utf8');
@@ -979,7 +1133,7 @@ test('manualExtractions 配置错误：缺失/坏 JSON/未知字段/越界/覆�
         writeManual(fixture.manualPath, { version: 1, stubs: [{ path: 'app/Use.kt', content: 'x' }] });
         return fixture.manualPath;
       },
-      match: /冲突/,
+      match: /冲突[\s\S]*stub 只能放 --manual-extractions 的 content\/stub[\s\S]*闭包必须干净/,
     },
     {
       label: '重复 stub 路径',
@@ -1055,7 +1209,7 @@ function makeFakeJavaToolchain(t: TestHooks): JavaToolchain {
   writeFileSync(join(bin, 'kotlin'), script([
     '#!/bin/sh',
     'if [ -n "$FAKE_KOTLIN_EXIT" ]; then exit "$FAKE_KOTLIN_EXIT"; fi',
-    'printf \'{"scenario":"java","value":1}\'',
+    'printf \'[{"scenario":"java","pages":[{"text":"value 1"}]}]\'',
     '',
   ]), 'utf8');
   writeFileSync(join(bin, 'javac'), script([
@@ -1079,7 +1233,7 @@ function makeFakeJavaToolchain(t: TestHooks): JavaToolchain {
   writeFileSync(join(bin, 'java'), script([
     '#!/bin/sh',
     'if [ -n "$FAKE_JAVA_EXIT" ]; then exit "$FAKE_JAVA_EXIT"; fi',
-    'if [ -n "$FAKE_JAVA_STDOUT" ]; then printf "%s" "$FAKE_JAVA_STDOUT"; else printf \'{"scenario":"java","value":1}\'; fi',
+    'if [ -n "$FAKE_JAVA_STDOUT" ]; then printf "%s" "$FAKE_JAVA_STDOUT"; else printf \'[{"scenario":"java","pages":[{"text":"value 1"}]}]\'; fi',
     '',
   ]), 'utf8');
   writeFileSync(custom, script([
@@ -1227,17 +1381,17 @@ test('真实纯 Java：javac + java 两次稳定 golden', (t) => {
   }
   const fixture = makeFixture(t, JAVA_MAIN, 'Main.java');
   const reportPath = join(fixture.root, 'report.json');
-  const first = runGen([...baseArgs(fixture), '--json', '--report', reportPath], fixture.root);
+  const first = runGen([...baseArgs(fixture), '--json', '--report', reportPath, '--allow-text'], fixture.root);
   assert.equal(first.code, 0, first.stdout + first.stderr);
   const report = readJson(reportPath);
   assert.equal(report.javaFiles, 1);
   assert.equal(report.kotlinFiles, 0);
   assert.match(String(report.compileCommands?.[0]), /^javac /);
   assert.equal(report.runCommand?.startsWith('java '), true);
-  const golden1 = readFileSync(join(fixture.out, 'golden.json'));
-  const second = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  const golden1 = readFileSync(join(fixture.out, 'golden.txt'));
+  const second = runGen([...baseArgs(fixture), '--json', '--allow-text'], fixture.root);
   assert.equal(second.code, 0, second.stdout + second.stderr);
-  assert.deepEqual(readFileSync(join(fixture.out, 'golden.json')), golden1);
+  assert.deepEqual(readFileSync(join(fixture.out, 'golden.txt')), golden1);
 });
 
 test('真实混合：Kotlin 依赖 Java（javac→kotlinc）出 golden', (t) => {
@@ -1256,11 +1410,11 @@ test('真实混合：Kotlin 依赖 Java（javac→kotlinc）出 golden', (t) => 
     'package fixture;',
     'public final class Greeter { public static String greet() { return "hello"; } }',
   ]);
-  const res = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  const res = runGen([...baseArgs(fixture), '--json', '--allow-text'], fixture.root);
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const report = JSON.parse(res.stdout) as GenReport;
   assert.deepEqual((report.compilePasses ?? []).map((pass) => pass.compiler), ['javac', 'kotlinc']);
-  assert.ok(existsSync(join(fixture.out, 'golden.json')));
+  assert.ok(existsSync(join(fixture.out, 'golden.txt')));
 });
 
 test('真实混合：Java 依赖 Kotlin（javac 失败→kotlinc→javac）出 golden', (t) => {
@@ -1284,10 +1438,10 @@ test('真实混合：Java 依赖 Kotlin（javac 失败→kotlinc→javac）出 g
     'package fixture',
     'object Util { @JvmStatic fun hello(): String = "hi" }',
   ]);
-  const res = runGen([...baseArgs(fixture), '--json'], fixture.root);
+  const res = runGen([...baseArgs(fixture), '--json', '--allow-text'], fixture.root);
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const report = JSON.parse(res.stdout) as GenReport;
   assert.deepEqual((report.compilePasses ?? []).map((pass) => pass.compiler), ['javac', 'kotlinc', 'javac']);
   assert.ok((report.classpath ?? []).some((entry) => /kotlin-stdlib\.jar$/.test(entry)));
-  assert.ok(existsSync(join(fixture.out, 'golden.json')));
+  assert.ok(existsSync(join(fixture.out, 'golden.txt')));
 });

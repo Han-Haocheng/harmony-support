@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-type Stage = 'validate' | 'harness' | 'compile' | 'run' | 'stability';
+type Stage = 'validate' | 'harness' | 'compile' | 'run' | 'stability' | 'golden';
 
 const EXIT_OK = 0;
 const EXIT_FAIL = 1;
@@ -75,10 +75,14 @@ const USAGE = [
   '',
   '输出：人类摘要 ≤10 行；--json 输出结构化报告；--report 把同一份 JSON 写到文件。',
   '     WARN（时间戳/随机数/绝对路径特征）只提示，不影响退出码。',
+  'golden 契约：顶层 JSON 数组。jvm 规范 [{scenario, pages:[{text}]}]；js-ts 规范 [{scenario, results:[{case,value}]}]',
+  '     （消费侧对应 verify-fidelity --items pages/results）。js-ts 兼容 pages[] 但会打一行 stderr 警告，建议迁移。',
+  '     与 transcribe-pack --golden / verify-fidelity 一致；stdout 不是该形状时 exit 1、不写 golden.json；',
+  '     jvm 确属纯文本必须显式 --allow-text（产出 golden.txt，报告 goldenFormat=text）；js-ts 不支持 --allow-text。',
   '边界：--out / --logs 必须位于源根之外；越界（含 --out == 源根）→ 用法错误 exit 2，不写任何文件。',
   '      jvm 的源根是 --src；js-ts 的源根是 --main 所在目录。',
   '',
-  '退出码：0 = 成功且两次一致；1 = 编译/运行失败；2 = 用法错误；3 = 输出不稳定；4 = 缺 harness',
+  '退出码：0 = 成功且两次一致；1 = 编译/运行失败 或 golden 契约不符；2 = 用法错误；3 = 输出不稳定；4 = 缺 harness',
   '',
   '可选扩展：',
   '  --manual-extractions <json>  jvm：把闭包 boundary 符号映射到 stub 文件/替换片段；',
@@ -88,6 +92,7 @@ const USAGE = [
   '  --java-args <s>   额外 javac 参数（空格分隔，例如 "-encoding UTF-8"）',
   '  --logs <dir>      日志目录（默认 <cwd>/out/logs）',
   '  --timeout <ms>    单次子进程超时，0 = 不超时（默认 0）',
+  '  --allow-text      jvm：harness 只输出纯文本时显式放行，产出 <out>/golden.txt（默认要求 JSON 契约）',
   '  --help, -h        显示本帮助',
   '',
   '示例：',
@@ -116,7 +121,7 @@ interface WarningRecord {
 }
 
 const VALUE_OPTS = new Set(['lang', 'src', 'main', 'package', 'manual-extractions', 'java', 'java-args', 'out', 'report', 'logs', 'timeout']);
-const BOOL_OPTS = new Set(['json', 'help']);
+const BOOL_OPTS = new Set(['json', 'help', 'allow-text']);
 
 // ---------------------------------------------------------------------------
 // 参数解析：任何用法错误 → exit 2
@@ -398,7 +403,10 @@ function prepareManualExtractions(
     const dest = resolveStubRelPath(srcAbs, rel, 'stubs[' + index + ']');
     if (stubDestinations.has(dest)) failUsage('--manual-extractions 存在重复 stub 路径：' + rel);
     stubDestinations.add(dest);
-    if (isFile(dest)) failUsage('stub 路径与 --src 已有文件冲突（拒绝覆盖真实源码）：' + rel);
+    if (isFile(dest)) {
+      failUsage('stub 路径与 --src 已有文件冲突（拒绝覆盖真实源码）：' + rel +
+        '；stub 只能放 --manual-extractions 的 content/stub，不要预置进 --src；闭包必须干净');
+    }
     let content: string;
     if (hasContent) {
       content = String(item.content);
@@ -780,6 +788,99 @@ function detectWarnings(text: string): WarningRecord[] {
 }
 
 // ---------------------------------------------------------------------------
+// golden 契约（jvm 产物与 transcribe-pack --golden / verify-fidelity 一致）
+// ---------------------------------------------------------------------------
+
+/** 契约形状（写进人类输出与错误信息，避免用户猜）。 */
+const GOLDEN_SHAPE = '[{ "scenario": "s1", "pages": [ { "text": "…" } ] }]';
+/** 一处最小可解析示例。 */
+const GOLDEN_EXAMPLE = '[{"scenario":"s1","pages":[{"text":"a"}]}]';
+/**
+ * js-ts 的 items 字段约定是 results[]（cases/js-ts、cases/js-ts-yoga 都按
+ * verify-fidelity --items results --field value 消费）；jvm 共享形状 pages[] 也接受。
+ */
+const GOLDEN_SHAPE_JS_TS = '[{ "scenario": "s1", "results": [ { "case": "…", "value": … } ] }]';
+const GOLDEN_EXAMPLE_JS_TS = '[{"scenario":"s1","results":[{"case":"c","value":1}]}]';
+
+/**
+ * 校验 stdout 是否符合 golden JSON 契约；返回错误说明（null = 通过）。
+ * 契约：顶层数组；元素至少含 scenario:string 与 pages:[]；pages 元素含 text:string。
+ * 只在 jvm 分支强制；确属纯文本必须显式 --allow-text（产出 golden.txt，不伪装成 json）。
+ */
+function validateGoldenJson(text: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return 'stdout 不是合法 JSON：' + errorMessage(error);
+  }
+  if (!Array.isArray(parsed)) {
+    return '顶层必须是 JSON 数组（当前是 ' + (parsed === null ? 'null' : typeof parsed) + '）';
+  }
+  if (parsed.length === 0) return '顶层数组不能为空（至少 1 个场景）';
+  for (let index = 0; index < parsed.length; index++) {
+    const row = parsed[index];
+    const label = '第 ' + (index + 1) + ' 个元素';
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return label + '必须是对象';
+    const record = row as Record<string, unknown>;
+    if (typeof record.scenario !== 'string' || record.scenario === '') return label + '缺 scenario:string';
+    if (!Array.isArray(record.pages)) return label + '缺 pages[]';
+    if (record.pages.length === 0) return label + '.pages[] 不能为空（没有可比较 item 的 golden 无法证明保真）';
+    for (let page = 0; page < record.pages.length; page++) {
+      const item = record.pages[page] as unknown;
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) return label + '.pages[' + page + '] 必须是对象';
+      if (typeof (item as Record<string, unknown>).text !== 'string') return label + '.pages[' + page + '] 缺 text:string';
+    }
+  }
+  return null;
+}
+
+/** 兼容形状（pages[]）在 js-ts 使用时的 stderr 警告文案（不静默通过）。 */
+const JS_TS_PAGES_COMPAT_WARNING = '警告：js-ts golden 使用 pages[]，规范形状为 results[{case,value}]；兼容保留，建议迁移';
+
+/**
+ * js-ts 契约：顶层 JSON 数组；元素含 scenario:string，且带 items 数组。
+ * 规范形状 results[]（{case,value}，cases 与 verify-fidelity --items results 都按它）；
+ * 兼容形状 pages[]（jvm 形状）仍接受，但会打一行 stderr 警告，不允许静默通过。
+ * items 为空数组视为错误：没有可比较 item 的 golden 无法证明保真（verify-fidelity 会判 NO_ITEMS）。
+ */
+function validateJsTsGolden(text: string): { error: string | null; pagesCompat: boolean } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { error: 'stdout 不是合法 JSON：' + errorMessage(error), pagesCompat: false };
+  }
+  if (!Array.isArray(parsed)) {
+    return { error: '顶层必须是 JSON 数组（当前是 ' + (parsed === null ? 'null' : typeof parsed) + '）', pagesCompat: false };
+  }
+  if (parsed.length === 0) return { error: '顶层数组不能为空（至少 1 个场景）', pagesCompat: false };
+  let pagesCompat = false;
+  for (let index = 0; index < parsed.length; index++) {
+    const row = parsed[index];
+    const label = '第 ' + (index + 1) + ' 个元素';
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return { error: label + '必须是对象', pagesCompat };
+    const record = row as Record<string, unknown>;
+    if (typeof record.scenario !== 'string' || record.scenario === '') return { error: label + '缺 scenario:string', pagesCompat };
+    if (Array.isArray(record.pages)) pagesCompat = true;
+    const items = Array.isArray(record.results) ? record.results : Array.isArray(record.pages) ? record.pages : null;
+    if (items === null) {
+      return { error: label + '缺 items 数组：规范 results[]（{case,value}）或兼容 pages[]（jvm 形状）', pagesCompat };
+    }
+    if (items.length === 0) {
+      return { error: label + ' 的 items 数组不能为空（没有可比较 item 的 golden 无法证明保真）', pagesCompat };
+    }
+    for (let item = 0; item < items.length; item++) {
+      const value = items[item] as unknown;
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return { error: label + '.items[' + item + '] 必须是对象', pagesCompat };
+      }
+    }
+  }
+  return { error: null, pagesCompat };
+}
+
+// ---------------------------------------------------------------------------
 // 报告与输出
 // ---------------------------------------------------------------------------
 
@@ -795,6 +896,10 @@ interface RunPayload {
   mainClass: string | null;
   classesDir: string | null;
   goldenPath: string | null;
+  /** golden 落盘格式：json=契约数组；text=--allow-text 放行的纯文本（golden.txt） */
+  goldenFormat?: 'json' | 'text';
+  /** 契约不符时的可诊断细节（形状/最小示例/具体原因）；成功时为 undefined */
+  goldenContract?: { expected: string; example: string; error: string };
   runs: number;
   stable: boolean;
   compile: { exitCode: number | null; durationMs: number };
@@ -924,6 +1029,9 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
   const outAbs = resolve(cwd, outArg);
   const classesAbs = join(outAbs, 'classes');
   const goldenAbs = join(outAbs, 'golden.json');
+  const goldenTextAbs = join(outAbs, 'golden.txt');
+  /** --allow-text：显式允许纯文本 golden（写 golden.txt，不伪装成 json） */
+  const allowText = raw['allow-text'] === true;
   const logsArg = optional(raw, 'logs');
   const logsAbs = logsArg === null ? resolve(cwd, join('out', 'logs')) : resolve(cwd, logsArg);
   const logAbs = join(logsAbs, 'gen-golden.log');
@@ -1021,8 +1129,9 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
   const javaArgs = javaArgsRaw === null ? [] : splitJavaArgs(javaArgsRaw);
   if (javaArgsRaw !== null && javaArgs.length === 0) failUsage('--java-args 不能为空');
 
-  // ---- 清理上次 golden，避免旧结果冒充新结果 ----
+  // ---- 清理上次 golden（json/txt），避免旧结果冒充新结果 ----
   rmSync(goldenAbs, { force: true });
+  rmSync(goldenTextAbs, { force: true });
 
   // ---- 编译：纯 Kotlin / 纯 Java / 混合两遍 ----
   const compileInfo = compileJvmSources(compileSrcAbs, srcAbs, classesAbs, javaCommand, javaArgs, timeoutMs, cwd, log);
@@ -1172,26 +1281,75 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
     ]);
   }
 
-  // ---- 写 golden（原始字节，不做任何加工） ----
-  writeFileSync(goldenAbs, firstOutput);
+  // ---- golden 契约校验：jvm stdout 必须是 [{scenario,pages:[{text}]}] ----
+  const stdoutText = firstOutput.toString('utf8');
+  const contractError = validateGoldenJson(stdoutText);
+  if (contractError !== null && !allowText) {
+    log.append('\n# golden 契约不符：' + contractError +
+      '\n# 期望形状：' + GOLDEN_SHAPE + '\n# 最小示例：' + GOLDEN_EXAMPLE + '\n');
+    emit({
+      ok: false, stage: 'golden',
+      message: 'jvm harness stdout 不符合 golden 契约：' + contractError +
+        '；期望形状 ' + GOLDEN_SHAPE + '；最小示例 ' + GOLDEN_EXAMPLE +
+        '；确属纯文本请显式加 --allow-text（产出 golden.txt，不伪装成 json）',
+      lang, src: relPath(cwd, srcAbs), main: relPath(cwd, mainAbs), package: pkg, mainClass,
+      classesDir: relPath(cwd, classesAbs), goldenPath: null,
+      goldenFormat: 'json',
+      goldenContract: { expected: GOLDEN_SHAPE, example: GOLDEN_EXAMPLE, error: contractError },
+      runs: 2, stable: true,
+      compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+      run: { exitCode: runExitCode, durationMs: runDurationMs },
+      warnings: warningMessages, warningDetails: warnings, logPath: logRef, runDurations,
+      unresolvedReferences: [],
+      manualExtractions: manualReport,
+      ...runMeta,
+    }, raw, cwd, [
+      'gen-golden  lang=' + lang + '  ' + runTarget,
+      '编译       ' + compilerLabel + ' ' + formatSeconds(compile.durationMs) + '（exit 0）',
+      '运行       ' + runCommand.command + ' 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+      '稳定性     两次 stdout 逐字节一致（但格式不符合 golden 契约）',
+      '契约不符   ' + contractError,
+      '期望形状   ' + GOLDEN_SHAPE,
+      '最小示例   ' + GOLDEN_EXAMPLE,
+      '实际输出   ' + oneLine(stdoutText, 120),
+      '日志       ' + logRef,
+      '结果: FAIL（未写 golden.json；确属纯文本请显式 --allow-text，产出 golden.txt）',
+    ]);
+  }
+
+  // ---- 写 golden（json=契约数组；text=--allow-text 显式放行的纯文本） ----
+  const goldenFormat: 'json' | 'text' = contractError === null ? 'json' : 'text';
+  const goldenWriteAbs = goldenFormat === 'json' ? goldenAbs : goldenTextAbs;
+  writeFileSync(goldenWriteAbs, firstOutput);
   const goldenHash = sha256(firstOutput);
+  const goldenWarnings = goldenFormat === 'text'
+    ? [...warningMessages, 'golden-text：--allow-text 放行纯文本 golden（' + relPath(cwd, goldenTextAbs) +
+      '）；transcribe-pack --golden / verify-fidelity 只认 JSON 数组，使用前先转契约形状']
+    : warningMessages;
+  if (goldenFormat === 'text') {
+    log.append('\n# golden 契约不符（--allow-text 放行）：' + String(contractError) +
+      '\n# 已写 text golden：' + relPath(cwd, goldenTextAbs) + '\n');
+  }
 
   emit({
     ok: true,
     stage: 'stability',
-    message: '两次 stdout 逐字节一致',
+    message: goldenFormat === 'text'
+      ? '两次 stdout 逐字节一致（text golden：不符合 JSON 契约，已按 --allow-text 写 golden.txt）'
+      : '两次 stdout 逐字节一致',
     lang,
     src: relPath(cwd, srcAbs),
     main: relPath(cwd, mainAbs),
     package: pkg,
     mainClass,
     classesDir: relPath(cwd, classesAbs),
-    goldenPath: relPath(cwd, goldenAbs),
+    goldenPath: relPath(cwd, goldenWriteAbs),
+    goldenFormat,
     runs: 2,
     stable: true,
     compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
     run: { exitCode: runExitCode, durationMs: runDurationMs },
-    warnings: warningMessages,
+    warnings: goldenWarnings,
     warningDetails: warnings,
     logPath: logRef,
     goldenSha256: goldenHash,
@@ -1210,7 +1368,8 @@ function runJvm(raw: RawCli, cwd: string, timeoutMs: number): void {
     '编译       ' + compilerLabel + ' ' + formatSeconds(compile.durationMs) + '（exit 0）',
     '运行       ' + runCommand.command + ' 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
     '稳定性     两次 stdout 逐字节一致  sha256 ' + goldenHash.slice(0, 12) + '…  ' + firstOutput.length + ' 字节',
-    'golden     ' + relPath(cwd, goldenAbs),
+    'golden     ' + relPath(cwd, goldenWriteAbs) + (goldenFormat === 'text'
+      ? '（text：--allow-text 放行；使用前先转 JSON 契约）' : ''),
     '日志       ' + logRef,
     '结果: OK' + (warningMessages.length > 0
       ? '（WARN ' + warningMessages.length + ' 条，不阻塞：' + oneLine(warningMessages.join('；'), 80) + '）'
@@ -1250,6 +1409,9 @@ function runJsTs(raw: RawCli, cwd: string, timeoutMs: number): void {
   }
   if (optional(raw, 'java-args') !== null) {
     failUsage('--java-args 仅 --lang jvm 支持（js-ts 没有 javac）');
+  }
+  if (raw['allow-text'] === true) {
+    failUsage('--allow-text 仅 --lang jvm 支持（js-ts harness 必须输出 JSON 数组）');
   }
 
   const mainArg = optional(raw, 'main');
@@ -1391,6 +1553,52 @@ function runJsTs(raw: RawCli, cwd: string, timeoutMs: number): void {
     ]);
   }
 
+  // ---- golden 契约校验（js-ts 与 transcribe-pack / verify-fidelity 同口径） ----
+  const stdoutText = firstOutput.toString('utf8');
+  const jsContract = validateJsTsGolden(stdoutText);
+  const contractError = jsContract.error;
+  if (jsContract.pagesCompat && contractError === null) {
+    // 兼容期必须可见：pages[] 不是 js-ts 规范形状，静默通过会把弃用形状扩散出去。
+    console.error(JS_TS_PAGES_COMPAT_WARNING);
+    log.append('\n# ' + JS_TS_PAGES_COMPAT_WARNING + '\n');
+  }
+  if (contractError !== null) {
+    log.append('\n# golden 契约不符：' + contractError +
+      '\n# 期望形状：' + GOLDEN_SHAPE + '（jvm 共享）或 ' + GOLDEN_SHAPE_JS_TS +
+      '\n# 最小示例：' + GOLDEN_EXAMPLE + ' / ' + GOLDEN_EXAMPLE_JS_TS + '\n');
+    emit({
+      ok: false, stage: 'golden',
+      message: 'js-ts harness stdout 不符合 golden 契约：' + contractError +
+        '；期望顶层 JSON 数组，元素含 scenario:string 且带 items 数组：规范形状 ' + GOLDEN_SHAPE_JS_TS +
+        '（results[{case,value}]）；兼容形状 ' + GOLDEN_SHAPE + '（pages[]，jvm 规范，js-ts 使用会打 stderr 警告）；最小示例 ' +
+        GOLDEN_EXAMPLE_JS_TS + ' / ' + GOLDEN_EXAMPLE,
+      lang, src: null, main: mainRel, package: null, mainClass: null,
+      classesDir: null, goldenPath: null,
+      goldenFormat: 'json',
+      goldenContract: {
+        expected: 'js-ts 规范 ' + GOLDEN_SHAPE_JS_TS + '；兼容 ' + GOLDEN_SHAPE,
+        example: GOLDEN_EXAMPLE_JS_TS + ' / ' + GOLDEN_EXAMPLE,
+        error: contractError,
+      },
+      runs: 2, stable: true,
+      compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
+      run: { exitCode: runExitCode, durationMs: runDurationMs },
+      warnings: warningMessages, warningDetails: warnings, logPath: logRef, runDurations,
+      nodeVersion: nodeVersionField,
+    }, raw, cwd, [
+      'gen-golden  lang=' + lang + '  ' + mainRel,
+      '环境       node ' + nodeVersion + '（' + formatSeconds(compile.durationMs) + '）',
+      '运行       node 两次 ' + runDurations.map(formatSeconds).join(' + ') + '（exit 0/0）',
+      '稳定性     两次 stdout 逐字节一致（但格式不符合 golden 契约）',
+      '契约不符   ' + contractError,
+      '期望形状   ' + GOLDEN_SHAPE + '（jvm 共享）或 ' + GOLDEN_SHAPE_JS_TS,
+      '最小示例   ' + GOLDEN_EXAMPLE + ' / ' + GOLDEN_EXAMPLE_JS_TS,
+      '实际输出   ' + oneLine(stdoutText, 120),
+      '日志       ' + logRef,
+      '结果: FAIL（未写 golden.json；js-ts 不支持 --allow-text，请改 harness 输出 JSON 数组）',
+    ]);
+  }
+
   // ---- 写 golden（harness stdout 原始字节） ----
   writeFileSync(goldenAbs, firstOutput);
   const goldenHash = sha256(firstOutput);
@@ -1406,6 +1614,7 @@ function runJsTs(raw: RawCli, cwd: string, timeoutMs: number): void {
     mainClass: null,
     classesDir: null,
     goldenPath: relPath(cwd, goldenAbs),
+    goldenFormat: 'json',
     runs: 2,
     stable: true,
     compile: { exitCode: compile.exitCode, durationMs: compile.durationMs },
