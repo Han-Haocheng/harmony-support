@@ -21,3 +21,6 @@ cases/legado/ts/
 
 # 本地交接草稿，不入库（按 2026-11-11 起的既定口径）
 docs/handoff-2026-11-11.md
+
+# prepare.mjs 生成物（运行时重建，不入库）
+cases/*/src/store-only/
