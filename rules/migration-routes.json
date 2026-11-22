@@ -53,8 +53,8 @@
         },
         {
           "id": "closure-and-golden",
-          "check": "闭包 + golden；gen-golden 缺 harness 时 exit 4（skills/apk2hap/SKILL.md:136）",
-          "passCriteria": "extract-closure 产出闭包清单且 gen-golden 不返回 exit 4，随后 verify-fidelity 达到 100% 且无缺失场景（docs/workflow.md:107）",
+          "check": "闭包 + golden；gen-golden 缺 harness 时 exit 4（skills/apk2hap/SKILL.md，检索 exit 4 / 缺 harness；行号随重构变化，不作锚点）",
+          "passCriteria": "extract-closure 产出闭包清单且 gen-golden 不返回 exit 4，随后 verify-fidelity 达到 100% 且无缺失场景（docs/workflow.md，检索 verify-fidelity 行）",
           "blocking": true
         },
         {
@@ -81,12 +81,12 @@
           {
             "order": 3,
             "title": "cli/transcribe-pack.ts 白名单内语义转写",
-            "successCriteria": "verify-fidelity 100% 且无缺失场景（docs/workflow.md:107）"
+            "successCriteria": "verify-fidelity 100% 且无缺失场景（docs/workflow.md，检索 verify-fidelity 行）"
           }
         ]
       },
       "verify": [
-        "verify-fidelity 100% 且无缺失场景（docs/workflow.md:107）",
+        "verify-fidelity 100% 且无缺失场景（docs/workflow.md，检索 verify-fidelity 行）",
         "adapt 残留 0，或书面 --allow-residuals 例外（docs/workflow.md:93、:108）",
         "reachability-probe 0 个 ArkTS 错误（src/arkts/reachability-probe.ts:17）"
       ],
@@ -124,7 +124,7 @@
       "lastVerified": "2026-11-21",
       "evidence": [
         "docs/workflow.md:93",
-        "docs/workflow.md:107",
+        "docs/workflow.md（检索 verify-fidelity 行）",
         "docs/workflow.md:108",
         "docs/tools.md:35",
         "docs/manual-reduction.md",
