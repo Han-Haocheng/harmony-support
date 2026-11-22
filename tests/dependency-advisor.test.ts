@@ -39,6 +39,10 @@ interface Candidate {
   name: string;
   kind: string;
   note: string;
+  pkg?: string;
+  repoUrl?: string;
+  ohpm?: { version: string | null; publishedAt: string | null; license: string | null } | null;
+  reason?: string;
 }
 
 interface WorkItem {
@@ -55,6 +59,7 @@ interface WorkItem {
   agentAction: string[];
   blocked: boolean;
   blockedReason: string | null;
+  verified: { by: string; at: string; pkg: string } | null;
   usage: { files: number; importLines: number; usageLines: number; sampleFiles: string[]; sites: Array<{ file: string; line: number }> };
   gradleRefs: Array<{ file: string; line: number; coordinate: string }>;
   importRefs: Array<{ file: string; line: number }>;
@@ -67,6 +72,8 @@ interface Worklist {
   ai: boolean;
   root: string;
   warnings: string[];
+  cpfTable: 'loaded' | 'missing';
+  cpf: { entries: number; matchable: number; ageDays: number | null; stale: boolean } | null;
   summary: {
     gradleFiles: number;
     versionCatalogs: number;
@@ -242,6 +249,32 @@ function snapshot(root: string, prefix = ''): Map<string, string> {
 function cleanup(...targets: string[]): void {
   for (const target of targets) rmSync(target, { recursive: true, force: true });
 }
+/** 复制 cli + src 到临时目录（rules/ 留空由用例自己写），用于覆盖 CPF 表缺失、自定义表、核对表等场景。 */
+function tempAdvisorTree(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'dep-advisor-cpf-'));
+  cpSync(join(REPO, 'src'), join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'cli'), { recursive: true });
+  copyFileSync(join(REPO, 'cli', 'dependency-advisor.ts'), join(dir, 'cli', 'dependency-advisor.ts'));
+  copyFileSync(join(REPO, 'package.json'), join(dir, 'package.json'));
+  mkdirSync(join(dir, 'rules'), { recursive: true });
+  return dir;
+}
+
+/** 用临时目录里的 CLI 跑一次，返回 --json 的工作单。 */
+function runAdvisorIn(dir: string, project: string): Worklist {
+  const result = spawnSync(process.execPath, [join(dir, 'cli', 'dependency-advisor.ts'), '--root', project, '--out', join(dir, 'out'), '--json'], { encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(result.status, 0, (result.stderr ?? '') + (result.stdout ?? ''));
+  return JSON.parse(result.stdout) as Worklist;
+}
+
+/** 最小 okhttp 工程（只声明依赖，不给源码使用点）。 */
+function writeOkhttpProject(dir: string): string {
+  const project = join(dir, 'proj');
+  mkdirSync(join(project, 'app'), { recursive: true });
+  writeFileSync(join(project, 'app', 'build.gradle'), "dependencies {\n    implementation 'com.squareup.okhttp3:okhttp:4.12.0'\n}\n", 'utf8');
+  return project;
+}
+
 
 const CATALOG_TOML = [
   '[versions]',
@@ -360,7 +393,8 @@ test('dependency-advisor：Gradle + version catalog + imports → 工作单状�
     assert.equal(gson.usage.usageLines, 1);
 
     const okhttp = find(worklist, 'com.squareup.okhttp3');
-    assert.equal(okhttp.status, 'none');
+    assert.equal(okhttp.status, 'partial', 'CPF 表有 @ohos/httpclient（非 drop-in）→ partial 而不是 none');
+    assert.ok(okhttp.candidates.some((candidate) => candidate.kind === 'ohpm-cpf' && candidate.pkg === '@ohos/httpclient'));
     assert.deepEqual(okhttp.versions, ['4.12.0']);
 
     const compose = find(worklist, 'androidx.compose');
@@ -396,7 +430,8 @@ test('dependency-advisor：Gradle + version catalog + imports → 工作单状�
     assert.equal(ids.some((id) => id.includes('com.demo')), false, '项目内部包不应成为依赖');
     assert.equal(ids.some((id) => id.startsWith('import:java')), false, 'JDK import 不应成为依赖');
     assert.ok(worklist.summary.byStatus.auto >= 1);
-    assert.ok(worklist.summary.byStatus.none >= 4);
+    // okhttp 由 CPF 命中 @ohos/httpclient 升为 partial 后，none 从 4 变 3；其余 none 项已在上面逐个断言。
+    assert.ok(worklist.summary.byStatus.none >= 3);
     assert.ok(worklist.summary.dependencies >= 8);
   } finally {
     cleanup(root, out);
@@ -754,7 +789,7 @@ test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明�
     assert.equal(gson.status, 'none');
     assert.ok(gson.usageFiles >= 10);
     const okhttp = findScanned(worklist, 'com.squareup.okhttp3');
-    assert.equal(okhttp.status, 'none');
+    assert.equal(okhttp.status, 'partial', 'CPF 表有 @ohos/httpclient（非 drop-in）→ partial 而不是 none');
     assert.ok(okhttp.usageFiles >= 5);
     const compose = findScanned(worklist, 'androidx.compose');
     assert.equal(compose.status, 'none');
@@ -827,4 +862,103 @@ test('dependency-advisor：输出目录不可写时 exit 1（不是 0/2）', () 
   } finally {
     cleanup(root, outFile);
   }
+});
+
+test('dependency-advisor：CPF 表接入——okhttp 命中 @ohos/httpclient 候选（partial，不自动 auto）', () => {
+  const root = fixture({ 'app/build.gradle': "dependencies {\n    implementation 'com.squareup.okhttp3:okhttp:4.12.0'\n}\n" });
+  const out = join(tmpdir(), 'dep-advisor-cpf-okhttp-' + process.pid);
+  cleanup(out);
+  try {
+    const worklist = worklistOf(run(['--root', root, '--out', out, '--json']));
+    assert.equal(worklist.cpfTable, 'loaded');
+    assert.ok(worklist.cpf, 'CPF 表加载后必须有元信息');
+    assert.equal(worklist.cpf.entries, 667);
+    assert.equal(worklist.cpf.matchable, 307);
+    assert.equal(worklist.cpf.stale, false);
+    const okhttp = find(worklist, 'com.squareup.okhttp3');
+    assert.equal(okhttp.status, 'partial', 'CPF 有 @ohos/httpclient（非 drop-in）→ partial');
+    const candidate = okhttp.candidates.find((item) => item.kind === 'ohpm-cpf');
+    assert.ok(candidate, '必须有 ohpm-cpf 候选：' + JSON.stringify(okhttp.candidates));
+    assert.equal(candidate.pkg, '@ohos/httpclient');
+    assert.match(candidate.repoUrl ?? '', /^https:\/\//);
+    assert.ok((candidate.reason ?? '').length > 0, '候选必须带 reason');
+    assert.equal(candidate.ohpm, null, 'CPF 表默认离线生成，ohpm 为 null');
+    assert.ok(okhttp.evidence.some((line) => line.includes('@ohos/httpclient')), '证据必须点名移植包：' + JSON.stringify(okhttp.evidence));
+    assert.equal(okhttp.evidence.some((line) => line.includes('OHPM 无 OkHttp 等价包')), false, '过期断言必须已被剔除');
+    assert.equal(okhttp.verified, null, '没有人工核对记录时不得带 verifiedBy');
+  } finally {
+    cleanup(root, out);
+  }
+});
+
+test('dependency-advisor：CPF 表无 gson/room 同名条目 → 不给候选、保持 none（不硬凑）', () => {
+  const root = baseFixture();
+  const out = join(tmpdir(), 'dep-advisor-cpf-miss-' + process.pid);
+  cleanup(out);
+  try {
+    const worklist = worklistOf(run(['--root', root, '--out', out, '--json']));
+    const gson = find(worklist, 'com.google.code.gson');
+    assert.equal(gson.status, 'none');
+    assert.equal(gson.candidates.some((candidate) => candidate.kind === 'ohpm-cpf'), false, 'CPF 无 gson 同名条目，不能硬凑候选：' + JSON.stringify(gson.candidates));
+    const room = find(worklist, 'androidx.room');
+    assert.equal(room.status, 'none');
+    assert.equal(room.candidates.some((candidate) => candidate.kind === 'ohpm-cpf'), false, 'CPF 无 room 同名条目，不能硬凑候选：' + JSON.stringify(room.candidates));
+  } finally {
+    cleanup(root, out);
+  }
+});
+
+test('dependency-advisor：CPF 表缺失 → cpfTable=missing、回退启发式、不抛错', (t) => {
+  const dir = tempAdvisorTree();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = writeOkhttpProject(dir); // 故意不写 rules/cpf-libraries.json
+  const worklist = runAdvisorIn(dir, project);
+  assert.equal(worklist.cpfTable, 'missing');
+  assert.equal(worklist.cpf, null);
+  assert.ok(worklist.warnings.some((warning) => warning.startsWith('cpf-table-missing')), '缺失不得静默：' + JSON.stringify(worklist.warnings));
+  const okhttp = find(worklist, 'com.squareup.okhttp3');
+  assert.equal(okhttp.status, 'none', '表缺失时必须是纯启发式结论');
+  assert.equal(okhttp.candidates.some((candidate) => candidate.kind === 'ohpm-cpf'), false);
+});
+
+test('dependency-advisor：ohpm-verified.json 有核对记录 → auto + verifiedBy；无记录不得 auto', (t) => {
+  const dir = tempAdvisorTree();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'rules', 'cpf-libraries.json'), readFileSync(join(REPO, 'rules', 'cpf-libraries.json'), 'utf8'), 'utf8');
+  writeFileSync(join(dir, 'rules', 'ohpm-verified.json'), JSON.stringify({
+    schema: 1,
+    entries: [{ dependency: 'com.squareup.retrofit2', pkg: '@ohos/retrofit', verifiedBy: 'fixture-reviewer', verifiedAt: '2026-11-22', note: '用例内的示例核对记录' }],
+  }, null, 2) + '\n', 'utf8');
+  const project = join(dir, 'proj');
+  mkdirSync(join(project, 'app'), { recursive: true });
+  writeFileSync(join(project, 'app', 'build.gradle'), "dependencies {\n    implementation 'com.squareup.retrofit2:retrofit:2.11.0'\n    implementation 'com.google.code.gson:gson:2.10.1'\n}\n", 'utf8');
+  const worklist = runAdvisorIn(dir, project);
+  const retrofit = worklist.dependencies.find((dep) => dep.id.includes('retrofit'));
+  assert.ok(retrofit, 'fixture 里应有 retrofit 条目：' + worklist.dependencies.map((dep) => dep.id).join(','));
+  assert.equal(retrofit.status, 'auto', '人工核对过的映射允许升 auto');
+  assert.deepEqual(retrofit.verified, { by: 'fixture-reviewer', at: '2026-11-22', pkg: '@ohos/retrofit' });
+  assert.ok(retrofit.candidates.some((candidate) => candidate.kind === 'ohpm-cpf' && candidate.pkg === '@ohos/retrofit'));
+  assert.ok(retrofit.evidence.some((line) => line.includes('verifiedBy')));
+  const autoItems = worklist.dependencies.filter((dep) => dep.status === 'auto');
+  assert.deepEqual(autoItems.map((dep) => dep.id), [retrofit.id], '没有核对记录的依赖不得变 auto');
+  assert.ok(autoItems.every((dep) => dep.verified !== null));
+  const gson = worklist.dependencies.find((dep) => dep.id === 'com.google.code.gson');
+  assert.ok(gson, 'fixture 里应有 gson 条目');
+  assert.equal(gson.status, 'none', '无核对记录时 none 不得变 auto');
+  assert.equal(gson.verified, null);
+});
+
+test('dependency-advisor：CPF 表超过 90 天 → stale=true 且告警，不阻断输出', (t) => {
+  const dir = tempAdvisorTree();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const table = JSON.parse(readFileSync(join(REPO, 'rules', 'cpf-libraries.json'), 'utf8')) as { generatedAt: string };
+  table.generatedAt = new Date(Date.now() - 120 * 86400000).toISOString();
+  writeFileSync(join(dir, 'rules', 'cpf-libraries.json'), JSON.stringify(table) + '\n', 'utf8');
+  const project = writeOkhttpProject(dir);
+  const worklist = runAdvisorIn(dir, project);
+  assert.ok(worklist.cpf, 'CPF 表仍应加载（陈旧不阻断）');
+  assert.equal(worklist.cpf.stale, true);
+  assert.ok((worklist.cpf.ageDays ?? 0) >= 120);
+  assert.ok(worklist.warnings.some((warning) => warning.startsWith('cpf-table-stale')), '陈旧必须留可诊断告警：' + JSON.stringify(worklist.warnings));
+  assert.equal(find(worklist, 'com.squareup.okhttp3').status, 'partial', '陈旧也要照常给候选');
 });

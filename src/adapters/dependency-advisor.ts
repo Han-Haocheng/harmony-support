@@ -29,10 +29,21 @@ const MAX_EVIDENCE_REFS = 5;
 type Status = 'auto' | 'partial' | 'manual' | 'none';
 type LicenseRisk = 'low' | 'medium' | 'high' | 'unknown';
 
+interface OhpmInfo {
+  version: string | null;
+  publishedAt: string | null;
+  license: string | null;
+}
+
 interface Candidate {
   name: string;
-  kind: 'ohpm' | 'arkts' | 'system' | 'self-built' | 'none';
+  kind: 'ohpm' | 'arkts' | 'system' | 'self-built' | 'none' | 'ohpm-cpf';
   note: string;
+  /** ohpm-cpf：来自 CPF 表（rules/cpf-libraries.json）的登记项；其它 kind 不带这些字段 */
+  pkg?: string;
+  repoUrl?: string;
+  ohpm?: OhpmInfo | null;
+  reason?: string;
 }
 
 interface CatalogEntry {
@@ -73,7 +84,7 @@ const CATALOG: CatalogEntry[] = [
       { name: '@ohos.data.relationalStore', kind: 'system', note: 'RdbStore / executeSql / querySql 可承接 SQL 访问' },
       { name: '自研 DAO/实体映射层', kind: 'self-built', note: 'Room 注解、KSP 生成代码、Migration 需手写' },
     ],
-    evidence: ['OHPM 无 Room 等价包', 'rules/android-equivalence.json 有 RoomDatabase→relationalStore 的 API 级映射'],
+    evidence: ['无同名 OHPM 移植版（只按同名/连字符前缀保守匹配）；OHPM 侧仅系统 relationalStore 可承接', 'rules/android-equivalence.json 有 RoomDatabase→relationalStore 的 API 级映射'],
     equivalenceKeywords: ['RoomDatabase', '@Entity 字段'],
     license: { name: 'Apache-2.0', risk: 'low' },
     risk: '需重写 DAO/DDL/事务；KSP 生成代码不可直接迁移',
@@ -88,7 +99,7 @@ const CATALOG: CatalogEntry[] = [
       { name: '@ohos.util.json', kind: 'system', note: 'JSON.parse/stringify 可替代大部分 DTO 序列化' },
       { name: '自研序列化适配层', kind: 'self-built', note: 'TypeAdapter/泛型/多态需手写' },
     ],
-    evidence: ['OHPM 无 Gson 等价包'],
+    evidence: ['无同名 OHPM 移植版（只按同名/连字符前缀保守匹配）'],
     license: { name: 'Apache-2.0', risk: 'low' },
     risk: '反射式 TypeAdapter/字段命名策略需手工映射',
   },
@@ -103,7 +114,7 @@ const CATALOG: CatalogEntry[] = [
       { name: '@ohos.remoteCommunicationKit（rcp）', kind: 'system', note: '新版网络栈，按 SDK 可用性选择' },
       { name: '自研拦截器/连接池适配', kind: 'self-built', note: 'Interceptor/CookieJar/缓存策略需手写' },
     ],
-    evidence: ['OHPM 无 OkHttp 等价包'],
+    evidence: ['@ohos/httpclient 是 OkHttp 的 OpenHarmony 移植版（自述以 OKHTTP 为基础）：有移植版但非 drop-in，拦截器/连接池需按 ArkTS 重写'],
     license: { name: 'Apache-2.0', risk: 'low' },
     risk: '拦截器链、连接池、证书校验语义需重新实现或降级',
   },
@@ -650,6 +661,8 @@ interface WorkItem {
   agentAction: string[];
   blocked: boolean;
   blockedReason: string | null;
+  /** 人工核对表（rules/ohpm-verified.json）命中记录：只有它能依据 CPF 把状态提到 auto */
+  verified: { by: string; at: string; pkg: string } | null;
   usage: {
     files: number;
     importLines: number;
@@ -1014,6 +1027,10 @@ interface Worklist {
   root: string;
   /** 规则/数据层面的可诊断告警（非致命，不影响退出码）：空数组表示无。 */
   warnings: string[];
+  /** CPF 表（rules/cpf-libraries.json）状态：missing 表示已显式降级为纯启发式 */
+  cpfTable: 'loaded' | 'missing';
+  /** CPF 表元信息；missing 时为 null */
+  cpf: { entries: number; matchable: number; ageDays: number | null; stale: boolean } | null;
   summary: {
     gradleFiles: number;
     versionCatalogs: number;
@@ -1024,6 +1041,268 @@ interface Worklist {
     blocked: number;
   };
   dependencies: WorkItem[];
+}
+
+/* ---------------------------------------------------------------- CPF 表（rules/cpf-libraries.json） */
+
+interface CpfLib {
+  pkg: string;
+  upstreamName: string | null;
+  lang: string;
+  category: string;
+  desc: string;
+  repoUrl: string;
+  ohpm: OhpmInfo | null;
+}
+
+interface CpfTable {
+  status: 'loaded' | 'missing';
+  entries: CpfLib[];
+  /** 只有 CPF 的 arkts（ohpm 可安装）条目参与匹配；C/C++ 条目不是 ohpm 包 */
+  byName: Map<string, CpfLib>;
+  generatedAt: string | null;
+  ageDays: number | null;
+  stale: boolean;
+}
+
+interface CpfMatch {
+  lib: CpfLib;
+  reason: string;
+}
+
+interface VerifiedEntry {
+  dependency: string;
+  pkg: string;
+  verifiedBy: string;
+  verifiedAt: string;
+  note: string;
+}
+
+const CPF_STALE_DAYS = 90;
+const GENERIC_SEGMENTS = new Set(['com', 'org', 'net', 'edu', 'gov']);
+
+/**
+ * 人工核对过的别名（保守匹配的一部分）：Java 坐标片段 → CPF 包名。
+ * 只登记「CPF 条目确实是该上游的移植版」的等价关系；宁缺毋滥，未登记一律不匹配。
+ */
+const CPF_ALIASES: Array<{ tokens: string[]; pkgs: string[]; reason: string }> = [
+  {
+    tokens: ['okhttp', 'okhttp3'],
+    pkgs: ['@ohos/httpclient'],
+    reason: 'OkHttp 的 OpenHarmony 移植版（自述以 OKHTTP 为基础），非 drop-in',
+  },
+];
+
+/** 名字规范化：小写、去 @ohos/ 作用域、非字母数字折叠成 '-'。 */
+function normalizeName(value: string): string {
+  return value.toLowerCase().replace(/^@ohos\//, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
+ * 依赖 id → 保守匹配 token：组名各段 + artifact + 去尾数字变体（okhttp3→okhttp、retrofit2→retrofit）。
+ * 只用名字匹配，绝不用 CPF 的 desc 文本做模糊匹配。
+ */
+function dependencyTokens(id: string): string[] {
+  const raw = id.startsWith('import:') ? id.slice(7) : id;
+  const split = raw.indexOf(':');
+  const group = split < 0 ? raw : raw.slice(0, split);
+  const artifact = split < 0 ? '' : raw.slice(split + 1);
+  const tokens = new Set<string>();
+  for (const segment of group.split('.')) {
+    const token = normalizeName(segment);
+    if (token.length >= 3 && !GENERIC_SEGMENTS.has(token)) tokens.add(token);
+  }
+  for (const value of [artifact, raw]) {
+    const token = normalizeName(value);
+    if (token.length >= 3 && !GENERIC_SEGMENTS.has(token)) tokens.add(token);
+  }
+  for (const token of Array.from(tokens)) {
+    const stripped = token.replace(/\d+$/, '');
+    if (stripped !== token && stripped.length >= 4) tokens.add(stripped);
+  }
+  return Array.from(tokens).sort();
+}
+
+function cpfPath(): string {
+  return fileURLToPath(new URL('../../rules/cpf-libraries.json', import.meta.url));
+}
+
+function verifiedPath(): string {
+  return fileURLToPath(new URL('../../rules/ohpm-verified.json', import.meta.url));
+}
+
+function normalizeOhpm(value: unknown): OhpmInfo | null {
+  if (value === null || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const text = (key: string): string | null => (typeof record[key] === 'string' && (record[key] as string).trim() !== '' ? (record[key] as string) : null);
+  return { version: text('version'), publishedAt: text('publishedAt'), license: text('license') };
+}
+
+function missingCpfTable(): CpfTable {
+  return { status: 'missing', entries: [], byName: new Map(), generatedAt: null, ageDays: null, stale: false };
+}
+
+/** 读 CPF 表；缺失/损坏都不静默：写 warnings 并返回 missing（调用方据此降级为纯启发式）。 */
+function loadCpfTable(warnings: string[]): CpfTable {
+  const path = cpfPath();
+  if (!existsSync(path)) {
+    warnings.push('cpf-table-missing：rules/cpf-libraries.json 不存在，已降级为纯启发式（未读 CPF 清单）');
+    return missingCpfTable();
+  }
+  let parsed: { schema?: unknown; generatedAt?: unknown; libs?: unknown };
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8')) as { schema?: unknown; generatedAt?: unknown; libs?: unknown };
+  } catch (error) {
+    warnings.push('cpf-table-invalid：rules/cpf-libraries.json 解析失败（' + (error instanceof Error ? error.message : String(error)) + '），已降级为纯启发式');
+    return missingCpfTable();
+  }
+  const rawLibs = Array.isArray(parsed.libs) ? parsed.libs : [];
+  const entries: CpfLib[] = [];
+  let skipped = 0;
+  for (const raw of rawLibs) {
+    if (raw === null || typeof raw !== 'object') { skipped++; continue; }
+    const record = raw as Record<string, unknown>;
+    if (typeof record.pkg !== 'string' || typeof record.repoUrl !== 'string' || typeof record.category !== 'string') { skipped++; continue; }
+    entries.push({
+      pkg: record.pkg,
+      upstreamName: typeof record.upstreamName === 'string' ? record.upstreamName : null,
+      lang: typeof record.lang === 'string' ? record.lang : 'unknown',
+      category: record.category,
+      desc: typeof record.desc === 'string' ? record.desc : '',
+      repoUrl: record.repoUrl,
+      ohpm: normalizeOhpm(record.ohpm),
+    });
+  }
+  if (skipped > 0) warnings.push('cpf-table-invalid-entry：' + skipped + ' 条 CPF 条目字段不全，已跳过');
+  const byName = new Map<string, CpfLib>();
+  for (const entry of entries) {
+    if (entry.lang !== 'arkts') continue;
+    const name = normalizeName(entry.pkg);
+    if (name === '' || byName.has(name)) continue;
+    byName.set(name, entry);
+  }
+  const generatedAt = typeof parsed.generatedAt === 'string' && !Number.isNaN(Date.parse(parsed.generatedAt)) ? parsed.generatedAt : null;
+  const ageDays = generatedAt === null ? null : Math.max(0, Math.floor((Date.now() - Date.parse(generatedAt)) / 86400000));
+  const stale = ageDays !== null && ageDays > CPF_STALE_DAYS;
+  if (stale) warnings.push('cpf-table-stale：rules/cpf-libraries.json 生成于 ' + generatedAt + '（' + ageDays + ' 天前，阈值 ' + CPF_STALE_DAYS + ' 天），结论可能过期，建议重新生成');
+  return { status: 'loaded', entries, byName, generatedAt, ageDays, stale };
+}
+
+/** 保守匹配：名字相等 / 连字符边界前缀 / 人工核对别名；匹配不上就返回空数组（宁缺毋滥）。 */
+function matchCpf(table: CpfTable, id: string): CpfMatch[] {
+  if (table.status !== 'loaded') return [];
+  const tokens = dependencyTokens(id);
+  const tokenSet = new Set(tokens);
+  const matches: CpfMatch[] = [];
+  const seen = new Set<string>();
+  const add = (lib: CpfLib, reason: string): void => {
+    if (seen.has(lib.pkg)) return;
+    seen.add(lib.pkg);
+    matches.push({ lib, reason });
+  };
+  for (const alias of CPF_ALIASES) {
+    if (!alias.tokens.some((token) => tokenSet.has(token))) continue;
+    for (const pkg of alias.pkgs) {
+      const lib = table.byName.get(normalizeName(pkg));
+      if (lib !== undefined) add(lib, alias.reason);
+    }
+  }
+  for (const [name, lib] of table.byName) {
+    for (const token of tokens) {
+      if (name === token || name.startsWith(token + '-') || token.startsWith(name + '-')) {
+        add(lib, '同名移植版（非 drop-in，需按使用点核对 API）');
+        break;
+      }
+    }
+  }
+  return matches;
+}
+
+/** 读人工核对表；缺失=空表（不算错误），条目字段不全=告警跳过。 */
+function loadVerified(warnings: string[]): VerifiedEntry[] {
+  const path = verifiedPath();
+  if (!existsSync(path)) return [];
+  let parsed: { entries?: unknown };
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8')) as { entries?: unknown };
+  } catch (error) {
+    warnings.push('ohpm-verified-invalid：rules/ohpm-verified.json 解析失败（' + (error instanceof Error ? error.message : String(error)) + '），按无记录处理');
+    return [];
+  }
+  const rawEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  const entries: VerifiedEntry[] = [];
+  for (const raw of rawEntries) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const record = raw as Record<string, unknown>;
+    if (typeof record.dependency !== 'string' || typeof record.pkg !== 'string' ||
+        typeof record.verifiedBy !== 'string' || typeof record.verifiedAt !== 'string') {
+      warnings.push('ohpm-verified-invalid-entry：缺少 dependency/pkg/verifiedBy/verifiedAt，已跳过');
+      continue;
+    }
+    entries.push({
+      dependency: record.dependency,
+      pkg: record.pkg,
+      verifiedBy: record.verifiedBy,
+      verifiedAt: record.verifiedAt,
+      note: typeof record.note === 'string' ? record.note : '',
+    });
+  }
+  return entries;
+}
+
+/** 剔除与新证据矛盾的陈旧结论（例如「OHPM 无 X 等价包」）：CPF 已经给出移植版时不能再这么写。 */
+function dropStaleEquivalentClaims(item: WorkItem): void {
+  item.evidence = item.evidence.filter((line) => !/OHPM 无 .*等价包/.test(line));
+}
+
+function cpfCandidate(lib: CpfLib, reason: string): Candidate {
+  return {
+    name: lib.pkg,
+    kind: 'ohpm-cpf',
+    note: reason,
+    pkg: lib.pkg,
+    repoUrl: lib.repoUrl,
+    ohpm: lib.ohpm,
+    reason,
+  };
+}
+
+/**
+ * 把 CPF 表接进一个工作项：
+ * 1) 人工核对表命中 → 允许提升 auto（记录 verifiedBy/verifiedAt）；
+ * 2) 否则只做保守匹配 → 加 ohpm-cpf 候选；只有启发式判为 none 的才升 partial，绝不自动升 auto。
+ */
+function applyCpf(item: WorkItem, table: CpfTable, verified: VerifiedEntry[], warnings: string[]): void {
+  for (const entry of verified) {
+    if (entry.dependency !== item.id && entry.dependency !== item.group) continue;
+    const lib = table.status === 'loaded' ? table.byName.get(normalizeName(entry.pkg)) : undefined;
+    if (lib === undefined) {
+      warnings.push('ohpm-verified-unmatched：' + entry.dependency + ' → ' + entry.pkg + ' 在 CPF 表里找不到同名条目，记录已忽略');
+      continue;
+    }
+    dropStaleEquivalentClaims(item);
+    item.status = 'auto';
+    item.label = STATUS_LABEL.auto;
+    item.classifiedBy = 'CPF 人工核对表（rules/ohpm-verified.json）';
+    item.verified = { by: entry.verifiedBy, at: entry.verifiedAt, pkg: lib.pkg };
+    item.candidates.unshift(cpfCandidate(lib, entry.note === '' ? '人工核对过的移植版映射' : entry.note));
+    item.evidence.push('rules/ohpm-verified.json：' + entry.dependency + ' → ' + lib.pkg +
+      '（verifiedBy ' + entry.verifiedBy + '，' + entry.verifiedAt + '），可机械替换');
+    return;
+  }
+  const matches = matchCpf(table, item.id);
+  if (matches.length === 0) return;
+  dropStaleEquivalentClaims(item);
+  for (const match of matches) {
+    const candidate = cpfCandidate(match.lib, match.reason);
+    if (!item.candidates.some((existing) => existing.name === candidate.name)) item.candidates.push(candidate);
+    item.evidence.push('CPF 表命中 ' + match.lib.pkg + '：' + match.reason + '；仓库 ' + match.lib.repoUrl);
+  }
+  if (item.status === 'none') {
+    item.status = 'partial';
+    item.label = STATUS_LABEL.partial;
+    item.classifiedBy += '；CPF 表命中移植版（非 drop-in）';
+  }
 }
 
 function loadEquivalence(warnings: string[]): EquivalenceRow[] {
@@ -1113,6 +1392,7 @@ function buildClassifiedWork(id: string): WorkItem {
       : knowledge.actions.slice(),
     blocked: false,
     blockedReason: null,
+    verified: null,
     usage: emptyUsage(),
     gradleRefs: [],
     importRefs: [],
@@ -1138,6 +1418,7 @@ function ensureWork(items: Map<string, WorkItem>, id: string, entry: CatalogEntr
         agentAction: entry.manualAction === undefined ? [] : entry.manualAction.slice(),
         blocked: entry.blocked === true,
         blockedReason: entry.blockedReason ?? null,
+        verified: null,
         usage: emptyUsage(),
         gradleRefs: [],
         importRefs: [],
@@ -1199,6 +1480,8 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
   const imports = scanImports(rootAbs, sourcePaths).imports;
   const warnings: string[] = [];
   const equivalence = loadEquivalence(warnings);
+  const cpf = loadCpfTable(warnings);
+  const verified = loadVerified(warnings);
   const items = new Map<string, WorkItem>();
 
   for (const dep of gradleDeps) {
@@ -1275,6 +1558,7 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
     const direct = matchCatalog(item.id, false);
     const entry = direct !== null ? direct : matchCatalog(item.id.replace(/^import:/, ''), true);
     if (entry !== null) addEquivalenceEvidence(item, entry, equivalence);
+    applyCpf(item, cpf, verified, warnings);
     item.gradleRefs.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line));
     item.importRefs.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line));
     item.usage.sites.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line));
@@ -1309,6 +1593,10 @@ function buildWorklist(rootAbs: string, rootDisplay: string): Worklist {
     ai: false,
     root: rootDisplay,
     warnings,
+    cpfTable: cpf.status,
+    cpf: cpf.status === 'loaded'
+      ? { entries: cpf.entries.length, matchable: cpf.byName.size, ageDays: cpf.ageDays, stale: cpf.stale }
+      : null,
     summary: {
       gradleFiles: gradlePaths.length,
       versionCatalogs: tomlPaths.length,
@@ -1332,8 +1620,16 @@ function renderMarkdown(worklist: Worklist): string {
   const lines: string[] = [];
   lines.push('# 依赖/API 替换工作单');
   lines.push('');
-  lines.push('> 由 ' + BT + 'dependency-advisor' + BT + ' 离线生成（纯确定性、零 AI、不联网）。status 语义：**auto** 可机械替换 / **partial** 部分可替换 / **manual** 需手写 / **none** OHPM 无等价。');
+  lines.push('> 由 ' + BT + 'dependency-advisor' + BT + ' 离线生成（纯确定性、零 AI、不联网）。status 语义：**auto** 可机械替换 / **partial** 部分可替换 / **manual** 需手写 / **none** 无等价（OHPM 与 CPF 表均无 drop-in）。');
   lines.push('> manual 已拆成 ' + BT + 'agentAction' + BT + '（最小待办）与 ' + BT + 'blocked' + BT + '（无法转，需先决策）；每项都带使用点/行数，供 agent 批量处理。');
+  lines.push('> CPF 命中只给 ' + BT + 'ohpm-cpf' + BT + ' 候选（有移植版、非 drop-in，status 最多 partial）；只有 ' + BT + 'rules/ohpm-verified.json' + BT + ' 人工核对过的映射才允许 auto。');
+  if (worklist.cpfTable === 'missing') {
+    lines.push('> CPF 表：' + BT + 'rules/cpf-libraries.json' + BT + ' 缺失 → 已降级为纯启发式（未读 667 条清单）。');
+  } else if (worklist.cpf !== null) {
+    lines.push('> CPF 表：' + BT + 'rules/cpf-libraries.json' + BT + ' 已加载 ' + worklist.cpf.entries + ' 条（可匹配 ' + worklist.cpf.matchable + ' 条 ohpm 包）' +
+      (worklist.cpf.ageDays === null ? '，生成时间未知' : '，生成于 ' + worklist.cpf.ageDays + ' 天前'));
+    if (worklist.cpf.stale) lines.push('> ⚠️ CPF 表已超过 ' + CPF_STALE_DAYS + ' 天未更新（stale）：候选可能过期，建议重新生成，不阻断本次输出。');
+  }
   lines.push('');
   lines.push('## 汇总');
   lines.push('');
@@ -1401,6 +1697,10 @@ function renderHuman(worklist: Worklist): string {
   lines.push('Gradle ' + worklist.summary.gradleFiles + ' · 源码 ' + worklist.summary.sourceFiles + ' · 依赖 ' + worklist.summary.dependencies +
     '（auto ' + worklist.summary.byStatus.auto + ' / partial ' + worklist.summary.byStatus.partial +
     ' / manual ' + worklist.summary.byStatus.manual + ' / none ' + worklist.summary.byStatus.none + '，blocked ' + worklist.summary.blocked + '）');
+  lines.push('CPF 表：' + (worklist.cpfTable === 'missing'
+    ? '缺失（已降级为纯启发式）'
+    : worklist.cpf === null ? '未知' : worklist.cpf.entries + ' 条（可匹配 ' + worklist.cpf.matchable + ' 条）' +
+      (worklist.cpf.stale ? '，已 stale ' + worklist.cpf.ageDays + ' 天' : '')));
   const shown = worklist.dependencies.slice(0, 30);
   for (const item of shown) {
     const usage = item.usage.files + 'f/' + item.usage.importLines + 'i/' + item.usage.usageLines + 'u';
@@ -1424,8 +1724,9 @@ const USAGE = [
   '  --md           stdout 只输出 Markdown（工作单仍写入 --out）',
   '  --help         显示本帮助，exit 0',
   '',
-  'status：auto=可机械替换，partial=部分可替换，manual=需手写（拆 agentAction/blocked），none=OHPM 无等价。',
-  '映射来源：内置离线表 + rules/android-equivalence.json；不联网、不编造；源码只读。',
+  'status：auto=可机械替换，partial=部分可替换，manual=需手写（拆 agentAction/blocked），none=无等价（OHPM 与 CPF 表均无 drop-in）。',
+  '映射来源：内置离线表 + rules/android-equivalence.json + rules/cpf-libraries.json（CPF 表：命中只给 ohpm-cpf 候选并升 partial）；不联网、不编造；源码只读。',
+  '人工核对：rules/ohpm-verified.json（带 verifiedBy/verifiedAt 的记录才允许把状态提到 auto）。',
   '确定性：依赖/证据/使用点排序，无时间戳/随机数；同一输入两次运行输出逐字节相同。',
   '退出码：0 成功；1 扫描/写入失败；2 用法错误。',
 ].join('\n');
