@@ -36,7 +36,7 @@ The case migrates the pagination algorithm of `HapeLee/legado-with-MD3`, an Andr
 
 | Item | Measured value |
 |---|---|
-| Source triage | 2,108 files / 404,343 lines; 13.1% auto-convertible |
+| Source triage | 2,108 files / 404,343 lines (input: legado upstream repo, full scan); 13.1% auto-convertible |
 | Dependency closure | 22 modules / 2,898 lines (21 upstream files plus one manually extracted file) |
 | TypeScript transcript | 22 files / 4,925 lines |
 | ArkTS adaptation | 22 files / 5,597 lines |

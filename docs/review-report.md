@@ -2991,7 +2991,7 @@ cmp out/review/case-run/actual.json cases/legado/actual.json && echo IDENTICAL
 
 - 增量：promptChars **+42,988**（390,944→433,932）、taskJsonBytes **+51,876**（1,890,488→1,942,364）；旧文档的 +42,625 / +51,557 作废。
 - 确定性：P1/P2 修复后重跑真实闭包两次，JSON 与 prompt 均逐字节一致。
-- 计数不变项复核一致：185 files / auto 108 / agentSlots 367 / agentLines 15,831 / manualPoints 369 / scaffold 284（class 132 / object 56 / fun 96）/ null 83。
+- 计数不变项复核一致（输入：closure-bookhelp 子集，18,459 行）：185 files / auto 108 / agentSlots 367 / agentLines 15,831 / manualPoints 369 / scaffold 284（class 132 / object 56 / fun 96）/ null 83。
 - 口径：P1/P2 修复后的数值是 433,932 / 1,942,364，与评审当初建议的目标值 433,547、旧文档的 taskJsonBytes 1,942,038 都不同；这两枚旧值均为过期/错误基准，**「以后者为准」是错误的**，准值取本节实测值（重跑真实闭包两次、逐字节一致）。**2026-11-20 起映射表扩到 58 条**，本节数字是 12 条映射口径的历史实测，当前真值见 B21.6。
 
 ### B21.5.5 P5 当前状态

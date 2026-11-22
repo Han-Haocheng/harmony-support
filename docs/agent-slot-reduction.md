@@ -6,7 +6,7 @@
 
 ## 0. 结论
 
-1. **基线**：185 文件、403 符号、1,631 条原始风险、451 agentSlots、24 auto、379 agent symbols、453 manualPoints（451 slots + 2 input）；agentLines 16,976，tokenEstimate 55,370。
+1. **基线**：185 文件、403 符号、1,631 条原始风险、451 agentSlots、24 auto、379 agent symbols、453 manualPoints（451 slots + 2 input）；agentLines 16,976，tokenEstimate 55,370（输入：closure-bookhelp 子集，18,459 行）。
 2. **C1/C4（task-115）**：C4 实际 **7 槽 = enum 4 + const 2 + interface 1**；C1 19；26 个新 auto 条目（101 行/2,319 token）。2 个旧 interface auto 因默认方法体回退 agent（30 行/220 token），净增 **24 槽/71 行/2,099 token**：auto 24→**48**，agentSlots 451→**427**，autoLines 135→**206**，agentLines **16,905**，manualPoints **429**，token **53,271**。
 3. **C3 object-const（task-118）**：原桶 23 槽，实际只 **13 槽**（23→13；10 个因嵌套 annotation class/@IntDef 或复杂初始化不 auto，316 行/1,054 token 留 agent）。C3 净增 **13 槽/697 行/1,366 token**：auto 48→**61**，agentSlots 427→**414**（不是 404），autoLines 206→**903**，agentLines 16,905→**16,208**，manualPoints 429→**416**，token 53,271→**51,905**。
 4. **C2 data-simple（task-122）**：原桶 75 槽，实际闭包内 data class 槽共 **133 槽**，其中 **47 槽 auto、86 槽留 agent**。C2 净增 **47 槽/377 行/6,405 token**：auto 61→**108**，agentSlots 414→**367**（不是 339），autoLines 903→**1,280**，agentLines 16,208→**15,831**，manualPoints 416→**369**，token 51,905→**45,500**。86 个不 auto 按主因：类体/继承 40、非标量类型 32、参数注解（Room/@ColumnInfo）7、非字面量默认值 7。

@@ -59,7 +59,7 @@
 - L2d 只做四类机械改写（constructor options、copy patch、as const、成对改名），跨文件改名仅限 import type 且全部是类型位置。
 - 不负责：API 语义替换（L3）、UI（L4）、工程装配（L5）、构建（L5c）；也不负责判定 golden 是否成立（L6a）。
 - 关键实现：transcribe-pack.ts:1556 / :1801；adapt-arkts.ts:2099；scaffold 只生成「壳」（buildScaffold :1328），不生成函数体。
-- 完成度（legado 闭包实测，58 条映射口径）：185 文件、auto 108、agentSlots 363、agentLines 15,798、manualPoints 365、blocked 0（docs/review-report.md:3012-3021）。
+- 完成度（legado closure-bookhelp 子集实测，18,459 行，58 条映射口径）：185 文件、auto 108、agentSlots 363、agentLines 15,798、manualPoints 365、blocked 0（docs/review-report.md:3012-3021）。
 - 缺口：语义体 100% 依赖 agent/人（15,798 行）；scaffold=null 79 槽（imports 49 / interface 10 / enum 7 / val 13）；blocked=0 只是任务包分类，风险表里 Room 18 槽与 JDK 35 槽仍标 blocked 语义。
 - 复跑陷阱：--rules 必须写相对路径 rules，绝对路径会写进 task JSON 的 source.rulesDir 造成字节漂移（docs/agent-slot-reduction.md:346）。
 

@@ -35,6 +35,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | manual 降幅 / Manual reduction | — | [manual-reduction.md](manual-reduction.md) | task-67 的 M 行数拆解、四条杠杆与保守/进取下降区间。 / task-67 breakdown of manual lines, four levers, and conservative/aggressive reduction ranges. |
 | UI 语义映射 / UI semantic mapping | — | [ui-semantic-mapping.md](ui-semantic-mapping.md) | task-74 的 UI 语义映射、半自动化矩阵与 M→S 区间。 / task-74 UI semantic mapping, semi-automation matrix, and M-to-S ranges. |
 | OHPM 等价替换 / OHPM equivalence | — | [ohpm-equivalence.md](ohpm-equivalence.md) | task-84 的 OHPM 候选核对与减代码量评估（仅 vendored epublib 有净减）。 / task-84 OHPM candidate audit and line-reduction assessment (only vendored epublib nets a reduction). |
+| 口径台账 / Measurement ledger | — | [measurements.md](measurements.md) | 各数字族的输入范围、采集日期、出处与取代关系；引用数字必须带范围。 / Scope, date, provenance and supersession for each measurement family; any quoted number must carry its input scope. |
 
 ## 支撑文档 / Supporting docs
 
