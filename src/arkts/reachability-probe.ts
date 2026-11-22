@@ -38,10 +38,13 @@ const USAGE = [
   '  --json            stdout 只输出结构化 JSON',
   '  --report <path>   把同一份 JSON 写到文件（目录自动创建）',
   '  --keep            保留临时副本（默认清理）',
+  '  --include-oh-modules  连 oh_modules 一起复制（默认排除；CMake 靠 oh_modules 注入',
+  '                        composeConfig.cmake 的 target 时需要）',
   '  --help, -h        显示本帮助',
   '',
   '输出（默认，供 cli/port.ts 解析）：',
   '  探针模块数: <n>',
+  '  注入 <已复制>/<源内总数>  （未被复制进副本、因而不在可达图里的 .ets 逐条列名）',
   '  ArkTS 错误数: <n>（全量可达）',
   '  其中 WARN 级: <n>   （仅当有 WARN 级 arkts 违规时打印）',
   '  前 10 条： ...',
@@ -51,7 +54,14 @@ const USAGE = [
 ].join('\n');
 
 const VALUE_OPTS = new Set(['project', 'src', 'entry', 'sdk', 'hvigor', 'report']);
-const BOOL_OPTS = new Set(['json', 'keep', 'help']);
+const BOOL_OPTS = new Set(['json', 'keep', 'help', 'include-oh-modules']);
+
+/** 副本复制时默认排除的目录名（--include-oh-modules 时放行 oh_modules）。 */
+const COPY_SKIP_NAMES = ['build', '.hvigor', 'node_modules', 'oh_modules', '.git', '.idea'];
+
+/** CMake 在找 compose::skikobridge 这类 target 时失败，通常是因为该 target 由 oh_modules 注入。 */
+const OH_MODULES_HINT =
+  'CMake 配置失败且错误含 was not found：该 target 可能由 oh_modules 注入，试用 --include-oh-modules';
 
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const WARN_FILE = /ArkTS:WARN File:\s+(.+?):(\d+):(\d+)\s*$/;
@@ -228,6 +238,10 @@ if (!isDirectory(srcDir) || !isFile(entryPage)) {
 
 const jsonOut = args.json === true;
 const keep = args.keep === true;
+const includeOhModules = args['include-oh-modules'] === true;
+const copySkipNames = includeOhModules
+  ? COPY_SKIP_NAMES.filter((name) => name !== 'oh_modules')
+  : COPY_SKIP_NAMES;
 const reportPath = args.report === undefined ? null : resolve(cwd, String(args.report));
 
 let work = '';
@@ -240,9 +254,21 @@ try {
     recursive: true,
     filter: (src) => {
       const name = src.split(sep).pop() ?? '';
-      return !['build', '.hvigor', 'node_modules', 'oh_modules', '.git', '.idea'].includes(name);
+      return !copySkipNames.includes(name);
     },
   });
+
+  // 1b) 注入覆盖面：源工程里的 .ets 有多少真的进了副本（被复制过滤掉的会进 missing）
+  const sourceEts = walkEts(srcDir).filter((file) => !file.split(sep).includes('__reachability__'));
+  const totalEts = sourceEts.length;
+  const missing: string[] = [];
+  let injectedFiles = 0;
+  for (const file of sourceEts) {
+    const rel = relative(project, file).split(sep).join('/');
+    if (isFile(join(work, rel))) injectedFiles++;
+    else missing.push(rel);
+  }
+  missing.sort();
 
   // 2) 生成探针：侧效应 import 全部 .ets
   const probeDir = join(work, srcRel, '__reachability__');
@@ -290,6 +316,8 @@ try {
   const total = errors.length;
   const warnCount = errors.filter((error) => error.level === 'WARN').length;
   const ok = res.status === 0 && spawnError === null && total === 0;
+  const hints: string[] = [];
+  if (!ok && /was not found/i.test(log)) hints.push(OH_MODULES_HINT);
 
   const payload = {
     project,
@@ -298,6 +326,11 @@ try {
     sdk,
     hvigor: hvigorHome,
     probeModules: modules.length,
+    totalEts,
+    injectedFiles,
+    missing,
+    ohModulesIncluded: includeOhModules,
+    hints,
     arktsErrors: total,
     warnArktsErrors: warnCount,
     pass: ok,
@@ -313,6 +346,12 @@ try {
     process.stdout.write(payloadText);
   } else {
     console.log('探针模块数: ' + modules.length);
+    console.log('注入 ' + injectedFiles + '/' + totalEts);
+    if (missing.length > 0) {
+      console.log('未注入文件（' + missing.length + '）:');
+      for (const file of missing.slice(0, 10)) console.log('  ' + file);
+      if (missing.length > 10) console.log('  … 其余 ' + (missing.length - 10) + ' 个见 --json 的 missing');
+    }
     console.log('ArkTS 错误数: ' + total + (total === 0 ? '（全量可达）' : ''));
     if (warnCount > 0) console.log('其中 WARN 级: ' + warnCount);
     if (rules.size > 0) {
@@ -329,6 +368,7 @@ try {
       }
     }
     console.log(ok ? '门禁: PASS' : '门禁: FAIL');
+    for (const hint of hints) console.log('提示: ' + hint);
     if (keep) console.log('副本保留在: ' + work);
   }
 
