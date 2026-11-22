@@ -16,7 +16,7 @@
  * 不给 --lang 时按扩展名自动识别（混合工程会按文件各自归属统计）。
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, extname } from 'node:path';
+import { join, relative, extname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 interface LangConfig {
@@ -48,6 +48,8 @@ const USAGE = [
   '  --root <dir>   源码根目录（默认当前目录；必须存在）',
   '  --lang <id>    只统计一种语言（见 --list-langs；未知语言 exit 2）',
   '  --top <n>      模块排序取前 n 个（默认 15，正整数）',
+  '  --include <rel> 只扫描该子目录（可重复；相对 --root；传 detect-stack scope.modules）',
+  '  --exclude <rel> 跳过该子路径（可重复；相对 --root；传 detect-stack scope.excluded）',
   '  --json         输出机器可读 JSON（不打印人类摘要）',
   '  --list-langs   列出 adapters/languages.json 支持的语言与状态',
   '  --help, -h     显示本帮助',
@@ -70,7 +72,7 @@ const USAGE = [
   '退出码：0 = 统计完成；2 = 用法错误（含 --root 不存在 / 没有匹配文件）',
 ].join('\n');
 
-const VALUE_OPTS = new Set(['root', 'lang', 'top']);
+const VALUE_OPTS = new Set(['root', 'lang', 'top', 'include', 'exclude']);
 const BOOL_OPTS = new Set(['json', 'list-langs', 'help']);
 
 function failUsage(message: string): never {
@@ -79,8 +81,8 @@ function failUsage(message: string): never {
   process.exit(2);
 }
 
-function parseArgs(argv: string[]): Record<string, string | boolean> {
-  const args: Record<string, string | boolean> = {};
+function parseArgs(argv: string[]): Record<string, string | boolean | string[]> {
+  const args: Record<string, string | boolean | string[]> = {};
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === '-h' || token === '--help') { args.help = true; continue; }
@@ -91,7 +93,7 @@ function parseArgs(argv: string[]): Record<string, string | boolean> {
       const value = token.slice(eq + 1);
       if (!VALUE_OPTS.has(key)) failUsage('未知参数：--' + key);
       if (value === '') failUsage('参数 --' + key + ' 不能为空');
-      args[key] = value;
+      pushValue(args, key, value);
       continue;
     }
     const key = token.slice(2);
@@ -99,10 +101,22 @@ function parseArgs(argv: string[]): Record<string, string | boolean> {
     if (!VALUE_OPTS.has(key)) failUsage('未知参数：--' + key);
     const next = argv[i + 1];
     if (next === undefined || next === '' || next.startsWith('--')) failUsage('参数 --' + key + ' 缺少取值');
-    args[key] = next;
+    pushValue(args, key, next);
     i++;
   }
   return args;
+}
+
+/** --include / --exclude 可重复：累积成数组；其余取值参数保持单值。 */
+function pushValue(args: Record<string, string | boolean | string[]>, key: string, value: string): void {
+  if (key !== 'include' && key !== 'exclude') {
+    args[key] = value;
+    return;
+  }
+  const prev = args[key];
+  if (prev === undefined) args[key] = [value];
+  else if (Array.isArray(prev)) prev.push(value);
+  else args[key] = [String(prev), value];
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -135,6 +149,39 @@ if (args.top !== undefined) {
   const parsed = Number(args.top);
   if (!Number.isInteger(parsed) || parsed < 1) failUsage('--top 必须是正整数：' + String(args.top));
   topCount = parsed;
+}
+
+// --include / --exclude：扫描范围的唯一真相来自调用方（port 传 detect-stack 算出的 scope）。
+// 这里只按路径执行，不重新解析 settings.gradle；路径都相对 --root，可重复。
+function toRelPath(raw: string): string | null {
+  if (raw === '' || isAbsolute(raw)) return null;
+  const rel = relative(rootDir, resolve(rootDir, raw)).replace(/\\/g, '/');
+  const clean = rel.startsWith('./') ? rel.slice(2) : rel;
+  if (clean === '' || clean === '.' || clean === '..' || clean.startsWith('../')) return null;
+  return clean;
+}
+
+function pathList(key: 'include' | 'exclude'): string[] {
+  const raw = args[key];
+  const values = raw === undefined || typeof raw === 'boolean' ? [] : Array.isArray(raw) ? raw : [raw];
+  const out: string[] = [];
+  for (const value of values) {
+    const rel = toRelPath(value);
+    if (rel === null) failUsage('--' + key + ' 必须是 --root 内的相对路径：' + value);
+    if (!out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+const includePaths = pathList('include');
+const excludePaths = pathList('exclude');
+// 嵌套 include 去重：保留最短前缀，避免同一文件被统计两次
+const compactIncludes = includePaths
+  .slice()
+  .sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
+  .filter((candidate) => !includePaths.some((other) => other !== candidate && candidate.startsWith(other + '/')));
+function excludedRel(rel: string): boolean {
+  return excludePaths.some((ex) => rel === ex || rel.startsWith(ex + '/'));
 }
 
 // 扩展名 → 语言 id
@@ -211,15 +258,25 @@ function isDataOnlySource(src: string): boolean {
   return true;
 }
 
+/** 相对 --root 的 posix 路径（'.' 表示根本身）。 */
+function relOf(abs: string): string {
+  const rel = relative(rootDir, abs).replace(/\\/g, '/');
+  return rel === '' ? '.' : rel;
+}
+
+/** 只扫 --include 指定的子目录（栈判定 scope.modules），并跳过 --exclude（scope.excluded）。 */
 function walk(dir: string): void {
+  if (dir !== rootDir && excludedRel(relOf(dir))) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.')) continue;
     const p = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
+      if (excludedRel(relOf(p))) continue;
       walk(p);
       continue;
     }
+    if (excludedRel(relOf(p))) continue;
     const lang = extToLang.get(extname(entry.name));
     if (!lang) continue;
     const src = readFileSync(p, 'utf8');
@@ -230,7 +287,17 @@ function walk(dir: string): void {
   }
 }
 
-walk(rootDir);
+if (compactIncludes.length > 0) {
+  for (const rel of compactIncludes) {
+    const abs = join(rootDir, rel);
+    let isDirNow = false;
+    try { isDirNow = statSync(abs).isDirectory(); } catch { isDirNow = false; }
+    if (!isDirNow) failUsage('--include 目录不存在：' + rel + '（--root=' + rootDir + '）');
+    walk(abs);
+  }
+} else {
+  walk(rootDir);
+}
 // 确定性顺序：不依赖 readdir 顺序，保证同输入同输出（报告可 diff）
 rows.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 if (rows.length === 0) {
@@ -263,6 +330,12 @@ function summarize(filter: (r: Row) => boolean) {
   };
 }
 
+// 按 --include 路径分桶（复用已读入的 rows，不重扫文件系统）：port 用它在报告里并列给出 residual 口径
+const includeStats = compactIncludes.map((rel) => ({
+  path: rel,
+  ...summarize((r) => r.rel === rel || r.rel.startsWith(rel + '/')),
+}));
+
 const langsPresent = [...new Set(rows.map((r) => r.lang))].sort();
 const overall = summarize(() => true);
 const perLang = langsPresent.map((lang) => ({ lang, name: LANGS[lang].name, ...summarize((r) => r.lang === lang) }));
@@ -282,6 +355,7 @@ const result = {
   root: rootDir,
   languages: langsPresent,
   ...overall,
+  ...(includeStats.length > 0 ? { includeStats } : {}),
   perLanguage: perLang,
   topModules: [...buckets.entries()]
     .sort((a, b) => b[1].loc - a[1].loc || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))

@@ -69,7 +69,8 @@ const USAGE = [
   '       [--json] [--continue] [--strict-diff]',
   '',
   '阶段（固定按此顺序执行；--stages 只选子集，执行顺序不变；默认 all）：',
-  '  analyze   对 --src 跑 analyze-coupling（无 --src → SKIP）',
+  '  analyze   对 --src 跑 analyze-coupling（无 --src → SKIP）；扫描范围 = detect scope',
+  '            （--include=scope.modules、--exclude=scope.excluded，不重新解析 settings.gradle）',
   '  adapt     adapt-arkts：--src → --adapted（默认输出 .ets；工具未就绪 → SKIP；扫描 0 文件/残留视为失败）',
   '  autofix   可选（--autofix 才启用）：arkts-fix 对 adapt 产物做机械修复 → <logs>/autofix；',
   '            transforms>0 时下游 diff 用 fixed 目录；0 transforms 时直接用 adapt 产物（不复制）',
@@ -173,6 +174,14 @@ interface Ctx {
   stackInput: string | null;
   /** --skip-stack-gate：显式跳过栈判定闸门（仅调试；默认必须开启） */
   skipStackGate: boolean;
+  /** 栈判定得到的扫描范围（detect scope；analyze 据此收窄扫描目录，唯一真相） */
+  stackScope: {
+    root: string;
+    modules: Array<{ name: string; path: string }>;
+    /** verdict.residual.modules（本次真正会转写的模块名），用于第二口径 */
+    residual: string[];
+    excluded: string[];
+  } | null;
   replayOut: string;
   adaptReport: string;
   /** lint/reach FAIL 时自动跑 explain-errors（默认 true；--no-explain 关闭） */
@@ -525,7 +534,7 @@ function failureDetail(run: ChildRun): string {
   return errorLine(run.output);
 }
 
-function outcomeFromRun(run: ChildRun, summary: string, metrics?: Record<string, number | string>): StageOutcome {
+function outcomeFromRun(run: ChildRun, summary: string, metrics?: Record<string, unknown>): StageOutcome {
   return {
     status: statusOf(run),
     exitCode: run.exitCode,
@@ -654,8 +663,61 @@ function toolPath(ctx: Ctx, stageName: StageName): string {
   return join(ctx.cliDir, STAGE_TOOL[stageName] + '.ts');
 }
 
+/** 第二口径（residual.modules）：同一遍扫描的 includeStats 里按模块求和，不重扫文件系统。 */
+function residualMetrics(parsed: Record<string, unknown>, residualPaths: string[]): Record<string, unknown> | null {
+  const raw = parsed.includeStats;
+  if (!Array.isArray(raw)) return null;
+  const byPath = new Map<string, Record<string, unknown>>();
+  for (const entry of raw) {
+    const record = asObject(entry);
+    if (record === null) continue;
+    byPath.set(String(record.path ?? ''), record);
+  }
+  let files = 0;
+  let totalLoc = 0;
+  let autoConvertibleLoc = 0;
+  let matched = 0;
+  for (const modulePath of residualPaths) {
+    const record = byPath.get(modulePath);
+    if (record === undefined) continue;
+    matched += 1;
+    files += num(record.files) ?? 0;
+    totalLoc += num(record.totalLoc) ?? 0;
+    autoConvertibleLoc += num(record.autoConvertibleLoc) ?? 0;
+  }
+  if (matched === 0) return null;
+  return {
+    modules: residualPaths.join(','),
+    files,
+    totalLoc,
+    autoConvertiblePct: totalLoc === 0 ? 0 : Math.round(autoConvertibleLoc * 1000 / totalLoc) / 10,
+  };
+}
+
 function runAnalyze(ctx: Ctx): StageOutcome {
-  const args = ['--root', opt(ctx, 'src') as string, '--json'];
+  const srcRaw = opt(ctx, 'src') as string;
+  const srcAbs = resolve(ctx.cwd, srcRaw);
+  // 扫描范围与 detect-stack 的 scope 一致：--include=scope.modules，--exclude=scope.excluded。
+  // 仅当判定输入与 --src 是同一个根时套用；--stack-input 指别的树时只警告，按 --src 整根扫。
+  const scope = ctx.stackScope;
+  const sameRoot = scope !== null && scope.root === srcAbs;
+  const scopeModulePaths = scope === null
+    ? []
+    : scope.modules.map((module) => module.path).filter((modulePath) => modulePath !== '' && modulePath !== '.');
+  const scopeApplied = sameRoot && scopeModulePaths.length > 0;
+  const residualPaths = scope === null
+    ? []
+    : scope.residual
+      .map((name) => scope.modules.find((module) => module.name === name)?.path ?? name)
+      .filter((modulePath) => modulePath !== '' && modulePath !== '.');
+  if (scope !== null && !sameRoot) {
+    console.error('warning: --stack-input 指向的树与 --src 不同，analyze 按 --src 整根扫描（未套用栈判定作用域）');
+  }
+  const args = ['--root', srcRaw, '--json'];
+  if (scopeApplied) {
+    for (const modulePath of scopeModulePaths) args.push('--include', modulePath);
+    for (const excludedPath of (scope as { excluded: string[] }).excluded) args.push('--exclude', excludedPath);
+  }
   if (ctx.lang !== '') args.push('--lang', ctx.lang);
   const run = runChild(ctx, toolPath(ctx, 'analyze'), args);
   const parsed = asObject(parseJsonValue(run.stdout));
@@ -666,12 +728,29 @@ function runAnalyze(ctx: Ctx): StageOutcome {
     const verdict = typeof parsed.verdict === 'string' ? parsed.verdict : '?';
     const summary = '可自动转写 ' + pct + '%（' + (files ?? '?') + ' 文件 / ' + (totalLoc ?? '?') +
       ' 行）[' + verdict + ']';
-    return outcomeFromRun(run, summary, {
+    const metrics: Record<string, unknown> = {
       files: files ?? 0,
       totalLoc: totalLoc ?? 0,
       autoConvertiblePct: pct,
       verdict,
-    });
+    };
+    if (scopeApplied) {
+      metrics.analyzeScope = {
+        scopeApplied: true,
+        modules: scopeModulePaths,
+        residualModules: residualPaths,
+      };
+      const residual = residualMetrics(parsed, residualPaths);
+      if (residual !== null) metrics.analyzeScopeResidual = residual;
+    } else if (scope !== null) {
+      metrics.analyzeScope = {
+        scopeApplied: false,
+        reason: sameRoot
+          ? 'scope.modules 只有根模块（.），无可套用的子目录'
+          : '--stack-input 指向的树（' + scope.root + '）与 --src（' + srcAbs + '）不同，按 --src 整根扫描',
+      };
+    }
+    return outcomeFromRun(run, summary, metrics);
   }
   const summary = statusOf(run) === 'PASS'
     ? '分诊完成（未解析到摘要，见日志）'
@@ -1570,6 +1649,17 @@ async function runStackGate(ctx: Ctx): Promise<StackGateOutcome> {
   const exitCode = persisted.error !== null ? EXIT_FAIL : result.exitCode;
   const pass = exitCode === 0;
   const verdict = result.verdict;
+  // 把 detect 的 scope 交给 analyze：扫描范围的唯一真相在这里，analyze 不重新解析 settings.gradle。
+  if (verdict !== null) {
+    ctx.stackScope = {
+      root: rootAbs,
+      modules: verdict.scope.modules
+        .filter((module) => module.exists !== false)
+        .map((module) => ({ name: module.name, path: module.path })),
+      residual: verdict.residual.modules.slice(),
+      excluded: verdict.scope.excluded.map((entry) => entry.path),
+    };
+  }
   const human = verdict === null ? result.human : detectModule.humanSummary(verdict, result.exitCode, result.handoff);
   const logPath = join(ctx.logsDir, 'stack-gate.log');
   const logBody = [
@@ -1789,6 +1879,7 @@ async function main(): Promise<void> {
     strictDiff: raw['strict-diff'] === true,
     stackInput: optional(raw, 'stack-input'),
     skipStackGate: raw['skip-stack-gate'] === true,
+    stackScope: null,
     replayOut: join(logsDir, 'fidelity-replay.json'),
     adaptReport: join(logsDir, 'adapt-report.json'),
     explain,
