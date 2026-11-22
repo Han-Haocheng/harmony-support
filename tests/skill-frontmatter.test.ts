@@ -16,6 +16,7 @@ const enPath = join(skillDir, 'SKILL.en.md');
 const layersPath = join(skillDir, 'references', 'layers.md');
 const commandsPath = join(skillDir, 'references', 'commands.md');
 const decisionPath = join(skillDir, 'references', 'decision-rules.md');
+const operationsPath = join(skillDir, 'references', 'operations.md');
 const NL = String.fromCharCode(10);
 const TRIGGERS = ['apk2hap', 'HarmonyOS', '鸿蒙', 'ArkTS', '迁移', 'golden', '转写', '判栈', '门禁', 'UI'];
 const ZH_H2 = ['何时用 / 不用', '核心循环（5 步）', '退出码与信号', '硬规则', 'UI：整体模板替换，先组件后模板', '细节点这里'];
@@ -149,7 +150,7 @@ test('15 两版都不含旧口径词 UI 骨架', () => {
 });
 
 test('16 extract-closure 命令一律显式带 --closure-mode', () => {
-  for (const path of [zhPath, enPath, commandsPath]) {
+  for (const path of [zhPath, enPath, commandsPath, layersPath, operationsPath]) {
     const offenders = linesOf(path).filter((row) => row.includes('extract-closure') && !row.includes('--closure-mode'));
     assert.deepEqual(offenders, [], path + ' 存在未带 --closure-mode 的命令');
   }
@@ -168,4 +169,54 @@ test('17 两版都不含中文（英文版仅链接标签 Chinese）', () => {
   const text = readFileSync(enPath, 'utf8');
   const chinese = text.split(NL).filter((row, index) => index !== 2 && /[\u4e00-\u9fff]/.test(row));
   assert.deepEqual(chinese, [], '英文版不得出现中文');
+});
+
+test('19 模板是通用骨架而非分页示例', () => {
+  const tplDir = join(repoRoot, 'templates', 'kotlin-harness');
+  const main = readFileSync(join(tplDir, 'Main.example.kt'), 'utf8');
+  const lineCount = main.split(NL).length;
+  assert.ok(lineCount <= 60, '骨架行数应 <=60，实际 ' + lineCount);
+  for (const token of ['scenario', 'pages', 'TODO']) assert.ok(main.includes(token), '骨架缺少 ' + token);
+  const readme = readFileSync(join(tplDir, 'README.md'), 'utf8');
+  assert.ok(readme.includes('骨架，不是示例业务代码'), 'README 必须声明这是骨架');
+  const sample = readFileSync(join(repoRoot, 'cases', 'legado', 'harness', 'pagination', 'Main.kt'), 'utf8');
+  assert.ok(sample.split(NL).length >= 150, '旧分页样本应完整保留在 cases/');
+  assert.ok(sample.includes('ReaderPaginator'), '旧样本内容不对');
+});
+
+test('20 golden 契约写入 layers 与 commands', () => {
+  for (const path of [layersPath, commandsPath]) {
+    const text = readFileSync(path, 'utf8');
+    assert.ok(text.includes('pages:[{text}]'), path + ' 缺少 golden 形状');
+    assert.ok(text.includes('JSON 数组'), path + ' 缺少 JSON 数组口径');
+  }
+});
+
+test('21 转写/适配参数行覆盖 --exclude 与 --include-harness', () => {
+  const text = readFileSync(commandsPath, 'utf8');
+  assert.ok(text.includes('--allow-text'), 'commands.md 应说明 --allow-text');
+  const tp = linesOf(commandsPath).find((row) => row.includes('cli/transcribe-pack.ts'));
+  const ad = linesOf(commandsPath).find((row) => row.includes('cli/adapt-arkts.ts'));
+  assert.ok(tp !== undefined && tp.includes('--exclude') && tp.includes('--include-harness'), 'transcribe-pack 行缺参数');
+  assert.ok(ad !== undefined && ad.includes('--exclude') && ad.includes('--include-harness'), 'adapt-arkts 行缺参数');
+  assert.ok(tp.includes('slots 5→11'), 'transcribe-pack 行应注明默认排除 harness 的实测影响');
+});
+
+test('22 golden 双形状与 harness .java 判定写入 references', () => {
+  const layers = readFileSync(layersPath, 'utf8');
+  const cmds = readFileSync(commandsPath, 'utf8');
+  for (const text of [layers, cmds]) {
+    assert.ok(text.includes('results:[{case, value}]'), '缺少 js-ts results 形状');
+    assert.ok(text.includes('--allow-text'), '缺少 --allow-text 说明');
+  }
+  assert.ok(cmds.includes('Main.java') && cmds.includes('*Harness*.java'), 'harness 判定表缺少 .java');
+});
+
+test('23 node harness 模板符合 results 契约', () => {
+  const file = join(repoRoot, 'templates', 'node-harness', 'harness.example.mjs');
+  const text = readFileSync(file, 'utf8');
+  assert.ok(text.includes('results:'), '模板必须输出 results 数组');
+  assert.ok(!text.includes('result:'), '不得输出旧的标量 result 字段');
+  assert.ok(text.includes('TODO'), '模板必须保留 TODO');
+  assert.ok(text.includes('骨架'), '模板必须声明这是骨架');
 });
