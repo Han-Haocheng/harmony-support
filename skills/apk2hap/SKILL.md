@@ -91,8 +91,11 @@
 - **L4a 骨架生成**：`node cli/ui-skeleton.ts --src <one .kt> --out <dir> --json`，单文件 Compose → `<Name>.ets` + `mapping.md`；只接受单文件、白名单组件，产物带 `manualPoints`。
 - **L4b 资源与主题（当前零实现）**：主题 / 资源 / 图标 / Sheet / Dialog / 动画 / 手势 / 平台 API 都不在实现范围；只有 `rules/ui-mapping.json` 的 `excludedRules` 与 `manualRules` 记录口径，必须人工补，禁止当作已覆盖。
 - **接入工程**：`ui-skeleton --integrate <copy>`（等价 `--out-project`）只写工程副本并加路由，不改上游工程。
+- **实测规模**：231 个页面聚成 9 个模式（7 个机械可套、2 个专用不可生成），覆盖 96.1%；未覆盖 9 页属逐页定制，不套模板。
+- **先组件、后模板**：页面代码行 56.9% 是调用本项目自定义组件；模板最多覆盖页面行 43.1%，真正由模板生成约 25.6%，其余 17.2% 是逻辑行仍需人写。先套模板会把组件调用内联进骨架，返工放大。
+- **实操顺序**：① 按 `rules/ui-component-contracts.md` 重写 Top50 组件（契约 → ArkUI 实现）→ ② 按 `rules/ui-arkui-patterns.md` 的 9 个模式套页面模板（含 slot 与前置依赖字段）→ ③ 补齐 17.2% 逻辑行。模板只生成页面骨架与组件调用点，**不生成组件内部实现**。
 - **准入**：模块含 Compose UI；对应逻辑已过 L2（或 UI 不承载语义）；单文件可定位。
-- **执行**：先跑骨架，再按 `mapping.md` 的 `unmapped` / `manualPoints` 人工重写交互与主题；生成物未编译，必须过 L5c 门禁。
+- **执行**：先按组件契约重写组件，再套页面模板，最后补齐逻辑行；`mapping.md` 的 `unmapped` / `manualPoints` 逐条处置；生成物未编译，必须过 L5c 门禁。
 - **准出**：生成 `<Name>.ets` + `mapping.md` 且 `manualPoints` 列全（同 modules §4）；以下为人工义务，不属于 L4 准出条件：为每条 `manualPoint` 在 `mapping.md` 追加 `### 处置：<组件名>` 小节，写清 采用/替代/放弃 + 理由 + 落地文件:行（mapping.md 重跑会覆盖，故在最后一次生成后回填）；build / lint / reach 移交 L5c / L6b 判定（同 modules §4）。
 - **失败回退**：组件不在白名单 → 人工重写并回填规则；需要主题/资源 → 明确标未实现、转人工；骨架编不过 → 先修结构，不扩白名单掩盖。
 
