@@ -98,7 +98,7 @@ test -f "$UP/src/utils/chapterProgress.ts"
 
 # 0.1) 抽闭包（extract-closure js-ts 已可用；#1 期望 1 文件 / 9 行）
 node cli/extract-closure.ts --root "$UP" --entry src/utils/chapterProgress.ts \
-  --lang js-ts --out out/js-ts/closure --report out/js-ts/closure.json --json
+  --lang js-ts --out out/js-ts/closure --report out/js-ts/closure.json --json --closure-mode minimal
 # #2 可选：--entry src/utils/souce.ts → 3 文件（source.d.ts + souce.ts + utils.ts），unresolved: @vueuse/shared
 
 # 1) golden（gen-golden 跑 harness 两次、逐字节一致才写 golden.json）

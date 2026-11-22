@@ -21,7 +21,7 @@
    ```bash
    node cli/extract-closure.ts --root <legado> \
      --entry app/src/main/java/io/legado/app/feature/reader/core/layout/ReaderPaginator.kt \
-     --out out/closure --report out/closure.json
+     --out out/closure --report out/closure.json --closure-mode minimal
    ```
    真值：21 个上游 include + 1 个 coupled boundary（ReaderChapterBlockMeasurer.kt）；手工抽取 ParagraphDecoration.kt。
 2. 产基准（工具）：

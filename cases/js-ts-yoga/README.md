@@ -96,7 +96,7 @@ node cases/js-ts-yoga/run.mjs --stage all            # 人读摘要；--json 输
 # 分步（与 run.mjs 等价；均已实测）
 node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI \
   --entry src/native-ts/yoga-layout/index.ts --lang js-ts \
-  --out out/js-ts-yoga/closure --report out/js-ts-yoga/closure.json --json
+  --out out/js-ts-yoga/closure --report out/js-ts-yoga/closure.json --json --closure-mode minimal
 node cli/pack-context.ts --closure out/js-ts-yoga/closure --lang js-ts \
   --out out/js-ts-yoga/context.md --report out/js-ts-yoga/context.json --json
 node cli/gen-golden.ts --lang js-ts --main cases/js-ts-yoga/harness/yoga.mjs \
@@ -234,7 +234,7 @@ node cases/js-ts-yoga/stage.mjs --check --json
 # 2) 手工分步（等价）
 node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI \
   --entry src/native-ts/yoga-layout/index.ts --lang js-ts \
-  --out out/js-ts-yoga/closure --report out/js-ts-yoga/closure.json --json
+  --out out/js-ts-yoga/closure --report out/js-ts-yoga/closure.json --json --closure-mode minimal
 node cli/pack-context.ts --closure out/js-ts-yoga/closure --lang js-ts \
   --out out/js-ts-yoga/context.md --report out/js-ts-yoga/context.json --json
 node cli/gen-golden.ts --lang js-ts --main cases/js-ts-yoga/harness/yoga.mjs \

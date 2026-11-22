@@ -181,7 +181,7 @@ function stageG1(source) {
   const root = upstreamRoot(source);
   const closure = runTool('extract-closure', [
     '--root', root, '--entry', SOURCE_REL, '--lang', 'js-ts',
-    '--out', 'out/js-ts/closure', '--report', 'out/js-ts/closure.json', '--json',
+    '--out', 'out/js-ts/closure', '--report', 'out/js-ts/closure.json', '--json', '--closure-mode', 'minimal',
   ], 120000);
   if (closure.code !== 0) {
     return gate('g1', 'golden 稳定', 'FAIL', 'extract-closure 失败（exit ' + closure.code + '）：' + oneLine(closure.stderr || closure.stdout));
