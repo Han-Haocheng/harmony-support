@@ -41,13 +41,14 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | Conversion share | `cli/assess-conversion.ts` | Source root | automated / semi / manual / non-convertible shares |
 | Closure | `cli/extract-closure.ts` | `--root`, `--entry`, `--closure-mode` (default `minimal`) | Compilable closure; `coupled` boundaries |
 | Context pack | `cli/pack-context.ts` | Closure dir | Markdown pack: file list, signatures, `F32:` markers |
-| Golden | `cli/gen-golden.ts` | Closure / harness | `golden.json` (two identical runs) |
+| Golden | `cli/gen-golden.ts` | Closure / harness | `golden.json` (two identical runs; JVM contract: JSON array `[{scenario, pages:[{text}]}]`) |
 
 Boundary rules, verified in code:
 
 - `STAGE_ORDER` is `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device` (`src/orchestration/port.ts:22`). `STAGE_TOOL` maps all nine stages: `analyze`→`analyze-coupling`, `adapt`→`adapt-arkts`, `autofix`→`arkts-fix`, `diff`→`diff-gate`, `fidelity`→`verify-fidelity`, `lint`→`lint-arkts`, `reach`→`reachability-probe`, `build`→`build-hap`, `device`→`device-test` (`src/orchestration/port.ts:36-46`). Only one of them belongs to the prepare chain (`analyze-coupling`); `extract-closure`, `pack-context`, `gen-golden`, and the rest are not in the map.
 - `extract-closure`, `pack-context`, `triage-boundary`, `assess-conversion`, and `gen-golden` never run inside `port`. The `fidelity` stage can pass only if `cases/<case>/golden.json` already exists; otherwise the stage is `SKIP` (`src/orchestration/port.ts:554`).
 - The single exception is opt-in: with `--transcribe-pack`, `port` runs `transcribe-pack` before the first non-`analyze` stage — in the default sequence that is between `analyze` and `adapt`, and if only `analyze` is selected it runs after the loop (`src/orchestration/port.ts:1630-1638`). It still does not extract the closure; it reuses `--src`/`--adapt-src` as the closure directory.
+- The JVM golden contract is enforced: `golden.json` must be the JSON array `[{scenario, pages:[{text}]}]`; on mismatch `gen-golden` exits 1 and prints the expected shape with a minimal example (`goldenContract{expected,example,error}`). `--allow-text` is the escape hatch (writes `golden.txt`, `goldenFormat: text`); the js-ts branch rejects it.
 - Stages exchange **files on disk**, never in-memory objects.
 
 | Artifact | Producer | Consumer |
@@ -74,6 +75,8 @@ Each row is what `port` actually spawns. "Failure" is the child's non-zero exit;
 | 7 | `reach` | `node cli/reachability-probe.ts --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Probe build over all reachable modules | Same counting rule; `SKIP` without prerequisites or entry page | 1 (2 for prerequisites) |
 | 8 | `build` | `node cli/build-hap.ts --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`, full log, unsigned HAP | `FAIL` on build error; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
 | 9 | `device` | `node cli/device-test.ts --target <ip:port> --json --log <logs>/device-test.log` + `--check` or `--hap/--install/--bundle/--ability/--screenshot` | `--device`; `--signed-hap` for install | JSON report, log, screenshot | Stage exists only with `--device`; check-only without `--signed-hap`; any failed requested step is `FAIL` | 1 (2 for missing `hdc`) |
+
+> Note: if the project's CMake depends on targets injected via `oh_modules` (the probe copy then fails at configure time with `was not found`), add `--include-oh-modules` to the `reach` probe command above.
 
 Rules that hold for the whole table:
 

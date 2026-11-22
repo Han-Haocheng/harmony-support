@@ -10,33 +10,33 @@
             "id": "gradle-android-app",
             "check": "模块 build.gradle(.kts) 含 Android application 插件，且 src/main/AndroidManifest.xml 存在",
             "evidenceRefs": [
-              "out/verify/report.md:11"
+              "out/verify/report.md（source-translate 判据）"
             ]
           },
           {
             "id": "source-dirs",
             "check": "src/main/java 或 src/main/kotlin 存在，逻辑能抽出闭包",
             "evidenceRefs": [
-              "out/verify/report.md:11"
+              "out/verify/report.md（source-translate 判据）"
             ]
           },
           {
             "id": "platform-import-weight",
             "check": "加权看平台 import 数（证据收集，不是分数门槛）",
             "evidenceRefs": [
-              "out/verify/report.md:11"
+              "out/verify/report.md（source-translate 判据）"
             ]
           },
           {
             "id": "no-framework-fingerprint",
             "check": "无 5.2–5.7 的框架标记（kmp/flutter/rn/electron/arkweb）",
             "evidenceRefs": [
-              "out/verify/report.md:11"
+              "out/verify/report.md（source-translate 判据）"
             ]
           }
         ],
         "apk": [],
-        "apkUnavailableReason": "dex 内平台代码不可见：APK 侧只能排除框架指纹，不能证明源码可迁；纯 APK 输入不适用本路线，靠 cannot-recover 兜底（out/verify/report.md:11）"
+        "apkUnavailableReason": "dex 内平台代码不可见：APK 侧只能排除框架指纹，不能证明源码可迁；纯 APK 输入不适用本路线，靠 cannot-recover 兜底（out/verify/report.md，source-translate 判据）"
       },
       "preconditions": [
         {
@@ -71,12 +71,12 @@
           {
             "order": 1,
             "title": "node cli/port.ts 跑 L2–L6 九阶段",
-            "successCriteria": "port 退出码 0/1/2（src/orchestration/port.ts:89）"
+            "successCriteria": "port 退出码 0/1/2（见 src/orchestration/port.ts 文件头的退出码说明）"
           },
           {
             "order": 2,
             "title": "cli/adapt-arkts.ts 机械适配到 ArkTS",
-            "successCriteria": "adapt 残留 0，或书面 --allow-residuals 例外（docs/workflow.md:93、:108）"
+            "successCriteria": "adapt 残留 0，或书面 --allow-residuals 例外（docs/workflow.md，检索 Residuals 与 gen-golden 行）"
           },
           {
             "order": 3,
@@ -87,8 +87,8 @@
       },
       "verify": [
         "verify-fidelity 100% 且无缺失场景（docs/workflow.md，检索 verify-fidelity 行）",
-        "adapt 残留 0，或书面 --allow-residuals 例外（docs/workflow.md:93、:108）",
-        "reachability-probe 0 个 ArkTS 错误（src/arkts/reachability-probe.ts:17）"
+        "adapt 残留 0，或书面 --allow-residuals 例外（docs/workflow.md，检索 Residuals 与 gen-golden 行）",
+        "reachability-probe 0 个 ArkTS 错误（见 src/arkts/reachability-probe.ts 文件头的退出码说明）"
       ],
       "unverified": [
         "3.7% / 80.3% / 588 行只能在本机 out/verify/ 存在时复算（入库文档标注「本轮实测、跨环境不可复算」）",
@@ -99,15 +99,15 @@
       "limits": [
         {
           "id": "no-ui",
-          "text": "不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（docs/manual-reduction.md:153）。"
+          "text": "不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（docs/manual-reduction.md，检索「不自动转写 UI 复杂层」条）。"
         },
         {
           "id": "no-cross-file-types",
-          "text": "不保证跨文件类型语义自动闭合（docs/positioning.md:61），靠 residual 人工处理。"
+          "text": "不保证跨文件类型语义自动闭合（docs/positioning.md，检索「语言边界」条），靠 residual 人工处理。"
         },
         {
           "id": "golden-only",
-          "text": "只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（docs/js-ts-candidates.md:151）。"
+          "text": "只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（docs/js-ts-candidates.md，检索「No-Go 条件」段）。"
         },
         {
           "id": "no-n-class",
@@ -123,14 +123,14 @@
       "verificationDepth": "repo-read",
       "lastVerified": "2026-11-21",
       "evidence": [
-        "docs/workflow.md:93",
+        "docs/workflow.md（检索 Residuals 行）",
         "docs/workflow.md（检索 verify-fidelity 行）",
-        "docs/workflow.md:108",
-        "docs/tools.md:35",
+        "docs/workflow.md（检索 gen-golden 行）",
+        "docs/tools.md（检索 adapt-arkts 退出码）",
         "docs/manual-reduction.md",
-        "docs/positioning.md:61",
-        "docs/js-ts-candidates.md:151",
-        "out/verify/report.md:11"
+        "docs/positioning.md（检索「语言边界」）",
+        "docs/js-ts-candidates.md（检索「No-Go 条件」）",
+        "out/verify/report.md（source-translate 判据）"
       ]
     },
     {
@@ -142,33 +142,33 @@
             "id": "kmp-plugin",
             "check": "自有模块 build.gradle(.kts) 含 kotlin(\"multiplatform\") 或 org.jetbrains.kotlin.multiplatform",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           },
           {
             "id": "commonMain-exists",
             "check": "该模块 src/commonMain 存在（配合 src/androidMain、src/iosMain）",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           },
           {
             "id": "include-reachable",
             "check": "模块在 settings include 闭包内（作用域规则见 docs/contracts/stack-input.md）",
             "evidenceRefs": [
-              "out/verify/report.md:38"
+              "out/verify/report.md（include 闭包规则）"
             ]
           },
           {
             "id": "no-cmp-ui-dep",
             "check": "共享模块无 CMP UI 依赖（org.jetbrains.compose）",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           }
         ],
         "apk": [],
-        "apkUnavailableReason": "KMP 元数据不在 APK 内，APK 形态不可判；必须看源码（out/verify/report.md:12）"
+        "apkUnavailableReason": "KMP 元数据不在 APK 内，APK 形态不可判；必须看源码（out/verify/report.md，KMP 判据）"
       },
       "preconditions": [
         {
@@ -252,7 +252,7 @@
         },
         {
           "id": "target-unverified",
-          "text": "ohosArm64/ohosX64 产物在本项目从未构建过，HarmonyOS target 可用性未核实（out/verify/report.md:54c；docs/migration-routes.md 5.2 第 10 行①）。"
+          "text": "ohosArm64/ohosX64 产物在本项目从未构建过，HarmonyOS target 可用性未核实（out/verify/report.md（CMP target 缺口）；docs/migration-routes.md §5.2 未验证项①）。"
         }
       ],
       "selectable": true,
@@ -262,8 +262,8 @@
       "evidence": [
         "https://gitcode.com/CPF-KMP-CMP",
         "https://gitee.com/openharmony-sig/aki",
-        "out/verify/report.md:12",
-        "out/verify/report.md:38"
+        "out/verify/report.md（KMP 判据）",
+        "out/verify/report.md（include 闭包规则）"
       ]
     },
     {
@@ -275,26 +275,26 @@
             "id": "kmp-plugin",
             "check": "自有模块 build 含 kotlin(\"multiplatform\") 或 org.jetbrains.kotlin.multiplatform",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           },
           {
             "id": "commonMain-exists",
             "check": "该模块 src/commonMain 存在",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           },
           {
             "id": "compose-mp-dep",
             "check": "该模块依赖 org.jetbrains.compose（加分，非门槛）",
             "evidenceRefs": [
-              "out/verify/report.md:12"
+              "out/verify/report.md（KMP 判据）"
             ]
           }
         ],
         "apk": [],
-        "apkUnavailableReason": "KMP 元数据不在 APK 内，APK 形态不可判（out/verify/report.md:12）"
+        "apkUnavailableReason": "KMP 元数据不在 APK 内，APK 形态不可判（out/verify/report.md，KMP 判据）"
       },
       "preconditions": [
         {
@@ -305,7 +305,7 @@
         },
         {
           "id": "cmp-harmony-target",
-          "check": "CMP 存在可用的 HarmonyOS target（尚未核实，report.md:54c）",
+          "check": "CMP 存在可用的 HarmonyOS target（尚未核实，out/verify/report.md（CMP target 缺口））",
           "passCriteria": "能拿到 CMP 在 HarmonyOS target 上的构建记录（编出 OHOS 产物）或官方/生态一手证据；拿不到即不满足，路线退回 kmp-logic-reuse",
           "blocking": true
         }
@@ -340,8 +340,8 @@
         "ArkTS 宿主不含业务 UI"
       ],
       "unverified": [
-        "CMP HarmonyOS target 是否存在/可用（report.md:54c）",
-        "真实 KMP+CMP 工程的 commonMain 可复用比例（report.md:54b）",
+        "CMP HarmonyOS target 是否存在/可用（out/verify/report.md，CMP target 缺口）",
+        "真实 KMP+CMP 工程的 commonMain 可复用比例（out/verify/report.md，复用比例缺口）",
         "渲染后端与 Skia 依赖",
         "与 ArkUI 混排及生命周期",
         "CMP 版本与 Kotlin 版本映射",
@@ -358,11 +358,11 @@
         },
         {
           "id": "fallback",
-          "text": "若 target 不可用，本路线退化为 kmp-logic-reuse（report.md:54c）。"
+          "text": "若 target 不可用，本路线退化为 kmp-logic-reuse（out/verify/report.md，CMP target 缺口）。"
         },
         {
           "id": "ratio-unknown",
-          "text": "commonMain 可复用比例未量化；只按存在性判定，不承诺行数占比（report.md:54b）。"
+          "text": "commonMain 可复用比例未量化；只按存在性判定，不承诺行数占比（out/verify/report.md，复用比例缺口）。"
         },
         {
           "id": "cmp-component-gaps",
@@ -387,9 +387,9 @@
       "lastVerified": "2026-11-21",
       "evidence": [
         "https://gitcode.com/CPF-KMP-CMP",
-        "out/verify/report.md:12",
-        "out/verify/report.md:27",
-        "out/verify/report.md:54"
+        "out/verify/report.md（KMP 判据）",
+        "out/verify/report.md（合成夹具命中）",
+        "out/verify/report.md（缺口清单）"
       ],
       "notes": "合成夹具 kmp_cmp_src 命中 4 分；真实 KMP+CMP 工程未测。target 存在性本轮未取得链接，故不填。"
     },
@@ -402,14 +402,14 @@
             "id": "pubspec-flutter-sdk",
             "check": "根 pubspec.yaml 含 sdk: flutter 依赖",
             "evidenceRefs": [
-              "out/verify/report.md:13"
+              "out/verify/report.md（Flutter 判据）"
             ]
           },
           {
             "id": "flutter-proj-layout",
             "check": "含 lib/main.dart、android/ 与 ios/、.metadata",
             "evidenceRefs": [
-              "out/verify/report.md:13"
+              "out/verify/report.md（Flutter 判据）"
             ]
           }
         ],
@@ -418,14 +418,14 @@
             "id": "libflutter-so",
             "check": "zip 内 lib/**/libflutter.so 存在（flutter.apk 实测命中）",
             "evidenceRefs": [
-              "out/verify/report.md:13"
+              "out/verify/report.md（Flutter 判据）"
             ]
           },
           {
             "id": "flutter-assets",
             "check": "assets/flutter_assets/** 存在（AssetManifest.json、kernel_blob.bin）；release 包另有 lib/**/libapp.so（AOT）",
             "evidenceRefs": [
-              "out/verify/report.md:13"
+              "out/verify/report.md（Flutter 判据）"
             ]
           }
         ]
@@ -434,7 +434,7 @@
         {
           "id": "flutter-ohos-sdk",
           "check": "使用 OpenHarmony 版 Flutter SDK（https://gitcode.com/CPF-Flutter/flutter_flutter）",
-          "passCriteria": "flutter --version 指向 CPF-Flutter/flutter_flutter 的 OpenHarmony 分支；本机当前没有 flutter（docs/language-adapters.md:13），故当前不满足",
+          "passCriteria": "flutter --version 指向 CPF-Flutter/flutter_flutter 的 OpenHarmony 分支；本机当前没有 flutter（docs/language-adapters.md，检索 flutter NOT FOUND），故当前不满足",
           "blocking": true
         },
         {
@@ -445,7 +445,7 @@
         },
         {
           "id": "dart-source",
-          "check": "需 Dart 源码；本项目机器当前没有 flutter（docs/language-adapters.md:13，2026-11-10）",
+          "check": "需 Dart 源码；本项目机器当前没有 flutter（docs/language-adapters.md，检索 flutter NOT FOUND，2026-11-10）",
           "passCriteria": "pubspec.yaml 与 lib/main.dart 存在；flutter doctor 显示 Flutter 与 OpenHarmony 均 OK；flutter build hap 产出 entry-default-signed.hap",
           "blocking": true
         }
@@ -502,9 +502,9 @@
       "lastVerified": "2026-11-21",
       "evidence": [
         "https://gitcode.com/CPF-Flutter/flutter_flutter",
-        "docs/language-adapters.md:13",
-        "docs/language-adapters.md:141",
-        "out/verify/report.md:13"
+        "docs/language-adapters.md（检索 flutter NOT FOUND）",
+        "docs/language-adapters.md（检索 NO-GO）",
+        "out/verify/report.md（Flutter 判据）"
       ]
     },
     {
@@ -516,14 +516,14 @@
             "id": "rn-dependency",
             "check": "package.json 含 react-native（或 expo / @react-native-*）依赖",
             "evidenceRefs": [
-              "out/verify/report.md:14"
+              "out/verify/report.md（RN 判据）"
             ]
           },
           {
             "id": "rn-entry-files",
             "check": "含 index.js 或 App.tsx、metro.config.js、react-native.config.js、android/",
             "evidenceRefs": [
-              "out/verify/report.md:14"
+              "out/verify/report.md（RN 判据）"
             ]
           }
         ],
@@ -532,21 +532,21 @@
             "id": "hermes-so",
             "check": "zip 内 lib/**/libhermes.so 存在（rn.apk 命中）",
             "evidenceRefs": [
-              "out/verify/report.md:14"
+              "out/verify/report.md（RN 判据）"
             ]
           },
           {
             "id": "reactnativejni-so",
             "check": "zip 内 lib/**/libreactnativejni.so 存在（rn.apk 命中）",
             "evidenceRefs": [
-              "out/verify/report.md:14"
+              "out/verify/report.md（RN 判据）"
             ]
           },
           {
             "id": "js-bundle",
             "check": "assets/index.android.bundle 存在（Hermes 字节码或 JS bundle，rn.apk 命中）",
             "evidenceRefs": [
-              "out/verify/report.md:14"
+              "out/verify/report.md（RN 判据）"
             ]
           }
         ]
@@ -634,7 +634,7 @@
       "evidence": [
         "https://gitcode.com/CPF-RN/ohos_react_native",
         "https://gitcode.com/CPF-RN/usage-docs",
-        "out/verify/report.md:14"
+        "out/verify/report.md（RN 判据）"
       ]
     },
     {
@@ -646,19 +646,19 @@
             "id": "electron-dep",
             "check": "package.json 含 electron、electron-builder 或 @electron-forge/*",
             "evidenceRefs": [
-              "out/verify/report.md:15"
+              "out/verify/report.md（Electron 判据）"
             ]
           },
           {
             "id": "electron-entry",
             "check": "含 main 入口与 preload；打包后存在 resources/app.asar",
             "evidenceRefs": [
-              "out/verify/report.md:15"
+              "out/verify/report.md（Electron 判据）"
             ]
           }
         ],
         "apk": [],
-        "apkUnavailableReason": "非 Android 输入，无 APK 形态；桌面产物需先解 asar 才能再判（out/verify/report.md:15）"
+        "apkUnavailableReason": "非 Android 输入，无 APK 形态；桌面产物需先解 asar 才能再判（out/verify/report.md，Electron 判据）"
       },
       "preconditions": [
         {
@@ -740,7 +740,7 @@
         },
         {
           "id": "entry-level-only",
-          "text": "证据只到条目级：运行时与套件均未在本项目安装或真机复现（out/verify/report.md:15）。"
+          "text": "证据只到条目级：运行时与套件均未在本项目安装或真机复现（out/verify/report.md，Electron 判据）。"
         }
       ],
       "selectable": true,
@@ -753,7 +753,7 @@
         "out/refs-electron-ohos/api-index.md",
         "out/refs-electron-ohos/api-modules.md",
         "out/refs-electron-ohos/README.md",
-        "out/verify/report.md:15"
+        "out/verify/report.md（Electron 判据）"
       ],
       "notes": "证据级别为 ecosystem（运行时/矩阵）+ community（桥接套件）混合，按契约取主级别 ecosystem。"
     },
@@ -766,14 +766,14 @@
             "id": "web-assets",
             "check": "前端工程含 index.html + 构建产物 dist/（或 www/），且 package.json 无 react-native / electron",
             "evidenceRefs": [
-              "out/verify/report.md:16"
+              "out/verify/report.md（ArkWeb 判据）"
             ]
           },
           {
             "id": "tauri-or-cordova",
             "check": "或含 @tauri-apps/api / src-tauri；或 Capacitor/Cordova 工程",
             "evidenceRefs": [
-              "out/verify/report.md:16"
+              "out/verify/report.md（ArkWeb 判据）"
             ]
           }
         ],
@@ -782,14 +782,14 @@
             "id": "assets-www",
             "check": "zip 内 assets/www/** 存在（Cordova/Ionic，hybrid.apk 2 分）",
             "evidenceRefs": [
-              "out/verify/report.md:16"
+              "out/verify/report.md（ArkWeb 判据）"
             ]
           },
           {
             "id": "assets-public-index",
             "check": "zip 内 assets/public/index.html 存在（Capacitor）",
             "evidenceRefs": [
-              "out/verify/report.md:16"
+              "out/verify/report.md（ArkWeb 判据）"
             ]
           }
         ]
@@ -877,7 +877,7 @@
         "https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkweb-ndk-jsbridge",
         "https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-basic-components-web-webcontroller",
         "docs/contracts/gate-exit-codes.md",
-        "out/verify/report.md:16"
+        "out/verify/report.md（ArkWeb 判据）"
       ]
     },
     {
@@ -1188,7 +1188,7 @@
             "id": "kind-not-unknown-no-route",
             "check": "kind≠unknown 且无任何路线可匹配（缺描述符 = kind=unknown → exit 2，不是本路线判据）；只有 AAR/JAR 二进制、没有 commonMain/src/main 源码同样按「无路线可匹配」处理",
             "evidenceRefs": [
-              "out/verify/report.md:17"
+              "out/verify/report.md（cannot-recover 判据）"
             ]
           }
         ],
@@ -1197,7 +1197,7 @@
             "id": "apk-fingerprint-no-route",
             "check": "APK 指纹不指向任何可执行路线：无 flutter/RN/web 指纹；无 classes.dex（纯 native）或 lib/**/lib*.so 为主；assets/ 或 lib/ 含加固特征（libjiagu*.so、libDexHelper.so、libshell*.so 等，特征清单未核实）（plain.apk 3 分）",
             "evidenceRefs": [
-              "out/verify/report.md:17"
+              "out/verify/report.md（cannot-recover 判据）"
             ]
           }
         ]
@@ -1263,9 +1263,9 @@
       "evidence": [
         "docs/contracts/migration-route.md §2.4",
         "docs/contracts/gate-exit-codes.md",
-        "docs/positioning.md:45",
+        "docs/positioning.md（检索 fail-closed）",
         "docs/migration-routes.md §2",
-        "out/verify/report.md:17"
+        "out/verify/report.md（cannot-recover 判据）"
       ]
     }
   ]

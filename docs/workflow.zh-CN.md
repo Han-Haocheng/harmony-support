@@ -41,13 +41,14 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | 转换占比 | `cli/assess-conversion.ts` | 源码根 | automated / semi / manual / non-convertible 四类占比 |
 | 闭包 | `cli/extract-closure.ts` | `--root`、`--entry`、`--closure-mode`（默认 `minimal`） | 可编译闭包、`coupled` 边界 |
 | 上下文包 | `cli/pack-context.ts` | 闭包目录 | Markdown 包：文件清单、签名索引、`F32:` 标记 |
-| 基准 | `cli/gen-golden.ts` | 闭包 / harness | `golden.json`（两次运行一致） |
+| 基准 | `cli/gen-golden.ts` | 闭包 / harness | `golden.json`（两次运行一致；JVM 契约：`[{scenario, pages:[{text}]}]` JSON 数组） |
 
 代码里可核对的边界规则：
 
 - `STAGE_ORDER` 为 `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device`（`src/orchestration/port.ts:22`）。`STAGE_TOOL` 是完整的九项映射：`analyze`→`analyze-coupling`、`adapt`→`adapt-arkts`、`autofix`→`arkts-fix`、`diff`→`diff-gate`、`fidelity`→`verify-fidelity`、`lint`→`lint-arkts`、`reach`→`reachability-probe`、`build`→`build-hap`、`device`→`device-test`（`src/orchestration/port.ts:36-46`）。其中只有一项属于 prepare 链（`analyze-coupling`）；`extract-closure`、`pack-context`、`gen-golden` 等都不在映射内。
 - `extract-closure`、`pack-context`、`triage-boundary`、`assess-conversion`、`gen-golden` 不会在 `port` 内运行。`fidelity` 阶段只有在 `cases/<case>/golden.json` 已存在时才可能通过，否则阶段为 `SKIP`（`src/orchestration/port.ts:554`）。
 - 唯一例外是可选开关：给 `--transcribe-pack` 时，`port` 会在第一个非 `analyze` 阶段之前运行 `transcribe-pack`——默认序列里就是 `analyze` 与 `adapt` 之间；若只选 `analyze`，则在循环结束后执行（`src/orchestration/port.ts:1630-1638`）。它仍不抽闭包，而是把 `--src`/`--adapt-src` 当作闭包目录复用。
+- JVM golden 契约强制：`golden.json` 必须是 `[{scenario, pages:[{text}]}]` 的 JSON 数组；不符时 `gen-golden` exit 1 并打印期望形状与最小示例（`goldenContract{expected,example,error}`）。`--allow-text` 是逃生口（写 `golden.txt`、`goldenFormat: text`），js-ts 分支拒绝该 flag。
 - 阶段之间只通过**磁盘产物**交接，不传内存对象。
 
 | 产物 | 生产者 | 消费者 |
@@ -74,6 +75,8 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | 7 | `reach` | `node cli/reachability-probe.ts --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | 全量可达探针构建 | 同一计数口径；缺前置或入口页 → `SKIP` | 1（前置缺失为 2） |
 | 8 | `build` | `node cli/build-hap.ts --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`、完整日志、未签名 HAP | 构建错误 → `FAIL`；缺前置 → `SKIP` | 1（前置缺失为 2） |
 | 9 | `device` | `node cli/device-test.ts --target <ip:port> --json --log <logs>/device-test.log` + `--check` 或 `--hap/--install/--bundle/--ability/--screenshot` | `--device`；安装还需 `--signed-hap` | JSON 报告、日志、截图 | 只有给 `--device` 才有该阶段；无 `--signed-hap` 只做 check；任一请求步骤失败即 `FAIL` | 1（缺 `hdc` 为 2） |
+
+> 注：若工程 CMake 依赖 `oh_modules` 注入的 target（探针副本会在配置阶段报 `was not found`），在上方 `reach` 的探针命令上加 `--include-oh-modules`。
 
 整表通用规则：
 
