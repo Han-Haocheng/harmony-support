@@ -17,8 +17,8 @@
  *   4. 未配对的 as const                             -> 只报告，不猜类型。
  *
  * 用法：
- *   node cli/adapt-arkts.ts --src <dir> --out <dir> [--ets] [--report <path.json>]
- *                           [--json] [--fail-on-residual]
+ *   node cli/adapt-arkts.ts --src <dir> --out <dir> [--ets] [--exclude <glob>]... [--include-harness]
+ *                           [--report <path.json>] [--json] [--fail-on-residual]
  *
  *   --src <dir>            输入目录：递归扫描 .ts/.ets（跳过 node_modules 与 .git）
  *   --out <dir>            输出目录：保留相对路径，在副本上变换；src 永不被修改，
@@ -33,7 +33,7 @@
  * 退出码：0 = 成功（有 residual 也是 0）
  *         1 = 变换异常（例如同名的 <Class>Options 已存在：报错而不是覆盖）
  *         2 = 用法错误
- *         3 = --fail-on-residual 且存在 residual
+ *         3 = --fail-on-residual 且存在 residual（只看转写主体；harness 文件默认不计）
  *
  * 幂等：对 --out 的结果再跑一次不会有任何改动（filesChanged=0、changes=[]）。
  * 确定性：文件按路径排序处理，报告里只有相对路径，不含时间戳；同一输入两次运行逐字节相同。
@@ -42,16 +42,25 @@
  * 报告 JSON 形状：
  *   {
  *     "summary": { "filesScanned": n, "filesChanged": n, "outFiles": n, "transforms": n,
- *                  "options": n, "patches": n, "renames": n, "asConst": n, "residuals": n },
+ *                  "options": n, "patches": n, "renames": n, "asConst": n,
+ *                  "residuals": n, "harnessResiduals": n, "excludedFiles": n },
  *     "changes":   [ { "file": "a/b.ts", "line": 12, "rule": "constructor-options" } ],
  *     "importTypeRewrites": [ { "file": "a/b.ts", "line": 3, "specifier": "./types" } ],
  *     "residuals": [ { "file": "a/b.ts", "line": 8, "code": "inline-object-type",
- *                      "hint": "...", "snippet": "static key(element: { ... })" } ]
+ *                      "hint": "...", "snippet": "static key(element: { ... })" } ],
+ *     "harnessFiles": [ { "file": "replay.ts", "reason": "basename 含「replay」（验证夹具）", "residuals": 2 } ],
+ *     "excludedFiles": [ "fixtures/replay.ts" ]
  *   }
  *
- * summary 语义：filesScanned = 扫描到的输入文件数；outFiles = 实际写入 --out 的文件数（含未变换的原文拷贝）；
- *               transforms = 实际变换处数 = options + patches + renames + asConst（不含仅改扩展名的 extension-rename）；
- *               filesChanged = changes[] 里出现的 distinct 文件数（含 extension-rename）。
+ * summary 语义：filesScanned = 实际扫描的输入文件数（已扣除 --exclude）；outFiles = 实际写入 --out 的文件数；
+ *               transforms = 实际变换处数 = options + patches + renames + asConst（不含 extension-rename）；
+ *               filesChanged = changes[] 里出现的 distinct 文件数（含 extension-rename）；
+ *               residuals = **转写主体**残留数（不含 harness，--fail-on-residual 只看它）；
+ *               harnessResiduals = harness 文件残留数（默认不计入判定）；excludedFiles = --exclude 排除的文件数。
+ *
+ * harness 判定：默认按 basename（不区分大小写）含 replay / harness，或 basename 为 Main.kt，即归为 harness；
+ *               harness 文件照常变换与输出，但残留只进 harnessFiles[]，不计入 summary.residuals / 退出码；
+ *               --include-harness 关闭该默认分类；--exclude <glob> 则把文件从扫描面直接剔除（不产出）。
  *
  * changes.rule:      constructor-options | copy-patch | type-rename | type-ref | map-interface | ets-import | extension-rename | import-type
  *                    （extension-rename = 只改扩展名的文件：x.ts → x.ets，line 固定 1，文本未变）
@@ -105,6 +114,7 @@ const USAGE = [
   '',
   '用法：',
   '  node cli/adapt-arkts.ts --src <dir> --out <dir> [--ets] [--report <path.json>]',
+  '                          [--exclude <glob>]... [--include-harness]',
   '                          [--json] [--fail-on-residual]',
   '',
   '参数：',
@@ -112,9 +122,11 @@ const USAGE = [
   '  --out <dir>            输出目录（保留相对路径；src 永不被修改；不能等于或在 src 内）',
   '  --ets                  输出 .ets，且相对 import 说明符去掉 .ts 后缀；只改扩展名的文件以',
   '                         changes.rule=extension-rename 记录（保证 filesChanged 与 changes[] 一致）',
+  '  --exclude <glob>       可重复：从扫描面排除匹配的文件（不含 / 的 pattern 只比 basename；支持 **）',
+  '  --include-harness      关闭默认 harness 分类（replay/harness/Main.kt 也按主体计残留）',
   '  --report <path.json>   把报告写成 JSON 文件',
   '  --json                 把报告打到 stdout（只有 JSON）',
-  '  --fail-on-residual     存在 residual 时退出码 3',
+  '  --fail-on-residual     转写主体存在 residual 时退出码 3（harness 文件默认不计）',
   '  --help, -h             打印本帮助',
   '',
   '变换（4 类，见 rules/arkts-restrictions.md）：',
@@ -124,7 +136,10 @@ const USAGE = [
   '     （只改类型位置；值位置不动。跨文件只认 import type 且全部用法都是类型位置）',
   '  4) 未配对的 as const -> 只报告',
   '',
-  '退出码：0 成功（有 residual 也是 0）；1 变换异常；2 用法错误；3 --fail-on-residual 且有 residual。',
+  '退出码：0 成功（有 residual 也是 0）；1 变换异常；2 用法错误；3 --fail-on-residual 且**转写主体**有 residual。',
+  '',
+  'harness（默认）：basename 含 replay/harness 或为 Main.kt 的文件照常变换输出，但残留只进 harnessFiles[]，',
+  '                 不计入 summary.residuals / 退出码；--include-harness 关闭；--exclude 则直接不扫描不产出。',
   '',
   '示例：',
   '  node cli/adapt-arkts.ts --src .refs/arkts-adapt-baseline --out out/ts --report out/report.json --json',
@@ -1095,6 +1110,9 @@ interface PendingResidual {
 
 interface FileState {
   rel: string;
+  /** 默认 harness 判定命中：照常变换/输出，但残留不计入判定 */
+  harness: boolean;
+  harnessReason: string | null;
   text: string;
   originalText: string;
   mask: Uint8Array;
@@ -1108,6 +1126,8 @@ interface FileState {
 function makeFileState(rel: string, text: string): FileState {
   return {
     rel,
+    harness: false,
+    harnessReason: null,
     text,
     originalText: text,
     mask: buildCodeMask(text),
@@ -1883,6 +1903,68 @@ function lineStartAtByLine(text: string, line: number): number {
 
 /* ------------------------------------------------------------------ 目录扫描 */
 
+/** 极简 glob → RegExp：** 跨目录、* 不含 /、? 单字符；其余字符按字面量转义。 */
+function globToRegExp(pattern: string): RegExp {
+  let source = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        i++;
+        if (pattern[i + 1] === '/') {
+          i++;
+          source += '(?:.*/)?';
+        } else {
+          source += '.*';
+        }
+      } else {
+        source += '[^/]*';
+      }
+    } else if (ch === '?') {
+      source += '[^/]';
+    } else {
+      source += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp('^' + source + '$');
+}
+
+interface ExcludeRule {
+  pattern: string;
+  regexp: RegExp;
+  basenameOnly: boolean;
+}
+
+function compileExcludes(patterns: string[]): ExcludeRule[] {
+  return patterns.map((pattern) => ({
+    pattern,
+    regexp: globToRegExp(pattern),
+    basenameOnly: pattern.indexOf('/') < 0,
+  }));
+}
+
+/** --exclude 是否命中该文件：不含 / 的 pattern 只比 basename（gitignore 习惯），含 / 的比相对路径。 */
+function excludedBy(rel: string, rules: ExcludeRule[]): ExcludeRule | null {
+  const base = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+  for (const rule of rules) {
+    if (rule.regexp.test(rule.basenameOnly ? base : rel)) return rule;
+  }
+  return null;
+}
+
+/**
+ * 默认 harness 判定（只按 basename，不区分大小写）：含 replay / harness，或就是 Main.kt。
+ * harness = 验证夹具/入口文件：照常变换与输出，但残留单列到 harnessFiles[]、不计入判定。
+ */
+function classifyHarness(rel: string): string | null {
+  const base = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+  const lower = base.toLowerCase();
+  if (lower.includes('replay')) return 'basename 含「replay」（验证夹具）';
+  if (lower.includes('harness')) return 'basename 含「harness」（验证夹具）';
+  if (lower === 'main.kt') return 'Main.kt（验证入口/夹具）';
+  return null;
+}
+
 function walkSourceFiles(root: string): string[] {
   const list: string[] = [];
   const visit = (dir: string): void => {
@@ -1909,6 +1991,10 @@ interface CliOptions {
   src: string;
   out: string;
   ets: boolean;
+  /** 可重复：从扫描面排除的 glob（不含 / 时只比 basename） */
+  exclude: string[];
+  /** true = 关闭默认 harness 分类（replay/harness/Main.kt 也按主体计残留） */
+  includeHarness: boolean;
   report: string;
   json: boolean;
   failOnResidual: boolean;
@@ -1925,11 +2011,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     src: '',
     out: '',
     ets: false,
+    exclude: [],
+    includeHarness: false,
     report: '',
     json: false,
     failOnResidual: false,
   };
-  const wantValue = new Set<string>(['src', 'out', 'report']);
+  const wantValue = new Set<string>(['src', 'out', 'report', 'exclude']);
   for (let i = 0; i < argv.length; i++) {
     const argument = argv[i];
     if (argument === '--help' || argument === '-h') return { kind: 'help', message: '', options };
@@ -1955,11 +2043,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       if (value === '') return { kind: 'usage', message: '--' + key + ' 缺少取值', options };
       if (key === 'src') options.src = value;
       else if (key === 'out') options.out = value;
-      else options.report = value;
+      else if (key === 'report') options.report = value;
+      else options.exclude.push(value);
       continue;
     }
     if (value !== null) return { kind: 'usage', message: '--' + key + ' 不接受取值', options };
     if (key === 'ets') options.ets = true;
+    else if (key === 'include-harness') options.includeHarness = true;
     else if (key === 'json') options.json = true;
     else if (key === 'fail-on-residual') options.failOnResidual = true;
     else return { kind: 'usage', message: '不认识的参数：--' + key, options };
@@ -1987,11 +2077,20 @@ interface Report {
     patches: number;
     renames: number;
     asConst: number;
+    /** 转写主体残留数（不含 harness） */
     residuals: number;
+    /** harness 文件残留数（默认不计入判定） */
+    harnessResiduals: number;
+    /** --exclude 排除的文件数 */
+    excludedFiles: number;
   };
   changes: ChangeRow[];
   residuals: ResidualRow[];
   importTypeRewrites: ImportTypeRewrite[];
+  /** 默认 harness 判定的文件单列（含各自的残留数） */
+  harnessFiles: Array<{ file: string; reason: string; residuals: number }>;
+  /** --exclude 排除的文件（相对 --src） */
+  excludedFiles: string[];
 }
 
 interface RunResult {
@@ -2009,14 +2108,27 @@ function runAdapt(options: CliOptions): RunResult {
   if (outDir.startsWith(srcDir + sep)) throw new UsageError('--out 不能位于 --src 内（src 永不被修改）');
   if (existsSync(outDir) && !statSync(outDir).isDirectory()) throw new UsageError('--out 已存在但不是目录：' + options.out);
 
+  const excludeRules = compileExcludes(options.exclude);
+  const excludedFiles: string[] = [];
   const absoluteFiles = walkSourceFiles(srcDir);
   const files: FileState[] = [];
   const known = new Map<string, FileState>();
   for (const absolute of absoluteFiles) {
     const rel = relative(srcDir, absolute).split(sep).join('/');
+    if (excludedBy(rel, excludeRules) !== null) {
+      excludedFiles.push(rel);
+      continue;
+    }
     let text = readFileSync(absolute, 'utf8');
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     const state = makeFileState(rel, text);
+    if (!options.includeHarness) {
+      const harnessReason = classifyHarness(rel);
+      if (harnessReason !== null) {
+        state.harness = true;
+        state.harnessReason = harnessReason;
+      }
+    }
     files.push(state);
     known.set(rel, state);
   }
@@ -2035,6 +2147,18 @@ function runAdapt(options: CliOptions): RunResult {
   for (const file of files) scanResiduals(file);
 
   const { changes, residuals } = finalizeReport(files);
+  // 转写主体 vs harness：harness 残留单列、不计入判定（--include-harness 时 harness 集合为空）
+  const harnessSet = new Set(files.filter((file) => file.harness).map((file) => file.rel));
+  const mainResidualCount = residuals.filter((row) => !harnessSet.has(row.file)).length;
+  const harnessResidualCount = residuals.length - mainResidualCount;
+  const harnessFiles = files
+    .filter((file) => file.harness)
+    .map((file) => ({
+      file: file.rel,
+      reason: file.harnessReason ?? '',
+      residuals: residuals.filter((row) => row.file === file.rel).length,
+    }))
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 
   // 先把全部产物算好再落盘：变换异常时不会写出半成品。
   const outputs: Array<{ rel: string; text: string; absolute: string }> = [];
@@ -2070,11 +2194,15 @@ function runAdapt(options: CliOptions): RunResult {
       patches: patchCount,
       renames: renameCount,
       asConst: asConstCount,
-      residuals: residuals.length,
+      residuals: mainResidualCount,
+      harnessResiduals: harnessResidualCount,
+      excludedFiles: excludedFiles.length,
     },
     changes,
     residuals,
     importTypeRewrites,
+    harnessFiles,
+    excludedFiles,
   };
 
   if (options.report !== '') {
@@ -2105,11 +2233,22 @@ function formatHuman(result: RunResult): string {
       rewrites.slice(0, 5).map((item) => item.file + ':' + item.line).join('，') +
       (rewrites.length > 5 ? ' …' : '') + '）');
   }
-  lines.push('残留：' + summary.residuals + ' 处（不会自动改；--fail-on-residual 时退出码 3）');
-  for (const residual of result.report.residuals.slice(0, 20)) {
+  lines.push('转写主体残留 ' + summary.residuals + ' 处 / 已排除 harness ' + result.report.harnessFiles.length +
+    ' 文件（不会自动改；--fail-on-residual 只看主体残留）');
+  const harnessNames = new Set(result.report.harnessFiles.map((item) => item.file));
+  const mainResiduals = result.report.residuals.filter((row) => !harnessNames.has(row.file));
+  for (const residual of mainResiduals.slice(0, 20)) {
     lines.push('  ' + residual.file + ':' + residual.line + '  ' + residual.code + '  ' + residual.snippet);
   }
-  if (summary.residuals > 20) lines.push('  ...（其余见 --report）');
+  if (mainResiduals.length > 20) lines.push('  ...（其余见 --report）');
+  if (summary.harnessResiduals > 0) {
+    lines.push('  harness 文件残留 ' + summary.harnessResiduals + ' 处，不计入判定（--include-harness 可关闭该默认）');
+  }
+  if (result.report.excludedFiles.length > 0) {
+    const shown = result.report.excludedFiles.slice(0, 3).join('、');
+    lines.push('  --exclude 排除 ' + result.report.excludedFiles.length + ' 文件：' + shown +
+      (result.report.excludedFiles.length > 3 ? ' …' : ''));
+  }
   if (summary.residuals === 0) lines.push('门禁：无残留');
   lines.push('下一步：残留按 rules/arkts-restrictions.md 人工处理；src 保持不变（--src 只读）。');
   return lines.join('\n');

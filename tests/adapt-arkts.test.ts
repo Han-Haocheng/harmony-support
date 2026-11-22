@@ -285,9 +285,9 @@ test('src 永不被修改', () => {
 
 test('报告结构：summary 含既有 7 个计数 + outFiles/transforms，changes/residuals 字段齐全', () => {
   const { report, stdoutJson } = runFixture('pairs');
-  assert.deepEqual(Object.keys(report).sort(), ['changes', 'importTypeRewrites', 'residuals', 'summary']);
+  assert.deepEqual(Object.keys(report).sort(), ['changes', 'excludedFiles', 'harnessFiles', 'importTypeRewrites', 'residuals', 'summary']);
   assert.ok(Array.isArray(report.importTypeRewrites));
-  assert.deepEqual(Object.keys(report.summary).sort(), ['asConst', 'filesChanged', 'filesScanned', 'options', 'outFiles', 'patches', 'renames', 'residuals', 'transforms']);
+  assert.deepEqual(Object.keys(report.summary).sort(), ['asConst', 'excludedFiles', 'filesChanged', 'filesScanned', 'harnessResiduals', 'options', 'outFiles', 'patches', 'renames', 'residuals', 'transforms']);
   assert.deepEqual(stdoutJson, report, '--json 的 stdout 必须等于 --report 写出的 JSON');
 
   const changes = report.changes as Array<{ file: string; line: number; rule: string }>;
@@ -433,6 +433,110 @@ test('摘要措辞：区分「输出文件数」与「实际变换处数」，tr
   assert.match(pair.stdout, /变换：\d+ 处（options=\d+ patches=\d+ renames=\d+ asConst=\d+），涉及 \d+ 个文件/);
   assert.match(pair.stdout, /输出：\d+ 个文件/);
   assert.equal(pair.stdout.includes('改动'), false, '摘要不应出现「改动」：' + pair.stdout);
+});
+test('--exclude <glob>：从扫描面排除文件（basename 与 ** 两种写法），不产出不计残留', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(join(src, 'fixtures'), { recursive: true });
+  writeFileSync(join(src, 'main.ts'), 'export const answer = 42;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'replay.ts'), 'export const bad = globalThis as any;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'fixtures', 'noisy.ts'), 'export const bad2 = globalThis as any;' + String.fromCharCode(10), 'utf8');
+
+  const onlyReplay = runCli(['--src', src, '--out', join(dir, 'o1'), '--exclude', 'replay.ts', '--fail-on-residual', '--json']);
+  assert.equal(onlyReplay.status, 3, '排除 replay 后 fixtures/noisy.ts 的残留仍算主体');
+  const r1 = JSON.parse(onlyReplay.stdout) as { summary: { filesScanned: number; outFiles: number; residuals: number; excludedFiles: number }; excludedFiles: string[] };
+  assert.equal(r1.summary.filesScanned, 2);
+  assert.deepEqual(r1.excludedFiles, ['replay.ts']);
+  assert.equal(r1.summary.excludedFiles, 1);
+  assert.equal(r1.summary.outFiles, 2, '被排除的文件不产出');
+  assert.equal(r1.summary.residuals, 2, 'noisy.ts 的 globalThis+any 仍计入主体');
+  assert.equal(existsSync(join(dir, 'o1', 'replay.ts')), false);
+
+  const both = runCli(['--src', src, '--out', join(dir, 'o2'), '--exclude', 'replay.ts', '--exclude', '**/noisy.ts', '--fail-on-residual', '--json']);
+  assert.equal(both.status, 0, both.stderr);
+  const r2 = JSON.parse(both.stdout) as { summary: { filesScanned: number; outFiles: number; residuals: number; excludedFiles: number }; excludedFiles: string[] };
+  assert.equal(r2.summary.filesScanned, 1);
+  assert.equal(r2.summary.outFiles, 1);
+  assert.equal(r2.summary.residuals, 0);
+  assert.deepEqual(r2.excludedFiles, ['fixtures/noisy.ts', 'replay.ts']);
+});
+
+test('默认 harness：replay/harness 进 harnessFiles[]、主体残留 0、--fail-on-residual exit 0', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(join(src, 'fixtures'), { recursive: true });
+  writeFileSync(join(src, 'main.ts'), 'export const answer = 42;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'replay.ts'), 'export const bad = globalThis as any;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'fixtures', 'smoke-harness.ts'), 'export const ok = 1;' + String.fromCharCode(10), 'utf8');
+
+  const json = runCli(['--src', src, '--out', join(dir, 'o1'), '--fail-on-residual', '--json']);
+  assert.equal(json.status, 0, 'harness 残留不得让 --fail-on-residual 变红：' + json.stderr);
+  const report = JSON.parse(json.stdout) as {
+    summary: { filesScanned: number; outFiles: number; residuals: number; harnessResiduals: number; excludedFiles: number };
+    harnessFiles: Array<{ file: string; reason: string; residuals: number }>;
+  };
+  assert.equal(report.summary.filesScanned, 3);
+  assert.equal(report.summary.outFiles, 3, 'harness 文件照常输出');
+  assert.equal(report.summary.residuals, 0, '主体残留 0');
+  assert.equal(report.summary.harnessResiduals, 2, 'replay.ts 的 globalThis+any 计到 harness');
+  assert.deepEqual(report.harnessFiles.map((item) => item.file), ['fixtures/smoke-harness.ts', 'replay.ts']);
+  const replay = report.harnessFiles.find((item) => item.file === 'replay.ts');
+  assert.ok(replay !== undefined && replay.reason.includes('replay') && replay.residuals === 2);
+
+  const human = runCli(['--src', src, '--out', join(dir, 'o2')]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.ok(human.stdout.includes('转写主体残留 0 处 / 已排除 harness 2 文件'), human.stdout);
+  assert.ok(human.stdout.includes('harness 文件残留 2 处，不计入判定'), human.stdout);
+  assert.ok(human.stdout.includes('门禁：无残留'), human.stdout);
+});
+
+test('--include-harness 关闭默认分类：同一 fixture 残留回到主体、exit 3（前后对照）', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'main.ts'), 'export const answer = 42;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'replay.ts'), 'export const bad = globalThis as any;' + String.fromCharCode(10), 'utf8');
+
+  const off = runCli(['--src', src, '--out', join(dir, 'before'), '--fail-on-residual', '--json']);
+  assert.equal(off.status, 0);
+  const before = JSON.parse(off.stdout) as { summary: { residuals: number; harnessResiduals: number } };
+  assert.equal(before.summary.residuals, 0);
+  assert.equal(before.summary.harnessResiduals, 2);
+
+  const on = runCli(['--src', src, '--out', join(dir, 'after'), '--fail-on-residual', '--include-harness', '--json']);
+  assert.equal(on.status, 3, '--include-harness 后 replay.ts 残留回到主体');
+  const after = JSON.parse(on.stdout) as { summary: { residuals: number; harnessResiduals: number }; harnessFiles: unknown[] };
+  assert.equal(after.summary.residuals, 2);
+  assert.equal(after.summary.harnessResiduals, 0);
+  assert.deepEqual(after.harnessFiles, []);
+
+  const human = runCli(['--src', src, '--out', join(dir, 'human'), '--include-harness']);
+  assert.ok(human.stdout.includes('转写主体残留 2 处 / 已排除 harness 0 文件'), human.stdout);
+});
+
+test('摘要与报告：主体残留/已排除 harness 分开写，--exclude 也在摘要里提示', () => {
+  const dir = makeTempDir();
+  const src = join(dir, 'src');
+  mkdirSync(join(src, 'fixtures'), { recursive: true });
+  writeFileSync(join(src, 'main.ts'), 'export const bad = globalThis as any;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'replay.ts'), 'export const bad2 = globalThis as any;' + String.fromCharCode(10), 'utf8');
+  writeFileSync(join(src, 'fixtures', 'noisy.ts'), 'export const bad3 = globalThis as any;' + String.fromCharCode(10), 'utf8');
+
+  const human = runCli(['--src', src, '--out', join(dir, 'o1'), '--exclude', 'fixtures/noisy.ts']);
+  assert.equal(human.status, 0, human.stderr);
+  assert.ok(human.stdout.includes('转写主体残留 2 处 / 已排除 harness 1 文件'), human.stdout);
+  assert.ok(human.stdout.includes('--exclude 排除 1 文件：fixtures/noisy.ts'), human.stdout);
+  assert.equal(human.stdout.includes('门禁：无残留'), false, '主体有残留时不得写无残留');
+  const report = JSON.parse(runCli(['--src', src, '--out', join(dir, 'o2'), '--exclude', 'fixtures/noisy.ts', '--json']).stdout) as {
+    summary: { residuals: number; harnessResiduals: number; excludedFiles: number };
+    harnessFiles: Array<{ file: string }>;
+    excludedFiles: string[];
+  };
+  assert.equal(report.summary.residuals, 2);
+  assert.equal(report.summary.harnessResiduals, 2);
+  assert.equal(report.summary.excludedFiles, 1);
+  assert.deepEqual(report.harnessFiles.map((item) => item.file), ['replay.ts']);
+  assert.deepEqual(report.excludedFiles, ['fixtures/noisy.ts']);
 });
 after(() => {
   while (TEMP_DIRS.length > 0) {
