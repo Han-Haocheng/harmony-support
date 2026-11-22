@@ -1,14 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'cli', 'dependency-advisor.ts');
 const LEGADO = '/mnt/d/Project/legado-with-MD3';
+/** legado 树上允许归为 manual 的依赖集合（GMS/Firebase + KMP/CMP/原生 import + CMP 模块自身）。树变了必须先核对再改这里。 */
+const LEGADO_MANUAL_IDS = [
+  'com.google.firebase',
+  'import:cnames.structs',
+  'import:kotlinx.atomicfu',
+  'import:kotlinx.atomicfu.locks',
+  'import:kotlinx.cinterop',
+  'import:org.jetbrains.skia',
+  'import:platform.ArkTS.ArkTS_Napi_NativeModule',
+  'import:platform.posix',
+  'import:quickjs',
+  'import:typography',
+  'legado-cmp:shared',
+  'org.jetbrains.compose.export:export',
+  'org.jetbrains.compose.runtime:runtime',
+  'org.jetbrains.compose.ui:ui',
+  'org.jetbrains.kotlinx:atomicfu',
+];
 
 interface RunResult {
   status: number | null;
@@ -85,6 +104,126 @@ function find(worklist: Worklist, id: string): WorkItem {
   assert.ok(item !== undefined, '工作单里应有 ' + id + '，实际：' + worklist.dependencies.map((dep) => dep.id).join(', '));
   return item;
 }
+
+interface ScannedItem {
+  id: string;
+  status: WorkItem['status'];
+  classifiedBy: string;
+  blocked: boolean;
+  versions: string[];
+  usageFiles: number;
+  agentActionCount: number;
+}
+
+interface ScannedWorklist {
+  summary: Worklist['summary'];
+  items: ScannedItem[];
+}
+
+/**
+ * 流式读取 --out 写出的 dependency-worklist.json。
+ *
+ * 真实工程（legado）的工作单已达 169,581,378 B：整块 readFileSync + JSON.parse 会有几百 MB 峰值；
+ * 走 --json 让 CLI 打 stdout 则会撑爆 spawnSync 的 maxBuffer（64MB 上限 → ENOBUFS → status=null）。
+ * 单条依赖也不小（最大 androidx.compose 一条 75.3MB，其 usage.sites 有 2.9 万个使用点），
+ * 连「逐条 JSON.parse」都不行（实测峰值 610MB），所以这里按行逐字段提取：
+ * 只认 JSON.stringify(worklist, null, 2) 的固定缩进（顶层键 2 空格、item 字段 6 空格、数组元素 8 空格），
+ * 永不把整条依赖攒成字符串，内存 O(1)（只有 versions / agentAction 这类小数组）。
+ *
+ * 格式假设由「流式读取与 JSON.parse 等价」用例守着：CLI 输出格式一变，那条用例先红。
+ */
+async function scanWorklistFile(file: string): Promise<ScannedWorklist> {
+  const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }) });
+  const head: string[] = [];
+  let summary: Worklist['summary'] | undefined;
+  let started = false;
+  let item: Partial<ScannedItem> | null = null;
+  let block: 'versions' | 'agentAction' | 'usage' | null = null;
+  let versions: string[] = [];
+  let agentActionCount = 0;
+  const items: ScannedItem[] = [];
+
+  // item 字段行形如 `      "status": "none",`：取出冒号后的 JSON 片段（去掉行尾逗号）。
+  const field = (line: string, key: string): string | null => {
+    const prefix = '      "' + key + '": ';
+    if (!line.startsWith(prefix)) return null;
+    return line.endsWith(',') ? line.slice(prefix.length, -1) : line.slice(prefix.length);
+  };
+
+  for await (const line of lines) {
+    if (!started) {
+      if (line === '  "dependencies": [') {
+        // 头部（schema/tool/offline/ai/root/warnings/summary）很小，直接补齐成合法 JSON 解析。
+        summary = (JSON.parse(head.join('\n') + '\n  "dependencies": []\n}') as Worklist).summary;
+        started = true;
+        continue;
+      }
+      head.push(line);
+      assert.ok(head.length < 2000, '工作单 JSON 头部异常膨胀，流式读取假设失效：' + file);
+      continue;
+    }
+    if (item === null) {
+      if (line === '    {') {
+        item = {};
+        block = null;
+        versions = [];
+        agentActionCount = 0;
+      }
+      continue;
+    }
+    if (line === '    },' || line === '    }') {
+      items.push({
+        id: item.id ?? '',
+        status: (item.status ?? 'manual') as ScannedItem['status'],
+        classifiedBy: item.classifiedBy ?? '',
+        blocked: item.blocked ?? false,
+        versions: [...versions],
+        usageFiles: item.usageFiles ?? 0,
+        agentActionCount,
+      });
+      item = null;
+      block = null;
+      continue;
+    }
+    if (block === 'versions') {
+      if (line === '      ],') { block = null; continue; }
+      if (line.startsWith('        "')) versions.push(JSON.parse(line.replace(/,$/, '').trim()) as string);
+      continue;
+    }
+    if (block === 'agentAction') {
+      if (line === '      ],') { block = null; continue; }
+      if (line.startsWith('        "')) agentActionCount += 1;
+      continue;
+    }
+    if (block === 'usage') {
+      if (line === '      },') { block = null; continue; }
+      const files = /^        "files": (\d+),$/.exec(line);
+      if (files) item.usageFiles = Number(files[1]);
+      continue;
+    }
+    const id = field(line, 'id');
+    if (id !== null) { item.id = JSON.parse(id) as string; continue; }
+    const status = field(line, 'status');
+    if (status !== null) { item.status = JSON.parse(status) as ScannedItem['status']; continue; }
+    const classifiedBy = field(line, 'classifiedBy');
+    if (classifiedBy !== null) { item.classifiedBy = JSON.parse(classifiedBy) as string; continue; }
+    const blocked = field(line, 'blocked');
+    if (blocked !== null) { item.blocked = blocked === 'true'; continue; }
+    if (line === '      "versions": [') { block = 'versions'; versions = []; continue; }
+    if (line === '      "agentAction": [') { block = 'agentAction'; agentActionCount = 0; continue; }
+    if (line === '      "usage": {') { block = 'usage'; continue; }
+  }
+  if (summary === undefined) throw new Error('工作单里没有 dependencies 数组：' + file);
+  assert.equal(items.length, summary.dependencies, '流式读取到的依赖条数与 summary.dependencies 不一致');
+  return { summary, items };
+}
+
+function findScanned(worklist: ScannedWorklist, id: string): ScannedItem {
+  const item = worklist.items.find((dep) => dep.id === id);
+  assert.ok(item !== undefined, '工作单里应有 ' + id + '，实际：' + worklist.items.map((dep) => dep.id).join(', '));
+  return item;
+}
+
 
 function snapshot(root: string, prefix = ''): Map<string, string> {
   const out = new Map<string, string>();
@@ -595,40 +734,66 @@ test('dependency-advisor：确定性归类（AndroidX/平台→none/partial，�
   }
 });
 
-test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明确 none）', { skip: !existsSync(LEGADO) }, () => {
+test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明确 none）', { skip: !existsSync(LEGADO) }, async () => {
   const out = join(REPO, 'out', 'exec-adapt', 'da-test-legado-' + process.pid);
   cleanup(out);
   try {
-    const result = run(['--root', LEGADO, '--out', out, '--json']);
-    const worklist = worklistOf(result);
+    // 不加 --json：真实工程工作单约 162MB，走 stdout 会触发 spawnSync 的 maxBuffer（64MB）→ ENOBUFS、status=null。
+    // 改为让 CLI 正常写 --out 目录，再用流式扫描读 dependency-worklist.json（峰值只有单条依赖，不整块读进内存）。
+    const result = run(['--root', LEGADO, '--out', out]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok(existsSync(join(out, 'dependency-worklist.json')), '--out 应写出 dependency-worklist.json');
+    const worklist = await scanWorklistFile(join(out, 'dependency-worklist.json'));
     assert.ok(worklist.summary.gradleFiles >= 2);
     assert.ok(worklist.summary.sourceFiles >= 1000);
     assert.ok(worklist.summary.dependencies >= 30);
-    const room = find(worklist, 'androidx.room');
+    const room = findScanned(worklist, 'androidx.room');
     assert.equal(room.status, 'none');
     assert.ok(room.versions.includes('2.8.5'));
-    const gson = find(worklist, 'com.google.code.gson');
+    const gson = findScanned(worklist, 'com.google.code.gson');
     assert.equal(gson.status, 'none');
-    assert.ok(gson.usage.files >= 10);
-    const okhttp = find(worklist, 'com.squareup.okhttp3');
+    assert.ok(gson.usageFiles >= 10);
+    const okhttp = findScanned(worklist, 'com.squareup.okhttp3');
     assert.equal(okhttp.status, 'none');
-    assert.ok(okhttp.usage.files >= 5);
-    const compose = find(worklist, 'androidx.compose');
+    assert.ok(okhttp.usageFiles >= 5);
+    const compose = findScanned(worklist, 'androidx.compose');
     assert.equal(compose.status, 'none');
-    assert.equal(worklist.dependencies.some((dep) => dep.id.includes('io.legado')), false);
-    assert.equal(worklist.dependencies.some((dep) => dep.id.startsWith('import:java') || dep.id.startsWith('import:javax')), false);
-    assert.ok(worklist.dependencies.every((dep) => dep.agentAction.length > 0), '每一项都必须有 agentAction');
-    assert.ok(worklist.summary.byStatus.manual <= 5, '确定性归类后 manual 应显著下降，实际 ' + worklist.summary.byStatus.manual);
+    assert.equal(worklist.items.some((dep) => dep.id.includes('io.legado')), false);
+    assert.equal(worklist.items.some((dep) => dep.id.startsWith('import:java') || dep.id.startsWith('import:javax')), false);
+    assert.ok(worklist.items.every((dep) => dep.agentActionCount > 0), '每一项都必须有 agentAction');
+    // manual 不再用「<= 5」这种会随上游工程漂移的数字上限（legado 合入 CMP 分支后新增 11 项同类依赖即失效），
+    // 改成钉死集合：manual 必须是 GMS/Firebase + KMP/CMP/原生 import + CMP 模块自身，多一项或少一项都红。
+    const manualIds = worklist.items.filter((dep) => dep.status === 'manual').map((dep) => dep.id).sort();
+    assert.deepEqual(manualIds, LEGADO_MANUAL_IDS, 'manual 集合变了：先判断是新增未收录依赖还是归类回归，再更新期望表');
     assert.ok(worklist.summary.byStatus.none >= 100, 'none 应上升，实际 ' + worklist.summary.byStatus.none);
     assert.ok(worklist.summary.byStatus.partial >= 40, 'partial 应上升，实际 ' + worklist.summary.byStatus.partial);
     assert.ok(worklist.summary.byStatus.auto >= 5);
-    const firebase = find(worklist, 'com.google.firebase');
+    const firebase = findScanned(worklist, 'com.google.firebase');
     assert.equal(firebase.status, 'manual');
     assert.equal(firebase.blocked, true, 'GMS/Firebase 必须标 blocked（不假装可转）');
     assert.ok(existsSync(join(out, 'dependency-worklist.md')));
-    assert.equal(worklist.dependencies.some((dep) => dep.status === 'manual' && dep.classifiedBy === ''), false);
+    assert.equal(worklist.items.some((dep) => dep.status === 'manual' && dep.classifiedBy === ''), false);
   } finally {
     cleanup(out);
+  }
+});
+
+test('dependency-advisor：--out 工作单的流式读取与 JSON.parse 等价（真实工程读法回归）', async () => {
+  const root = baseFixture();
+  const out = join(REPO, 'out', 'exec-adapt', 'da-test-scan-' + process.pid);
+  cleanup(out);
+  try {
+    const result = run(['--root', root, '--out', out, '--json']);
+    const parsed = worklistOf(result);
+    const scanned = await scanWorklistFile(join(out, 'dependency-worklist.json'));
+    assert.deepEqual(scanned.summary, parsed.summary);
+    assert.deepEqual(
+      scanned.items.map((dep) => [dep.id, dep.status, dep.classifiedBy, dep.blocked, dep.versions, dep.usageFiles, dep.agentActionCount]),
+      parsed.dependencies.map((dep) => [dep.id, dep.status, dep.classifiedBy, dep.blocked, dep.versions, dep.usage.files, dep.agentAction.length]),
+      '流式读取的依赖字段与 --json stdout 的 JSON.parse 结果不一致',
+    );
+  } finally {
+    cleanup(root, out);
   }
 });
 test('dependency-advisor：纯离线/零 AI（源码不引 http/模型 SDK，工作单声明 offline/ai）', () => {
