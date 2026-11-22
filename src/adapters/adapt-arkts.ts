@@ -41,13 +41,17 @@
  *
  * 报告 JSON 形状：
  *   {
- *     "summary": { "filesScanned": n, "filesChanged": n, "options": n, "patches": n,
- *                  "renames": n, "asConst": n, "residuals": n },
+ *     "summary": { "filesScanned": n, "filesChanged": n, "outFiles": n, "transforms": n,
+ *                  "options": n, "patches": n, "renames": n, "asConst": n, "residuals": n },
  *     "changes":   [ { "file": "a/b.ts", "line": 12, "rule": "constructor-options" } ],
  *     "importTypeRewrites": [ { "file": "a/b.ts", "line": 3, "specifier": "./types" } ],
  *     "residuals": [ { "file": "a/b.ts", "line": 8, "code": "inline-object-type",
  *                      "hint": "...", "snippet": "static key(element: { ... })" } ]
  *   }
+ *
+ * summary 语义：filesScanned = 扫描到的输入文件数；outFiles = 实际写入 --out 的文件数（含未变换的原文拷贝）；
+ *               transforms = 实际变换处数 = options + patches + renames + asConst（不含仅改扩展名的 extension-rename）；
+ *               filesChanged = changes[] 里出现的 distinct 文件数（含 extension-rename）。
  *
  * changes.rule:      constructor-options | copy-patch | type-rename | type-ref | map-interface | ets-import | extension-rename | import-type
  *                    （extension-rename = 只改扩展名的文件：x.ts → x.ets，line 固定 1，文本未变）
@@ -1975,6 +1979,10 @@ interface Report {
   summary: {
     filesScanned: number;
     filesChanged: number;
+    /** 实际写入 --out 的文件数（含未变换的原文拷贝；--ets 改名不改变数量） */
+    outFiles: number;
+    /** 实际变换处数 = options + patches + renames + asConst（不含仅改扩展名的 extension-rename） */
+    transforms: number;
     options: number;
     patches: number;
     renames: number;
@@ -2048,14 +2056,20 @@ function runAdapt(options: CliOptions): RunResult {
     writeFileSync(output.absolute, output.text, 'utf8');
   }
 
+  const optionCount = files.reduce((sum, file) => sum + file.stats.options, 0);
+  const patchCount = files.reduce((sum, file) => sum + file.stats.patches, 0);
+  const renameCount = files.reduce((sum, file) => sum + file.stats.renames, 0);
+  const asConstCount = files.reduce((sum, file) => sum + file.stats.asConst, 0);
   const report: Report = {
     summary: {
       filesScanned: files.length,
       filesChanged,
-      options: files.reduce((sum, file) => sum + file.stats.options, 0),
-      patches: files.reduce((sum, file) => sum + file.stats.patches, 0),
-      renames: files.reduce((sum, file) => sum + file.stats.renames, 0),
-      asConst: files.reduce((sum, file) => sum + file.stats.asConst, 0),
+      outFiles: outputs.length,
+      transforms: optionCount + patchCount + renameCount + asConstCount,
+      options: optionCount,
+      patches: patchCount,
+      renames: renameCount,
+      asConst: asConstCount,
       residuals: residuals.length,
     },
     changes,
@@ -2075,11 +2089,16 @@ function formatHuman(result: RunResult): string {
   const summary = result.report.summary;
   const lines: string[] = [];
   lines.push('adapt-arkts：扫描 ' + summary.filesScanned + ' 文件 → ' + result.outDir);
-  lines.push(
-    '变换：options=' + summary.options + ' patches=' + summary.patches +
-      ' renames=' + summary.renames + ' asConst=' + summary.asConst,
-  );
-  lines.push('改动：' + summary.filesChanged + ' 文件');
+  if (summary.transforms === 0) {
+    // 只有输出、没有变换：不能写成「改动 N 文件」，否则会被读成「改了 N 处」。
+    lines.push('无变换，仅输出 ' + summary.outFiles + ' 个文件');
+  } else {
+    lines.push(
+      '变换：' + summary.transforms + ' 处（options=' + summary.options + ' patches=' + summary.patches +
+        ' renames=' + summary.renames + ' asConst=' + summary.asConst + '），涉及 ' + summary.filesChanged + ' 个文件',
+    );
+    lines.push('输出：' + summary.outFiles + ' 个文件');
+  }
   const rewrites = result.report.importTypeRewrites;
   if (rewrites.length > 0) {
     lines.push('import type：' + rewrites.length + ' 处（' +
@@ -2092,7 +2111,7 @@ function formatHuman(result: RunResult): string {
   }
   if (summary.residuals > 20) lines.push('  ...（其余见 --report）');
   if (summary.residuals === 0) lines.push('门禁：无残留');
-  lines.push('下一步：残留按 rules/arkts-restrictions.md 人工处理；src 未改动。');
+  lines.push('下一步：残留按 rules/arkts-restrictions.md 人工处理；src 保持不变（--src 只读）。');
   return lines.join('\n');
 }
 

@@ -11,8 +11,9 @@
  *
  * 退出码：0 = 无 FAIL（WARN 允许）；1 = 有 FAIL；2 = 用法错误。
  */
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 type CheckStatus = 'PASS' | 'WARN' | 'FAIL';
 
@@ -39,6 +40,8 @@ const SDK_SUBDIRS = ['ets', 'js', 'native', 'toolchains', 'previewer'];
 const HVIGOR_BIN = '@ohos/hvigor/bin/hvigor.js';
 /** OpenHarmony SDK 只认这些 deviceTypes（含 phone 会 00303060 syscap 交集为空） */
 const ALLOWED_DEVICE_TYPES = ['default', 'tablet', '2in1', 'tv', 'wearable', 'liteWearable'];
+/** JVM 工具链的最低主版本（gen-golden 与 Kotlin 编译器都要求 17+）。 */
+const JVM_MIN_MAJOR = 17;
 
 const ANCHOR_TOOLCHAIN = 'rules/pitfalls.md#构建工具链linux-无-deveco';
 const ANCHOR_RULES = 'rules/pitfalls.md';
@@ -58,6 +61,7 @@ const USAGE = [
   '  device-types  module.json5 的 deviceTypes 不含 phone，且属于 default/tablet/2in1/tv/wearable/liteWearable',
   '  ets-dir / entry-page / app-scope  标准工程目录与入口文件是否存在',
   '  node-home     NODE_HOME（默认 /usr/bin）下是否有 node',
+  '  jvm-toolchain java ≥ ' + JVM_MIN_MAJOR + ' 且 kotlinc 可用（gen-golden 依赖 kotlinc；java 不可用=FAIL，仅 kotlinc 缺失=WARN）',
   '  env-align     --sdk/--hvigor 与 OHOS_BASE_SDK_HOME/HVIGOR_HOME 是否一致',
   '  case-golden / case-actual   --case 下 golden.json / actual.json 是否存在（缺失只 WARN）',
   '',
@@ -947,6 +951,96 @@ function checkAppScope(ctx: Context): Check {
   };
 }
 
+/** 在 PATH 里找可执行文件（不依赖 shell；测试可用临时 PATH 注入假工具）。 */
+function findExecutable(name: string): string | null {
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (dir === '') continue;
+    const candidate = join(dir, name + suffix);
+    if (isFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** 跑 <tool> -version，stdout+stderr 合并返回；缺失/超时/空输出返回 null（不抛）。 */
+function toolVersionText(bin: string, args: string[]): string | null {
+  const res = spawnSync(bin, args, { encoding: 'utf8', timeout: 5000 });
+  if (res.error) return null;
+  const text = (res.stdout ?? '') + (res.stderr ?? '');
+  return text.trim() === '' ? null : text;
+}
+
+/** 从 java -version 输出取主版本（兼容 1.8 形态）。 */
+function javaMajorVersion(text: string): number | null {
+  const match = /version "?(?:1\.)?(\d+)/.exec(text);
+  return match === null ? null : Number(match[1]);
+}
+
+/** 从 kotlinc -version 输出取版本号。 */
+function kotlincVersionOf(text: string): string | null {
+  const match = /kotlinc(?:-jvm)?\s+([0-9][^\s(]*)/.exec(text);
+  return match === null ? null : match[1];
+}
+
+/**
+ * JVM 侧工具链：java（≥17）与 kotlinc。
+ * gen-golden 硬依赖系统 kotlinc（见 cli/gen-golden.ts），缺失要到 L2a golden 阶段才炸，且不在门禁里，
+ * 所以在 doctor 里显式检查：java 缺失/过低 = FAIL（JVM 侧整体不可用），仅 kotlinc 缺失 = WARN（只有 gen-golden 需要）。
+ */
+function checkJvmToolchain(): Check {
+  const id = 'jvm-toolchain';
+  const title = 'JVM 工具链';
+  const javaBin = findExecutable('java');
+  const javaText = javaBin === null ? null : toolVersionText(javaBin, ['-version']);
+  const javaMajor = javaText === null ? null : javaMajorVersion(javaText);
+  const kotlincBin = findExecutable('kotlinc');
+  const kotlincText = kotlincBin === null ? null : toolVersionText(kotlincBin, ['-version']);
+  const kotlincVersion = kotlincText === null ? null : kotlincVersionOf(kotlincText);
+  const kotlincState = kotlincBin === null
+    ? 'kotlinc 不在 PATH'
+    : kotlincText === null ? 'kotlinc 无法执行' : 'kotlinc ' + (kotlincVersion ?? '（版本未知）');
+  if (javaMajor === null) {
+    return {
+      id,
+      title,
+      status: 'FAIL',
+      message: (javaBin === null ? 'java 不在 PATH' : 'java 版本无法识别') + '；' + kotlincState +
+        '（gen-golden 需要 kotlinc）',
+      fix: '安装 JDK ' + JVM_MIN_MAJOR + '+（如 pacman -S jdk-openjdk）并确保 java 在 PATH；gen-golden 还需要 kotlinc',
+      anchor: ANCHOR_TOOLCHAIN,
+    };
+  }
+  if (javaMajor < JVM_MIN_MAJOR) {
+    return {
+      id,
+      title,
+      status: 'FAIL',
+      message: 'java ' + javaMajor + '（需要 ≥ ' + JVM_MIN_MAJOR + '）；' + kotlincState + '（gen-golden 需要 kotlinc）',
+      fix: '升级 JDK 到 ' + JVM_MIN_MAJOR + '+（如 pacman -S jdk-openjdk）；gen-golden 还需要 kotlinc',
+      anchor: ANCHOR_TOOLCHAIN,
+    };
+  }
+  if (kotlincVersion === null) {
+    return {
+      id,
+      title,
+      status: 'WARN',
+      message: 'java ' + javaMajor + '（≥' + JVM_MIN_MAJOR + '）；' + kotlincState +
+        '：gen-golden 需要 kotlinc，缺失时 L2a golden 阶段会失败',
+      fix: '安装 Kotlin 编译器（如 pacman -S kotlin）并把 kotlinc 放进 PATH',
+      anchor: ANCHOR_TOOLCHAIN,
+    };
+  }
+  return {
+    id,
+    title,
+    status: 'PASS',
+    message: 'java ' + javaMajor + '（≥' + JVM_MIN_MAJOR + '）；kotlinc ' + kotlincVersion + '（gen-golden 用）',
+    fix: null,
+    anchor: ANCHOR_TOOLCHAIN,
+  };
+}
+
 function checkNodeHome(ctx: Context): Check {
   const id = 'node-home';
   const title = 'NODE_HOME';
@@ -1212,6 +1306,7 @@ function main(): void {
     checks.push(checkAppScope(ctx));
   }
   checks.push(checkNodeHome(ctx));
+  checks.push(checkJvmToolchain());
   checks.push(checkEnvAlign(ctx));
   if (caseDir !== null) {
     checks.push(checkCaseGolden(ctx));

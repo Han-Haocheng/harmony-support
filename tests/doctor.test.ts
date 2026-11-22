@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +123,7 @@ function runDoctor(
       OHOS_BASE_SDK_HOME: '',
       HVIGOR_HOME: '',
       NODE_HOME: '',
+      PATH: defaultJvmBin(),
       ...envOverride,
     },
   });
@@ -143,6 +144,31 @@ function checkOf(report: ReportRecord, id: string): CheckRecord {
   return found;
 }
 
+
+/** 造一个假 JVM PATH：java/kotlinc 都是 shell 脚本，避免用例依赖宿主机 JVM。 */
+function makeJvmBin(javaVersion = '17.0.9', kotlinVersion: string | null = '1.9.24'): string {
+  const dir = mkdtempSync(join(tmpdir(), 'doctor-jvm-'));
+  const sh = '#!/bin/sh';
+  writeFileSync(join(dir, 'java'), [sh, 'echo "openjdk version ' + javaVersion + ' 2024-01-01" >&2', ''].join(String.fromCharCode(10)), 'utf8');
+  chmodSync(join(dir, 'java'), 0o755);
+  if (kotlinVersion !== null) {
+    writeFileSync(join(dir, 'kotlinc'), [sh, 'echo "info: kotlinc-jvm ' + kotlinVersion + ' (JRE ' + javaVersion + ')" >&2', ''].join(String.fromCharCode(10)), 'utf8');
+    chmodSync(join(dir, 'kotlinc'), 0o755);
+  }
+  return dir;
+}
+
+let cachedJvmBin: string | null = null;
+
+/** 默认 PATH 用假 JVM（java 17 + kotlinc 1.9.24），让「全 PASS」用例与宿主机工具链解耦。 */
+function defaultJvmBin(): string {
+  if (cachedJvmBin === null) {
+    cachedJvmBin = makeJvmBin();
+    const dir = cachedJvmBin;
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  }
+  return cachedJvmBin;
+}
 function humanLines(stdout: string): string[] {
   return stdout.split('\n').filter((line) => line.trim() !== '');
 }
@@ -157,7 +183,7 @@ test('假环境下全 PASS：exit 0，人类输出 ≤15 行，最终行说明�
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const lines = humanLines(res.stdout);
   assert.ok(lines.length <= 15, '人类输出应 ≤15 行，实际 ' + lines.length + ' 行');
-  assert.match(lines[lines.length - 1], /^环境: OK（PASS 13 \/ WARN 0）/);
+  assert.match(lines[lines.length - 1], /^环境: OK（PASS 14 \/ WARN 0）/);
   for (const line of lines.slice(0, -1)) {
     assert.match(line, /^(PASS|WARN|FAIL)\s{2}/, '每项一行且以状态开头：' + line);
   }
@@ -176,11 +202,11 @@ test('--json 与 --report 输出同一份结构化报告，字段稳定', (t) =>
   const fromFile = readJson(reportPath);
   assert.deepEqual(fromStdout, fromFile);
   assert.equal(fromFile.ok, true);
-  assert.deepEqual(fromFile.counts, { pass: 13, warn: 0, fail: 0 });
+  assert.deepEqual(fromFile.counts, { pass: 14, warn: 0, fail: 0 });
   assert.deepEqual(
     fromFile.checks.map((check) => check.id),
     ['sdk', 'hvigor', 'build-profile', 'sdk-version', 'runtime-os', 'device-types',
-      'ets-dir', 'entry-page', 'app-scope', 'node-home', 'env-align', 'case-golden', 'case-actual'],
+      'ets-dir', 'entry-page', 'app-scope', 'node-home', 'jvm-toolchain', 'env-align', 'case-golden', 'case-actual'],
   );
   for (const check of fromFile.checks) {
     assert.equal(check.status, 'PASS');
@@ -377,8 +403,57 @@ test('--report 单独使用也会写文件，人类输出仍只到 stdout', (t) 
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const report = readJson(reportPath);
   assert.equal(report.ok, true);
-  assert.equal(report.counts.pass, 13);
+  assert.equal(report.counts.pass, 14);
   assert.match(res.stdout, /^PASS/m);
+});
+
+// ---------------------------------------------------------------------------
+// JVM 工具链（gen-golden 依赖 kotlinc）：显式 PASS / WARN / FAIL
+// ---------------------------------------------------------------------------
+
+test('JVM 工具链：java ≥17 且 kotlinc 可用 → PASS，且报告写明 gen-golden 依赖 kotlinc', (t) => {
+  const env = makeEnv(t);
+  const res = runDoctor([...fullArgs(env), '--json'], env.root);
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as ReportRecord;
+  const jvm = checkOf(report, 'jvm-toolchain');
+  assert.equal(jvm.status, 'PASS');
+  assert.match(jvm.message, /java 17/);
+  assert.match(jvm.message, /kotlinc 1\.9\.24/);
+  assert.match(jvm.message, /gen-golden/);
+});
+
+test('JVM 工具链：kotlinc 缺失 → 显式 WARN（不阻断）且点名 gen-golden', (t) => {
+  const env = makeEnv(t);
+  const bin = makeJvmBin('17.0.9', null);
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const res = runDoctor(fullArgs(env), env.root, { PATH: bin });
+  assert.equal(res.code, 0, '仅 kotlinc 缺失是 WARN，不阻塞：' + res.stdout + res.stderr);
+  assert.match(res.stdout, /WARN\s+jvm-toolchain\s+.*kotlinc/);
+  assert.match(res.stdout, /gen-golden 需要 kotlinc/);
+  const report = JSON.parse(runDoctor([...fullArgs(env), '--json'], env.root, { PATH: bin }).stdout) as ReportRecord;
+  assert.equal(checkOf(report, 'jvm-toolchain').status, 'WARN');
+});
+
+test('JVM 工具链：java 缺失或低于 17 → FAIL、exit 1', (t) => {
+  const env = makeEnv(t);
+  const lowBin = makeJvmBin('11.0.21');
+  t.after(() => rmSync(lowBin, { recursive: true, force: true }));
+  const low = runDoctor([...fullArgs(env), '--json'], env.root, { PATH: lowBin });
+  assert.equal(low.code, 1, low.stdout + low.stderr);
+  const lowCheck = checkOf(JSON.parse(low.stdout) as ReportRecord, 'jvm-toolchain');
+  assert.equal(lowCheck.status, 'FAIL');
+  assert.match(lowCheck.message, /需要 ≥ 17/);
+
+  const noJavaBin = makeJvmBin('17.0.9');
+  rmSync(join(noJavaBin, 'java'), { force: true });
+  t.after(() => rmSync(noJavaBin, { recursive: true, force: true }));
+  const none = runDoctor([...fullArgs(env), '--json'], env.root, { PATH: noJavaBin });
+  assert.equal(none.code, 1);
+  const noneCheck = checkOf(JSON.parse(none.stdout) as ReportRecord, 'jvm-toolchain');
+  assert.equal(noneCheck.status, 'FAIL');
+  assert.match(noneCheck.message, /java 不在 PATH/);
+  assert.match(noneCheck.fix ?? '', /JDK/);
 });
 
 // ---------------------------------------------------------------------------

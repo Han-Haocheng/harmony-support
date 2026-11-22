@@ -283,11 +283,11 @@ test('src 永不被修改', () => {
   for (const [key, value] of before) assert.equal(after.get(key), value, 'src 被改动了：' + key);
 });
 
-test('报告结构：summary 只含约定的 7 个计数，changes/residuals 字段齐全', () => {
+test('报告结构：summary 含既有 7 个计数 + outFiles/transforms，changes/residuals 字段齐全', () => {
   const { report, stdoutJson } = runFixture('pairs');
   assert.deepEqual(Object.keys(report).sort(), ['changes', 'importTypeRewrites', 'residuals', 'summary']);
   assert.ok(Array.isArray(report.importTypeRewrites));
-  assert.deepEqual(Object.keys(report.summary).sort(), ['asConst', 'filesChanged', 'filesScanned', 'options', 'patches', 'renames', 'residuals']);
+  assert.deepEqual(Object.keys(report.summary).sort(), ['asConst', 'filesChanged', 'filesScanned', 'options', 'outFiles', 'patches', 'renames', 'residuals', 'transforms']);
   assert.deepEqual(stdoutJson, report, '--json 的 stdout 必须等于 --report 写出的 JSON');
 
   const changes = report.changes as Array<{ file: string; line: number; rule: string }>;
@@ -406,6 +406,34 @@ test('fixture 目录里没有受版权限制的上游源码（自造标记）', 
   assert.ok(files.size >= 20);
 });
 
+
+test('摘要措辞：区分「输出文件数」与「实际变换处数」，transforms=0 不出现「改动」', () => {
+  const plainDir = makeTempDir();
+  const plainSrc = join(plainDir, 'src');
+  mkdirSync(plainSrc, { recursive: true });
+  writeFileSync(join(plainSrc, 'plain.ts'), 'export const answer = 42;' + String.fromCharCode(10), 'utf8');
+  const plainReportPath = join(plainDir, 'report.json');
+  const plain = runCli(['--src', plainSrc, '--out', join(plainDir, 'out'), '--report', plainReportPath]);
+  assert.equal(plain.status, 0, plain.stderr);
+  const plainReport = JSON.parse(readFileSync(plainReportPath, 'utf8')) as { summary: Record<string, number> };
+  assert.equal(plainReport.summary.outFiles, 1);
+  assert.equal(plainReport.summary.transforms, 0);
+  assert.match(plain.stdout, /无变换，仅输出 1 个文件/);
+  assert.equal(plain.stdout.includes('改动'), false, '摘要不应出现「改动」：' + plain.stdout);
+
+  const pairDir = makeTempDir();
+  const pairReportPath = join(pairDir, 'report.json');
+  const pair = runCli(['--src', fixtureDir('options-basic'), '--out', join(pairDir, 'out'), '--report', pairReportPath]);
+  assert.equal(pair.status, 0, pair.stderr);
+  const pairReport = JSON.parse(readFileSync(pairReportPath, 'utf8')) as { summary: Record<string, number> };
+  const s = pairReport.summary;
+  assert.equal(s.transforms, s.options + s.patches + s.renames + s.asConst);
+  assert.ok(s.transforms > 0);
+  assert.equal(s.outFiles, s.filesScanned);
+  assert.match(pair.stdout, /变换：\d+ 处（options=\d+ patches=\d+ renames=\d+ asConst=\d+），涉及 \d+ 个文件/);
+  assert.match(pair.stdout, /输出：\d+ 个文件/);
+  assert.equal(pair.stdout.includes('改动'), false, '摘要不应出现「改动」：' + pair.stdout);
+});
 after(() => {
   while (TEMP_DIRS.length > 0) {
     const dir = TEMP_DIRS.pop();
