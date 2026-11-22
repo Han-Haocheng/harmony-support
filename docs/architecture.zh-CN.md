@@ -163,7 +163,7 @@ legado case 测量了这一差距：
 - **浮点仍是风险。** legado 转写标记了 52 个 `F32:` 点，但在合成场景中一个都没有触发。真实字体度量可能会触发它们。
 - **codemod 是词法级的，且刻意保守。** 它不改写模板字面量内部或嵌套对象类型；跨文件重命名只作用于每次使用都是类型位置的 `import type` 用法。未处理的情况会变成残留，而不是不安全的改写。
 - **`diff-gate` 不是语义证明。** 它对行级变更分类，并标记任何可能改变运行时行为的内容；这些标记必须由人复核。
-- **UI 等价不在范围内。** `ui-skeleton` 能从单个 Compose 文件生成机械的 ArkUI 骨架，但布局、手势、渲染与行为等价仍需人工改写。流水线的 fail-closed 门禁仍覆盖可产出确定性 golden 的逻辑。
+- **UI 走整页替换，不做统一生成。** UI 层改为整页模板替换：9 个实测模式（覆盖 96.1% 页面）按先组件后模板的顺序落地；`ui-skeleton` 只对单个 Compose `.kt` 生成结构骨架与 `manualPoints`，不承诺整页生成。布局、手势、渲染与行为等价仍需人工改写。
 - **hvigor 日志解析是一个兼容面。** WARN 级 `arkts-*` 的提取依赖 hvigor 的日志格式；升级时需要一起重新验证 `lint-arkts`、`reachability-probe` 与 `explain-errors`。
 - **签名是外部的。** 除非工程配置了签名，`build-hap` 产出未签名的 HAP。设备安装已用来自华为 AGC 的 debug profile 签名 HAP 验证；工具不会绕过签名。
 - **案例源码保留各自许可证。** 本仓库采用 MIT 许可证（见 [LICENSE](../LICENSE) 与 [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES)）。GPL 派生与 MIT 许可的第三方源码保留在仓库之外，从不入库。

@@ -76,7 +76,7 @@ apk2hap/（仓库目录：arkts-port）
 | 14 | cli/arkts-query.ts | SDK API / ArkTS 规则 / Android 映射本地查询 | arkts / 知识层 |
 | 15 | cli/explain-errors.ts | hvigor 日志/错误 JSON → 规则、file:line:col、修复锚点 | arkts / 知识层 |
 | 16 | cli/diff-gate.ts | 适配前后行级 diff，分类 type-only/import-path/needs-review | arkts / 知识层 |
-| 17 | cli/ui-skeleton.ts | 单 Compose 文件 → ArkUI 骨架（rules/ui-mapping.json version 5） | ui / UI 层 |
+| 17 | cli/ui-skeleton.ts | 单 Compose 文件 → ArkUI 骨架（rules/ui-mapping.json version 5）；UI 主路径是整页模板替换，见 `rules/ui-arkui-patterns.md` | ui / UI 层 |
 | 18 | cli/build-hap.ts | hvigor 构建 HAP，保留完整日志 | build / 构建设备层 |
 | 19 | cli/device-test.ts | 设备检查/安装/启动/hilog/截图 | device / 构建设备层 |
 | 20 | cli/sign-hap.ts | 本地签名 HAP，可选 install/launch/screenshot | device / 构建设备层 |

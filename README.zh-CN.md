@@ -55,7 +55,7 @@ node cli/doctor.ts --project <project> --sdk <sdk> --hvigor <hvigor>
 
 # 分诊、抽闭包、生成确定性上下文包
 node cli/analyze-coupling.ts --root <project> --lang jvm
-node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure
+node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure --closure-mode minimal
 node cli/pack-context.ts --closure out/closure --exclude Main.kt --out out/context.md
 
 # 产出并校验 golden
@@ -114,9 +114,9 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 ## 状态与边界
 
 - 需要 Node >= 22（已在 26.13.0 验证）；CLI 无运行时依赖。
-- 23 个入口（21 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试 388 项（386 通过、2 跳过）；`docs-metrics --check` 报 0 不一致。
+- 23 个入口（21 个 `cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试跑 `npm test`（条目数随套件变化，不在此写死），其中 2 项为环境跳过（缺设备/SDK）；`docs-metrics --check` 报 0 不一致。
 - JVM legado 跑通全链；JS/TS 有机制案例（`cases/js-ts`）与 3.3k 行规模化案例（`cases/js-ts-yoga`）；Dart、C/C++、Swift 只有适配器契约，未跑通真实模块；C/C++ 仅建议纯算法库。
-- 只处理能产出可运行 golden 的模块；UI 骨架生成（`ui-skeleton`）是机械的，但不承诺布局、手势与渲染等价，仍需人工。
+- 只处理能产出可运行 golden 的模块；UI 层走整页模板替换：9 个实测模式（覆盖 96.1% 页面）按先组件后模板的顺序落地。`ui-skeleton` 只对单个 Compose `.kt` 出结构骨架与 `manualPoints`，不承诺整页生成，也不承诺布局、手势与渲染等价。
 - ArkTS 侧只做编译门禁；语义等价在 TypeScript 侧证明。真机阶段验证安装、启动与界面，不验证渲染等价。
 - `build-hap` 默认产出未签名 HAP；真机安装的签名在外部完成，使用 Huawei AGC debug profile。
 - 真机证据：CMM-AL10、HarmonyOS 7、API 26；已签名 HAP 已安装、启动，并通过 `cli/device-test.ts` 验证 UI 与设置页。

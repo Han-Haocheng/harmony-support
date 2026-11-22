@@ -221,8 +221,8 @@
       "sections": {}
     },
     "ui-skeleton": {
-      "title": "UI 骨架生成（L4a）",
-      "semantics": "单文件 Compose 映射为 ArkUI 骨架，不可机械映射的点写成 manualPoints。",
+      "title": "UI 整页模板替换（L4a）",
+      "semantics": "UI 层走整页模板替换：9 个实测模式（覆盖 96.1% 页面）按先组件后模板的顺序落地；ui-skeleton 只对单个 Compose .kt 生成结构骨架与 manualPoints，不承诺整页生成。",
       "owns": [
         "src/ui/",
         "cli/ui-skeleton.ts",

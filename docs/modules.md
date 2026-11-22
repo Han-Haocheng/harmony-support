@@ -23,7 +23,7 @@
 | L3a 符号映射数据 | md 是唯一真源，JSON 是生成物并带 sourceSha256 守卫 | cli/arkts-query.ts --build/--refresh | src/arkts/arkts-query.ts:666（构造 bundle）、:688（verifyMappingSourceSha） | rules/api-mapping.md | rules/android-equivalence.json（schema 2） | 生成/查询侧哈希不一致即失败（android-mapping-stale）；消费侧只告警 |
 | L3b 符号映射消费 | 读映射，按 import/调用点匹配，落到 mapped/manual/unmapped | cli/transcribe-pack.ts | transcribe-pack.ts:458 loadMappings；:582 matchMapping；:734 detectApis；:720 classifyMapping | android-equivalence.json | editPlan.api（三档状态）+ manualPoints | 无独立门禁；unmapped 进入人工/agent 面 |
 | L3c API 查询面 | 命令行查 Android→Harmony 等价、ArkTS 规则、平台限制 | cli/arkts-query.ts | src/arkts/arkts-query.ts:1005（main）；用法 :16-17、:55-56 | rules/*.md、SDK 元数据 | 查询结果 JSON/Markdown | 查询失败按 fail() 退出 2 |
-| L4a 骨架生成 | 单文件 Compose → ArkUI 骨架，并列出人工点 | cli/ui-skeleton.ts | src/ui/ui-skeleton.ts:1141（main）；写文件 :1176-1177 | 一个 .kt/.ets 源文件 | <Name>.ets + mapping.md（manualPoints） | 无强制门禁；不承诺像素/行为等价 |
+| L4a 整页模板替换（先组件后模板） | UI 层按 9 个实测模式（覆盖 96.1% 页面）整页替换；`ui-skeleton` 只对单个 Compose `.kt` 出结构骨架与 manualPoints | `rules/ui-arkui-patterns.md`（9 模式）、`rules/ui-component-contracts.md`（Top50 组件）、cli/ui-skeleton.ts | src/ui/ui-skeleton.ts:1141（main）；写文件 :1176-1177 | 一个 .kt/.ets 源文件 + 组件契约 | 整页 ArkUI（按模式）+ 组件实现 + <Name>.ets + mapping.md（manualPoints） | 生成物须过 lint/reach/build；不承诺像素/行为等价 |
 | L4b 资源与主题 | stringResource/painterResource/theme token 的自动映射 | **无** | 只有 rules/ui-mapping.json:101 excludedRules；ui-skeleton.ts:704 / :843 / :846-847 只写 manualPoints、TODO 注释与占位常量（不猜值） | — | — | 空白 |
 | L5a 依赖与资源替换 | Gradle 依赖四档建议；Manifest/strings/colors 生成片段 | cli/dependency-advisor.ts / resource-map.ts | src/adapters/dependency-advisor.ts:1433（Status 类型 :29）；resource-map.ts:1560，写盘 :1506 | gradle 文件、Android 资源目录 | worklist.json / resource-map.json + resources 片段 | 无强制门禁 |
 | L5b 工程装配 | module.json5 / app.json5 / oh-package.json5 的完整生成 | **无完整生成器** | 只有 module.json5 片段：resource-map.ts:1515；校验侧 doctor.ts:697、:929 | 上一步片段 | module.json5 片段（非完整工程） | doctor 只校验已有工程 |
@@ -79,9 +79,9 @@
 
 ### L4 UI 适配
 
-- 职责边界：只做单文件 Compose → ArkUI 骨架生成，把不能机械映射的点写成 mapping.md 的 manualPoints。
+- 职责边界：UI 层走整页模板替换——9 个实测模式（覆盖 96.1%）按「先重写组件、再套页面模板」落地；`ui-skeleton` 只对单个 Compose .kt 生成结构骨架，把不能机械映射的点写成 mapping.md 的 manualPoints，不承诺整页生成。
 - 输入限制是硬的：一次一个 .kt 文件，--out 必须在 --src 之外；不处理跨文件组件、导航、状态提升。
-- L4a 已实现：白名单布局/控件/修饰符 + 少量 safe rules，输出 <Name>.ets 与 mapping.md，mapping 里给出未映射项与主题 token。
+- `ui-skeleton` 已实现：白名单布局/控件/修饰符 + 少量 safe rules，输出 <Name>.ets 与 mapping.md，mapping 里给出未映射项与主题 token；产物是单文件结构骨架，不承担整页模板。
 - 完成度：rules/ui-mapping.json 的 components 表 28 个键，其中 unmappedKnown 18 个（rules/ui-mapping.json:331-350），即 28 个已知组件里 18 个没有映射。
 - 文档数字：三页原型节点覆盖 53.3% → 61.1%（+7.8pp，docs/review-report.md:2054）；这只说明节点被生成，不代表像素/行为等价。
 - L4b 是空白：stringResource、painterResource、主题/token 被列进 excludedRules（rules/ui-mapping.json:101-108），代码只在 ui-skeleton.ts:704 / :843 / :846-847 写 manualPoints、TODO 注释与占位常量（不猜值），没有资源或主题生成器。

@@ -57,7 +57,7 @@ done | sort -rn
   - 运行：`node cases/<case>/harness/yoga.mjs`（Node 26 直接 import `.ts`，实测）。
 - 一行复跑：
   ```bash
-  node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json
+  node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json --closure-mode minimal
   ```
   实测：`totals {"files":2,"loc":3303,"include":2,"coupled":0}`，`unresolved: []`。
 - 实测证据：复制 2 文件 + 把 `'./enums.js'` 改成 `'./enums.ts'` 后，Node 26 跑通：root 100×50、child 40×20，**两次输出逐字节一致**；`pack-context --lang js-ts` → **7,443 B / 1,959 token**（源 104,779 B，-92.9%，签名 203）。
@@ -75,7 +75,7 @@ done | sort -rn
   - 输出：`[{ "scenario": "keys", "results": [ { "case": "c0.name", "value": "a" }, { "case": "c1.name", "value": "up" }, { "case": "c2.shift", "value": true }, ... ] }]`；只序列化稳定字段（`name/sequence/ctrl/shift/meta/source`、`state.mode/incomplete/pasteBuffer`），**不要**序列化 `_tokenizer` 内部对象。
 - 一行复跑：
   ```bash
-  node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json
+  node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json --closure-mode minimal
   ```
   实测：4 文件 / 4,108；`unresolved: buffer,node:url`（Node 内置，可接受）。
 - 实测证据：4 文件 + 4 处 `.js`→`.ts` 重写后跑通：`'a'`→a、`'\u001b[A'`→up、`'\u001b[13;2u'`→return+shift；两次输出一致；`pack-context` → **5,087 B / 1,339 token**（源 163,305 B，-96.9%，签名 133）。
@@ -158,15 +158,15 @@ node cli/analyze-coupling.ts --root /mnt/d/Project/aur-sync --lang js-ts
 node cli/analyze-coupling.ts --root /mnt/d/Project/project-flow --lang js-ts
 
 # #1 yoga：闭包 2 文件/3,303；pack-context
-node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json
+node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/native-ts/yoga-layout/index.ts --lang js-ts --json --closure-mode minimal
 node cli/pack-context.ts --closure <yoga-closure> --lang js-ts --out out/<case>/context.md --json
 
 # #2 parse-keypress：闭包 4 文件/4,108
-node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json
+node cli/extract-closure.ts --root /mnt/d/Project/dsh-TUI --entry src/ink/parse-keypress.ts --lang js-ts --json --closure-mode minimal
 
 # #3 aur-sync：现有离线测试 + 闭包 2 文件/580
 cd /mnt/d/Project/aur-sync && node tests/unit.mjs
-node cli/extract-closure.ts --root /mnt/d/Project/aur-sync --entry lib/pkgbuild.mjs --lang js-ts --json
+node cli/extract-closure.ts --root /mnt/d/Project/aur-sync --entry lib/pkgbuild.mjs --lang js-ts --json --closure-mode minimal
 
 # 确定性 demo（Node 26；闭包副本已改成 .ts 说明符）
 node --input-type=module -e "const m=await import('file://<closure>/index.ts'); const y=await m.loadYoga(); const r=y.Node.create(); r.setWidth(100); r.setHeight(50); const c=y.Node.create(); c.setWidth(40); c.setHeight(20); r.insertChild(c,0); r.calculateLayout(undefined,undefined); console.log(JSON.stringify({root:{w:r.layout.width,h:r.layout.height},child:{w:c.layout.width,h:c.layout.height}}))"

@@ -39,7 +39,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | Triage | `cli/analyze-coupling.ts` | Android source root | Auto-convertible share, verdict |
 | Boundary triage | `cli/triage-boundary.ts` | Kotlin source root | Boundary-split candidates, funnel |
 | Conversion share | `cli/assess-conversion.ts` | Source root | automated / semi / manual / non-convertible shares |
-| Closure | `cli/extract-closure.ts` | `--root`, `--entry` | Compilable closure; `coupled` boundaries |
+| Closure | `cli/extract-closure.ts` | `--root`, `--entry`, `--closure-mode` (default `minimal`) | Compilable closure; `coupled` boundaries |
 | Context pack | `cli/pack-context.ts` | Closure dir | Markdown pack: file list, signatures, `F32:` markers |
 | Golden | `cli/gen-golden.ts` | Closure / harness | `golden.json` (two identical runs) |
 
@@ -94,7 +94,7 @@ Mechanical steps are CLI calls. Of the eleven intervention points below, nine ca
 | 5 | Boundary stubs | `coupled` files plus boundary symbols | `--manual-extractions` JSON (`boundarySymbols`, `stubs`, `replacements`) | `gen-golden` compiles and writes a golden; unresolved references fail closed |
 | 6 | Residuals | `out/logs/adapt-report.json` `residuals` | Manual fix, or justified `--allow-residuals` | Re-run `adapt`; residual count 0, or the exception is recorded |
 | 7 | `needs-review` hunks | `diff` stage metrics and JSON | Human confirmation that runtime was not altered | `diff-gate` exit 0, or a reviewed `WARN` without `--strict-diff` |
-| 8 | UI skeleton | `ui-skeleton` `<Name>.ets` + `mapping.md` `manualPoints` | Rewritten interaction, theme, resource code | `lint`/`reach`/`build` clean; behavior not provable by fidelity |
+| 8 | UI page templates | 9-pattern whole-page templates + `ui-skeleton` `<Name>.ets` + `mapping.md` `manualPoints` | Rewrite components first, then apply page templates, then fill logic lines | `lint`/`reach`/`build` clean; behavior not provable by fidelity |
 | 9 | Dependencies and resources | `dependency-worklist.json` (`manual`/`none`), `resource-map.json` `manual[]` | Replacement or hand-written adapter | Build resolves; no fabricated mapping left |
 | 10 | Signing materials | AGC debug profile, keystore, cert | Signed HAP | `sign-hap` exit 0 and the artifact hash |
 | 11 | Device evidence | Installed HAP | Launch plus screenshot | `device-test` JSON: `checkOk`, `installStatus`, `launchStatus`, `screenshotStatus` |
@@ -145,7 +145,7 @@ node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 # 3. Closure and context pack
 node cli/extract-closure.ts --root <android-src> \
   --entry app/src/main/java/.../Main.kt --lang jvm \
-  --out out/closure --report out/closure.json --json
+  --out out/closure --report out/closure.json --json --closure-mode minimal
 node cli/pack-context.ts --closure out/closure --lang jvm \
   --out out/context.md --json --report out/context.json
 ```

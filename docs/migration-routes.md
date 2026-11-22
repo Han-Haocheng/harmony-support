@@ -90,7 +90,7 @@
 | 1 | route id / 定义 | **source-translate**：把源码逻辑转成本项目 TS，再经 `adapt-arkts` 到 ArkTS；机械部分确定性改写，其余按白名单做语义转写。不迁移 UI 等价。 |
 | 2 | 适用技术栈与 UI 范式 | Android JVM（Kotlin/Java）、JS/TS 生态的纯逻辑与数据层；UI 范式不限，因为 UI 不在本路线。 |
 | 3 | 检测判据（源码 / APK） | 源码：`src/main/java` 或 `src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.9 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
-| 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md):136）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
+| 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md)）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
 | 5 | 交接方式 | null（本工具执行）：`node cli/port.ts`（L2–L6 九阶段）、`cli/adapt-arkts.ts`、`cli/transcribe-pack.ts`。 |
 | 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`src/arkts/reachability-probe.ts:17`）。 |
 | 7 | 能力边界 limits | ① 不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（[manual-reduction](manual-reduction.md):153）；② 不保证跨文件类型语义自动闭合（[positioning](positioning.md):61），靠 residual 人工；③ 只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（[js-ts-candidates](js-ts-candidates.md):151）；④ N 类（Rhino/JNI/Cronet/libarchive）不进本路线（[manual-reduction](manual-reduction.md) §1：65 文件 / 10,263 行 / 2.54%）；⑤ 可机械化率按行 3.7%（A 类 588/15,798 行，100 槽）、需语义 80.3%（12,680/15,798 行）：**分母是闭包内 agent 可写行（15,798 行）**，本轮实测，脚本在 `out/verify/`（未入库）；与 manual-reduction §1 的 A 类 6.82%（分母全仓 404,343 行）不可直接比较。 |
@@ -296,7 +296,7 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | [docs/workflow.md](workflow.md):93,107–108 | self | source-translate 的验收与残留口径 | 读原文 |
 | [docs/tools.md](tools.md):35 | self | adapt-arkts 退出码 0/1/2/3 | 读原文 |
 | [src/orchestration/port.ts](../src/orchestration/port.ts):89 | self | port 退出码 0/1/2 | 读原文 |
-| [skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md):136 | self | gen-golden exit 4 = 缺 harness | 读原文 |
+| [skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md) | self | gen-golden exit 4 = 缺 harness（读原文，不带行号） | 读原文 |
 | [docs/manual-reduction.md](manual-reduction.md) | self | N 类规模、UI 不自动转写 | 读原文 |
 | [docs/positioning.md](positioning.md):45,61 | self | fail-closed、跨文件类型不保证 | 读原文 |
 | [docs/js-ts-candidates.md](js-ts-candidates.md):151 | self | legado web 95.4% 建不出 golden | 读原文 |

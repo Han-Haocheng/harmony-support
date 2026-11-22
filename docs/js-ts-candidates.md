@@ -163,15 +163,15 @@ node cli/analyze-coupling.ts --root /mnt/d/Project/legado-with-MD3/modules/web/s
 test -f /mnt/d/Project/legado-with-MD3/modules/web/src/utils/chapterProgress.ts
 node --input-type=module -e "const m=await import('file:///mnt/d/Project/legado-with-MD3/modules/web/src/utils/chapterProgress.ts');console.log(m.paragraphAtPosition([{start:0,endExclusive:7},{start:7,endExclusive:12}],2))"
 # 闭包试跑（现行 extract-closure 已支持 --lang js-ts；chapterProgress → 1 文件/9 行）
-node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/chapterProgress.ts --lang js-ts
+node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/chapterProgress.ts --lang js-ts --closure-mode minimal
 
 # #2 souce.ts（75 行）：存在 + 闭包试跑（现行：3 文件 + @vueuse/shared external）
 test -f /mnt/d/Project/legado-with-MD3/modules/web/src/utils/souce.ts
-node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/souce.ts --lang js-ts
+node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/souce.ts --lang js-ts --closure-mode minimal
 
 # #3 utils.ts（55 行）：存在 + 闭包试跑（现行：包含 utils.ts + 依赖）
 test -f /mnt/d/Project/legado-with-MD3/modules/web/src/utils/utils.ts
-node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/utils.ts --lang js-ts
+node cli/extract-closure.ts --root /mnt/d/Project/legado-with-MD3/modules/web --entry src/utils/utils.ts --lang js-ts --closure-mode minimal
 
 # 现状证据（2026-11-09 收口）：extract-closure/pack-context/gen-golden 均已支持 --lang js-ts；pack-context 命令如下
 node cli/pack-context.ts --closure /mnt/d/Project/legado-with-MD3/modules/web/src/utils --lang js-ts

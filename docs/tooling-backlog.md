@@ -262,7 +262,7 @@ node cli/doctor.ts --project <harmony> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HV
 node cli/analyze-coupling.ts --root /mnt/d/Project/legado-with-MD3 --lang jvm   # 2108 / 404,343 / 13.1%
 
 # 2) 闭包 → 上下文包（实测 21,244 B / 5,591 token）
-node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure --report out/closure.json
+node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure --report out/closure.json --closure-mode minimal
 node cli/pack-context.ts --closure out/closure --exclude Main.kt --out out/context.md --json
 
 # 3) 保真门禁（62/62）；缺场景必须 FAIL

@@ -30,7 +30,7 @@
 | `cli/verify-fidelity.ts` | 保真度门禁 | legado 案例 **100%（62/62 页）**；缺场景 MISSING 算 FAIL；0 可比项 → N/A/NO_ITEMS，不再误报 0%；NO_ITEMS 且场景全等 → PASS |
 | `cli/adapt-arkts.ts` | ArkTS 机械适配 codemod | legado：43 Options / 41 Patch / 9 as const / 9 对改名；残留 8 条硬错误（4 个人工点）；规则 3 只改类型位置 |
 | `cli/arkts-fix.ts` | 对 adapt-arkts 产物做两类高置信机械修复（as-const-object→enum、object-type-alias→interface） | yoga 136→12（22 处变换，-91.2%）；legado 0 命中；tests/arkts-fix.test.ts 9/9 |
-| `cli/ui-skeleton.ts` | 从单个 Compose .kt 生成 ArkTS/ArkUI 骨架（可注入 Harmony 工程副本） | About/List/Form 三页 smoke 节点覆盖 61.1%；build + probe 0/0；tests/ui-skeleton.test.ts 17/17；只生成骨架，不承诺等价 |
+| `cli/ui-skeleton.ts` | UI 主路径是整页模板替换：9 个实测模式（覆盖 96.1%）先组件后模板；本工具只对单个 Compose .kt 生成 ArkTS/ArkUI 骨架与 `manualPoints`（可注入 Harmony 工程副本） | About/List/Form 三页 smoke 节点覆盖 61.1%；build + probe 0/0；tests/ui-skeleton.test.ts 17/17；不承诺整页生成或等价 |
 | `cli/diff-gate.ts` | 适配只动类型层告警 | codemod 产物 0 needs-review；人工适配抓到 2 处运行时改动（exit 3） |
 | `cli/explain-errors.ts` | 错误 → file:line + 源码 + 修法锚点 | 178 条基线：177 条定位，file="?" 单列 |
 | `cli/lint-arkts.ts` | 常规编译门禁 | 干净工程 0 错误；WARN 级 arkts-* 计入；默认 clean（连续两次注入用例均 FAIL，修复前第二次假 PASS） |

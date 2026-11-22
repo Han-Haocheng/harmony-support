@@ -39,7 +39,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | 分诊 | `cli/analyze-coupling.ts` | Android 源码根 | 可自动转写占比、结论 |
 | 边界分诊 | `cli/triage-boundary.ts` | Kotlin 源码根 | 边界拆分候选、漏斗计数 |
 | 转换占比 | `cli/assess-conversion.ts` | 源码根 | automated / semi / manual / non-convertible 四类占比 |
-| 闭包 | `cli/extract-closure.ts` | `--root`、`--entry` | 可编译闭包、`coupled` 边界 |
+| 闭包 | `cli/extract-closure.ts` | `--root`、`--entry`、`--closure-mode`（默认 `minimal`） | 可编译闭包、`coupled` 边界 |
 | 上下文包 | `cli/pack-context.ts` | 闭包目录 | Markdown 包：文件清单、签名索引、`F32:` 标记 |
 | 基准 | `cli/gen-golden.ts` | 闭包 / harness | `golden.json`（两次运行一致） |
 
@@ -94,7 +94,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | 5 | boundary 打桩 | `coupled` 文件与边界符号 | `--manual-extractions` JSON（`boundarySymbols`、`stubs`、`replacements`） | `gen-golden` 能编译并写出 golden；未解析引用会 fail-closed |
 | 6 | 残留裁决 | `out/logs/adapt-report.json` 的 `residuals` | 手工修掉，或有理由的 `--allow-residuals` | 重跑 `adapt`；残留为 0，或例外已记录 |
 | 7 | `needs-review` 变更块 | `diff` 阶段 metrics 与 JSON | 人工确认运行时未被改动 | `diff-gate` exit 0，或经复核的 `WARN` 且不加 `--strict-diff` |
-| 8 | UI 骨架 | `ui-skeleton` 的 `<Name>.ets` 与 `mapping.md` 的 `manualPoints` | 重写交互、主题、资源相关代码 | `lint`/`reach`/`build` 全绿；行为等价不由保真度证明 |
+| 8 | UI 整页模板 | 9 模式整页模板 + `ui-skeleton` 的 `<Name>.ets` 与 `mapping.md` 的 `manualPoints` | 先重写组件，再套页面模板，最后补齐逻辑行 | `lint`/`reach`/`build` 全绿；行为等价不由保真度证明 |
 | 9 | 依赖与资源替换 | `dependency-worklist.json` 的 `manual`/`none`、`resource-map.json` 的 `manual[]` | 替换或手写适配层 | 构建能解析；不留下伪造映射 |
 | 10 | 签名材料 | AGC 调试 profile、keystore、证书 | 已签名 HAP | `sign-hap` exit 0 与产物哈希 |
 | 11 | 设备证据 | 已安装的 HAP | 启动成功与截图 | `device-test` JSON 的 `checkOk`、`installStatus`、`launchStatus`、`screenshotStatus` |
@@ -145,7 +145,7 @@ node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 # 3. 抽闭包与上下文包
 node cli/extract-closure.ts --root <android-src> \
   --entry app/src/main/java/.../Main.kt --lang jvm \
-  --out out/closure --report out/closure.json --json
+  --out out/closure --report out/closure.json --json --closure-mode minimal
 node cli/pack-context.ts --closure out/closure --lang jvm \
   --out out/context.md --json --report out/context.json
 ```

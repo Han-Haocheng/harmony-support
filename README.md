@@ -54,7 +54,7 @@ node cli/doctor.ts --project <project> --sdk <sdk> --hvigor <hvigor>
 
 # Triage, closure, and a deterministic context pack
 node cli/analyze-coupling.ts --root <project> --lang jvm
-node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure
+node cli/extract-closure.ts --root <project> --entry <entry.kt> --out out/closure --closure-mode minimal
 node cli/pack-context.ts --closure out/closure --exclude Main.kt --out out/context.md
 
 # Produce and verify the golden baseline
@@ -113,9 +113,9 @@ The case READMEs under [cases/](cases/) are Chinese-only; the table above is the
 ## Status and boundaries
 
 - Node >= 22 is required (validated on 26.13.0); the CLIs have no runtime dependencies.
-- 23 entrypoints (21 `cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: 388 tests, 386 passing, 2 skipped. `docs-metrics --check` reports 0 mismatches.
+- 23 entrypoints (21 `cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: run `npm test` (the count changes with the suite and is not pinned here); 2 environment skips (missing device/SDK). `docs-metrics --check` reports 0 mismatches.
 - The JVM legado case exercises the full chain end to end. JS/TS is validated at mechanism scale (`cases/js-ts`) and at 3.3k-line scale (`cases/js-ts-yoga`). Dart, C/C++, and Swift have adapter contracts but no end-to-end module validation; C/C++ is restricted to pure algorithm libraries.
-- Only modules that can produce a runnable golden baseline are in scope. UI skeleton generation (`ui-skeleton`) is mechanical, but layout, gesture, and rendering equivalence are not claimed and remain manual.
+- Only modules that can produce a runnable golden baseline are in scope. UI is replaced page-by-page: 9 measured patterns (covering 96.1% of pages) are applied component-first, template-second. `ui-skeleton` only emits a structural skeleton plus `manualPoints` for one Compose `.kt`; whole-page generation and layout/gesture/rendering equivalence are not claimed.
 - ArkTS behavior is compile-gated on the ArkTS side; semantic equivalence is proven on the TypeScript side. The device stage verifies installation, launch, and screens on a real device, not rendering equivalence.
 - `build-hap` produces an unsigned HAP unless the project has its own signing configuration. Signing for device installation is external and uses a Huawei AGC debug profile.
 - Device evidence: CMM-AL10, HarmonyOS 7, API 26; a signed HAP was installed, launched, and its UI and settings screens were verified through `cli/device-test.ts`.
