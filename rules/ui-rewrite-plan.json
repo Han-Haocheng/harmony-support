@@ -2894,15 +2894,23 @@
   ],
   "executionOrder": [
     {
-      "phase": 1,
-      "scope": "231 个页面级 Composable + 50 个高复用可视组件（已剔除 5 个非可视误收并补位 5 个）",
-      "functions": 281,
-      "lines": 36701,
-      "sharePct": 22.2,
-      "why": "页面是调用图根、难度集中；组件同批可吃掉 4,211 个调用点，否则会内联成约 4.2–6.3 万行重复代码。"
+      "phase": "1a",
+      "scope": "Top 50 高复用可视组件（已剔除 5 个非可视误收并补位 5 个）",
+      "functions": 50,
+      "lines": 4120,
+      "sharePct": 2.5,
+      "why": "页面 56.9% 的行是调用这些组件，组件不定页面无法落地；Top50 承接 4,211 个调用点，先落组件才不会在页面骨架里内联实现。"
     },
     {
-      "phase": 2,
+      "phase": "1b",
+      "scope": "231 个页面级 Composable 套 9 个结构模板（覆盖 222 页 / 96.1%）",
+      "functions": 231,
+      "lines": 32581,
+      "sharePct": 19.8,
+      "why": "模板只提供框架与槽位（约 25.6%），逻辑行仍需人写；组件落地后页面才有稳定槽位。"
+    },
+    {
+      "phase": "2",
       "scope": "152 个中频组件 + 75 个非 Top50 高复用组件",
       "functions": 227,
       "lines": 16172,
@@ -2910,12 +2918,22 @@
       "why": "剩余公共契约；页面壳与 Top50 稳定后成批转，改一次即可覆盖全部引用点。"
     },
     {
-      "phase": 3,
+      "phase": "3",
       "scope": "756 个叶子/一次性组件，随所属页面就地转写",
       "functions": 756,
       "lines": 52444,
       "sharePct": 31.8,
       "why": "75.5% 只服务本文件，页面未定时独立重写等于在流沙上打草稿，返工面最大。"
     }
-  ]
+  ],
+  "pageStructure": {
+    "patterns": 9,
+    "mechanical": 7,
+    "coveragePages": 222,
+    "coveragePct": 96.1,
+    "uncoveredPages": 9,
+    "customCallSharePct": 56.9,
+    "templateMaxCoveragePct": 43.1,
+    "templateGeneratedPct": 25.6
+  }
 }

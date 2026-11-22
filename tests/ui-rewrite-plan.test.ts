@@ -104,11 +104,18 @@ test('topComponents：恰好 50 条、refs 降序且均 ≥5、名称唯一、�
   for (const name of nonVisual) assert.ok(!seen.has(name), '非可视误收项回流：' + name);
 });
 
-test('executionOrder：三个阶段、phase 递增、行数合计不超过函数体总量', () => {
+test('executionOrder：四段 1a/1b/2/3、组件先行、行数合计不超过函数体总量', () => {
   const exec = raw.executionOrder as Array<Record<string, any>>;
   assert.ok(Array.isArray(exec));
-  assert.equal(exec.length, 3);
-  assert.deepEqual(exec.map((e) => e.phase), [1, 2, 3]);
+  assert.equal(exec.length, 4);
+  assert.deepEqual(exec.map((e) => e.phase), ['1a', '1b', '2', '3']);
+  const indexOf = (phase: string) => exec.findIndex((e) => e.phase === phase);
+  assert.ok(indexOf('1a') < indexOf('1b'), 'phase1a（组件）必须排在 phase1b（页面套模板）之前');
+  const phase1a = exec[indexOf('1a')];
+  const phase1b = exec[indexOf('1b')];
+  assert.equal(phase1a.lines, 4120, 'phase1a 必须是 Top50 组件的 4,120 行');
+  assert.equal(phase1b.lines, 32581, 'phase1b 必须是页面的 32,581 行');
+  assert.equal(phase1a.lines + phase1b.lines, 36701, '拆分前后 phase1 总量必须不变');
   let sum = 0;
   for (const e of exec) {
     assert.ok(typeof e.scope === 'string' && e.scope.trim().length > 0, 'phase ' + e.phase + ' scope 为空');
@@ -118,5 +125,28 @@ test('executionOrder：三个阶段、phase 递增、行数合计不超过函数
     assert.ok(typeof e.why === 'string' && e.why.trim().length > 0, 'phase ' + e.phase + ' why 为空');
     sum += e.lines;
   }
-  assert.ok(sum <= TOTAL_LINES, '三阶段行数合计超出：' + sum);
+  assert.ok(sum <= TOTAL_LINES, '阶段行数合计超出：' + sum);
+});
+
+test('pageStructure：聚类实测八项齐全、数值合法且与页面覆盖自洽', () => {
+  const ps = raw.pageStructure as Record<string, any>;
+  assert.ok(ps && typeof ps === 'object', '缺少 pageStructure');
+  const expect: Record<string, number> = {
+    patterns: 9,
+    mechanical: 7,
+    coveragePages: 222,
+    coveragePct: 96.1,
+    uncoveredPages: 9,
+    customCallSharePct: 56.9,
+    templateMaxCoveragePct: 43.1,
+    templateGeneratedPct: 25.6,
+  };
+  for (const [key, value] of Object.entries(expect)) {
+    assert.equal(ps[key], value, 'pageStructure.' + key + ' 应为 ' + value);
+  }
+  const pages = raw.pages as Array<Record<string, any>>;
+  assert.equal(ps.coveragePages + ps.uncoveredPages, pages.length, '覆盖页 + 未覆盖页必须等于页面总数');
+  assert.ok(ps.mechanical < ps.patterns, '机械模板数必须少于模板总数');
+  assert.ok(ps.templateGeneratedPct < ps.templateMaxCoveragePct, '模板真正生成比例必须低于其理论上限');
+  assert.ok(ps.customCallSharePct + ps.templateMaxCoveragePct > 99.9, '自定义占比与模板上限应互补（100%）');
 });
