@@ -233,6 +233,10 @@
 | 9 | 最后核实日期 + 依据链接 | 2026-11-21；[migration-route](contracts/migration-route.md) §2.4、[gate-exit-codes](contracts/gate-exit-codes.md)、[positioning](positioning.md):45、本文件 §2 规则 C。 |
 | 10 | 未验证项 | ① 加固特征与厂商的对应关系未核验；② "无源码即不可恢复"是政策判断，不是技术定理；③ 与 moduleRoutes 混用时的报告格式未定义；④ "已判定但不可迁移"的证据门槛未量化。 |
 
+> **职责边界（2026-11-22 用户裁定）**：纯 APK（无源码）在本工具内的终局是 `cannot-recover`——本工具不内置 dex/arsc/manifest 反编译，只做指纹判定与原因说明。
+> 外部处置：先用外部反编译工具（如 REA / reverse-engineer-anything MCP）把 APK 还原成源码树，再以 `--root` 回到源码路线（source-translate 等）。
+> 本项目不承诺反编译质量，也不承担许可证、混淆、加固的合法性审查；这些均需外部工具与人处理。
+
 ## 6. 校验清单（缺一项即不合格）
 
 | # | 检查 | 通过条件 |

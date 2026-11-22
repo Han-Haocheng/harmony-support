@@ -287,3 +287,7 @@ node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-M
 ---
 
 **给 Lead 的一句话**：18 个入口全部已验收、命令序列可跑；端到端回归、MCP、js-ts 规模化（cases/js-ts-yoga 3,303 行）已完成；剩余是真机阅读流程/性能验证与其它语言。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
+
+## 11. 待评估候选（2026-11-22）
+
+- 属性级映射（783 条）：来自 HomeTrans(MIT) 的 Compose 属性映射表，尚未评估是否并入 `rules/ui-mapping.json`（本次只登记 4 条候选组件目标与 1 条 AppModalBottomSheet 冲突，见 `rules/ui-mapping.json` 的 `candidateTargets`）。来源 HomeTrans(MIT)。
