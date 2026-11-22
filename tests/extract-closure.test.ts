@@ -226,9 +226,13 @@ test('countLines：与 wc -l 对齐', () => {
   assert.equal(countLines('a\nb\n'), 2);
 });
 
-test('--help：退出码 0，包含用法与全部分类说明', () => {
+test('--help：退出码 0，第一行写明默认口径与放大代价，包含用法与全部分类说明', () => {
   const result = runCli(['--help']);
   assert.equal(result.status, 0);
+  const firstLine = result.stdout.split('\n')[0];
+  assert.ok(firstLine.includes('默认 minimal'), '第一行必须写明默认口径：' + firstLine);
+  assert.ok(result.stdout.includes('规模可能大一个数量级'), '必须提醒 package-complete 的规模代价');
+  assert.ok(result.stdout.includes('越过 coupled/test 边界'), '必须说明 full 的边界展开');
   assert.ok(result.stdout.includes('用法'));
   assert.ok(result.stdout.includes('--no-package-complete'));
   assert.ok(result.stdout.includes('include'));
@@ -326,8 +330,19 @@ test('unresolved：外部依赖记 external，缺失内部符号记 internal，�
   }
 });
 
-test('默认 package 补全：纳入同 package 纯逻辑 peer，但不碰未被引用的耦合文件', () => {
-  const report = reportOf(KOTLIN_ROOT, KOTLIN_ENTRY);
+test('默认口径 minimal：不补同 package peer；显式 package-complete 才补全且不碰未被引用的耦合文件', () => {
+  const defaulted = reportOf(KOTLIN_ROOT, KOTLIN_ENTRY);
+  assert.equal(defaulted.closureMode, 'minimal');
+  assert.equal(defaulted.packageComplete, false);
+  assert.equal(defaulted.minimalClosure, true);
+  const defaultInclude = pathsOf(defaulted, 'include');
+  assert.equal(defaultInclude.length, 7);
+  assert.equal(defaultInclude.includes('src/main/java/com/acme/app/Stale.kt'), false);
+  assert.equal(defaultInclude.includes('src/main/java/com/acme/app/model/UnusedModel.kt'), false);
+  assert.equal(defaulted.files.some((file) => file.path.endsWith('UnusedPlatform.kt')), false);
+
+  const report = reportOf(KOTLIN_ROOT, KOTLIN_ENTRY, ['--closure-mode', 'package-complete']);
+  assert.equal(report.closureMode, 'package-complete');
   assert.equal(report.packageComplete, true);
   const include = pathsOf(report, 'include');
   assert.ok(include.includes('src/main/java/com/acme/app/Stale.kt'));
@@ -343,7 +358,9 @@ test('默认 package 补全：纳入同 package 纯逻辑 peer，但不碰未被
 test('--out：只复制 include 文件，保持原相对路径且内容不变', () => {
   withTempDir((dir) => {
     const outDir = join(dir, 'src');
-    const result = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--out', outDir, '--json']);
+    // 复制 include 的行为与口径无关：这里显式用 package-complete 保留 9 文件的断言
+    const result = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY,
+      '--closure-mode', 'package-complete', '--out', outDir, '--json']);
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout) as Report;
     const include = pathsOf(report, 'include');
@@ -497,7 +514,9 @@ test('--allow-out-in-root：放行非安全子目录，但已有源码文件的�
 test('--out 清理受管目录：删旧产物、保留用户文件；没有清单的目录不动任何文件', () => {
   withTempDir((dir) => {
     const outDir = join(dir, 'src');
-    const first = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--out', outDir]);
+    // 先用显式 package-complete 写出 9 个 include（含同包 peer），再用默认 minimal 验证清理
+    const first = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY,
+      '--closure-mode', 'package-complete', '--out', outDir]);
     assert.equal(first.status, 0, first.stderr);
     const manifestPath = join(outDir, '.extract-closure-manifest.json');
     assert.ok(existsSync(manifestPath), '应写入受管清单');
@@ -512,9 +531,10 @@ test('--out 清理受管目录：删旧产物、保留用户文件；没有清�
     mkdirSync(join(outDir, 'user'), { recursive: true });
     writeFileSync(join(outDir, 'user/Own.kt'), 'package user\n\nclass Own\n', 'utf8');
 
-    // 第二次运行：--no-package-complete 后 Stale.kt / UnusedModel.kt 不再 include → 旧产物应被清理
-    const second = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--no-package-complete', '--out', outDir]);
+    // 第二次运行：默认 minimal 后 Stale.kt / UnusedModel.kt 不再 include → 旧产物应被清理
+    const second = runCli(['--root', KOTLIN_ROOT, '--entry', KOTLIN_ENTRY, '--out', outDir]);
     assert.equal(second.status, 0, second.stderr);
+    assert.equal(second.stderr.includes('规模通常远大于最小闭包'), false, '默认口径不应打放大口径警告');
     assert.equal(existsSync(join(outDir, 'src/main/java/com/acme/app/Stale.kt')), false, '旧产物应被清理');
     assert.equal(existsSync(join(outDir, 'src/main/java/com/acme/app/model/UnusedModel.kt')), false, '旧产物应被清理');
     assert.ok(existsSync(join(outDir, 'notes.txt')), '用户文件不能被删');
@@ -967,10 +987,25 @@ test('js-ts 别名 smoke：modules/web 真实入口（@/ 命中、alias 断链�
 const LEGADO_SRC = '/mnt/d/Project/legado-with-MD3/app/src/main/java';
 const LEGADO_READER_ENTRY = 'io/legado/app/feature/reader/core/source/ReaderLocalPresentation.kt';
 
-test('--minimal-closure：关闭 package 补全，只保留直接引用的文件', () => {
+test('默认 minimal 只留直接引用；package-complete 才纳入同 package peer（旧开关等价于默认）', () => {
   withKotlinProject(INFLATION_FIXTURE, (root) => {
     const entry = 'src/main/java/com/acme/app/Entry.kt';
-    const full = reportOf(root, entry);
+    const minimal = reportOf(root, entry);
+    assert.equal(minimal.closureMode, 'minimal');
+    assert.equal(minimal.packageComplete, false);
+    assert.equal(minimal.minimalClosure, true);
+    assert.deepEqual(pathsOf(minimal, 'include'), [
+      'src/main/java/com/acme/app/Entry.kt',
+      'src/main/java/com/acme/app/layout/Big.kt',
+      'src/main/java/com/acme/app/layout/Mode.kt',
+      'src/main/java/com/acme/app/util/Helper.kt',
+    ]);
+    assert.equal(minimal.effectiveIncludeLoc, minimal.totals.includeLoc);
+    assert.equal(minimal.stubSavedLines, 0);
+    for (const row of minimal.files) assert.equal(row.vias.includes('package-peer'), false);
+
+    const full = reportOf(root, entry, ['--closure-mode', 'package-complete']);
+    assert.equal(full.closureMode, 'package-complete');
     assert.equal(full.packageComplete, true);
     assert.equal(full.minimalClosure, false);
     assert.deepEqual(pathsOf(full, 'include'), [
@@ -980,20 +1015,14 @@ test('--minimal-closure：关闭 package 补全，只保留直接引用的文件
       'src/main/java/com/acme/app/layout/Mode.kt',
       'src/main/java/com/acme/app/util/Helper.kt',
     ]);
-
-    const minimal = reportOf(root, entry, ['--minimal-closure']);
-    assert.equal(minimal.packageComplete, false);
-    assert.equal(minimal.minimalClosure, true);
-    assert.deepEqual(pathsOf(minimal, 'include'), [
-      'src/main/java/com/acme/app/Entry.kt',
-      'src/main/java/com/acme/app/layout/Big.kt',
-      'src/main/java/com/acme/app/layout/Mode.kt',
-      'src/main/java/com/acme/app/util/Helper.kt',
-    ]);
     assert.ok(minimal.totals.includeLoc < full.totals.includeLoc);
-    assert.equal(minimal.effectiveIncludeLoc, minimal.totals.includeLoc);
-    assert.equal(minimal.stubSavedLines, 0);
-    for (const row of minimal.files) assert.equal(row.vias.includes('package-peer'), false);
+
+    // 两个旧开关都收敛到同一个默认 minimal 口径
+    for (const legacyFlag of ['--minimal-closure', '--no-package-complete']) {
+      const legacy = reportOf(root, entry, [legacyFlag]);
+      assert.equal(legacy.closureMode, 'minimal', legacyFlag + ' 应等价于默认 minimal');
+      assert.equal(legacy.closureSha256, minimal.closureSha256, legacyFlag + ' 的闭包指纹应与默认一致');
+    }
   });
 });
 
@@ -1059,45 +1088,81 @@ test('closureMode：三种口径显式枚举，files 按 path 排序，closureSh
   }
 });
 
-test('closureMode 确定性：同口径两次 --report 与 --json 逐字节一致', () => {
+test('closureMode 确定性：默认 minimal 与显式 package-complete 各自两次 --report/--json 逐字节一致', () => {
   withTempDir((dir) => {
-    const runOnce = (tag: string): { stdout: string; file: string } => {
+    const runOnce = (tag: string, extra: string[] = []): { stdout: string; file: string } => {
       const reportPath = join(dir, tag + '.json');
-      const result = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--report', reportPath, '--json']);
+      const result = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--report', reportPath, '--json', ...extra]);
       assert.equal(result.status, 0, result.stderr);
       return { stdout: result.stdout, file: readFileSync(reportPath, 'utf8') };
     };
-    const first = runOnce('first');
-    const second = runOnce('second');
-    assert.equal(first.stdout, second.stdout);
-    assert.equal(first.file, second.file);
-    const report = JSON.parse(first.file) as Report;
-    assert.equal(report.closureMode, 'package-complete');
-    assert.equal(report.closureSha256, closureDigest(MODES_ROOT, report.files));
+
+    const defaultFirst = runOnce('default-first');
+    const defaultSecond = runOnce('default-second');
+    assert.equal(defaultFirst.stdout, defaultSecond.stdout);
+    assert.equal(defaultFirst.file, defaultSecond.file);
+    const defaultReport = JSON.parse(defaultFirst.file) as Report;
+    assert.equal(defaultReport.closureMode, 'minimal');
+    assert.equal(defaultReport.closureSha256, closureDigest(MODES_ROOT, defaultReport.files));
+
+    const explicitFirst = runOnce('explicit-first', ['--closure-mode', 'package-complete']);
+    const explicitSecond = runOnce('explicit-second', ['--closure-mode', 'package-complete']);
+    assert.equal(explicitFirst.stdout, explicitSecond.stdout);
+    assert.equal(explicitFirst.file, explicitSecond.file);
+    const explicitReport = JSON.parse(explicitFirst.file) as Report;
+    assert.equal(explicitReport.closureMode, 'package-complete');
+    assert.equal(explicitReport.closureSha256, closureDigest(MODES_ROOT, explicitReport.files));
   });
 });
 
-test('--minimal-closure 与 --no-package-complete 同义：输出逐字节一致，前者打 deprecated 提示', () => {
+test('旧开关 --minimal-closure / --no-package-complete 与默认 minimal 同义，且各自打一行 deprecated 提示', () => {
+  const defaults = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--json']);
   const legacy = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--no-package-complete', '--json']);
   const deprecated = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--minimal-closure', '--json']);
   const canonical = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--closure-mode', 'minimal', '--json']);
-  assert.equal(legacy.status, 0, legacy.stderr);
-  assert.equal(deprecated.status, 0, deprecated.stderr);
-  assert.equal(canonical.status, 0, canonical.stderr);
+  for (const result of [defaults, legacy, deprecated, canonical]) assert.equal(result.status, 0, result.stderr);
 
-  assert.equal(deprecated.stdout, legacy.stdout, '两个旧开关必须同义（同一份 JSON）');
-  assert.equal(canonical.stdout, legacy.stdout, '--closure-mode minimal 应等价于旧开关');
-  assert.ok(deprecated.stderr.includes('--minimal-closure 已废弃'), deprecated.stderr);
-  assert.equal(legacy.stderr.includes('已废弃'), false);
+  assert.equal(legacy.stdout, defaults.stdout, '旧开关 --no-package-complete 必须与默认 minimal 同一份 JSON');
+  assert.equal(deprecated.stdout, defaults.stdout, '旧开关 --minimal-closure 必须与默认 minimal 同一份 JSON');
+  assert.equal(canonical.stdout, defaults.stdout, '--closure-mode minimal 应等价于默认');
+  const deprecatedLines = deprecated.stderr.split('\n').filter((line) => line.includes('已废弃'));
+  const legacyLines = legacy.stderr.split('\n').filter((line) => line.includes('已废弃'));
+  assert.equal(deprecatedLines.length, 1, '--minimal-closure 应恰好一行废弃提示：' + deprecated.stderr);
+  assert.equal(legacyLines.length, 1, '--no-package-complete 应恰好一行废弃提示：' + legacy.stderr);
+  assert.ok(deprecatedLines[0].includes('--minimal-closure 已废弃'), deprecated.stderr);
+  assert.ok(legacyLines[0].includes('--no-package-complete 已废弃'), legacy.stderr);
+  assert.equal(defaults.stderr.includes('已废弃'), false, '默认口径不得打废弃提示');
+  assert.equal(defaults.stderr.includes('警告'), false, '默认口径不得打警告');
 
-  const report = JSON.parse(canonical.stdout) as Report;
+  const report = JSON.parse(defaults.stdout) as Report;
   assert.equal(report.closureMode, 'minimal');
   assert.equal(report.packageComplete, false);
   assert.equal(report.minimalClosure, true);
 
-  const pkg = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--json']);
+  // 大闭包必须显式 opt-in，且与 minimal 不同
+  const pkg = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--closure-mode', 'package-complete', '--json']);
   assert.equal(pkg.status, 0, pkg.stderr);
-  assert.notEqual(pkg.stdout, canonical.stdout, '默认 package-complete 不得与 minimal 混同');
+  assert.notEqual(pkg.stdout, defaults.stdout, '显式 package-complete 必须与默认 minimal 不同');
+  assert.ok(pkg.stderr.includes('规模通常远大于最小闭包'), pkg.stderr);
+});
+
+test('显式选大闭包打一行警告但不阻断；默认口径无警告（package-complete / full）', () => {
+  const pkg = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--closure-mode', 'package-complete', '--json']);
+  assert.equal(pkg.status, 0, pkg.stderr);
+  const pkgLines = pkg.stderr.trim().split('\n').filter((line) => line.includes('警告'));
+  assert.equal(pkgLines.length, 1, 'package-complete 应恰好一行警告：' + pkg.stderr);
+  assert.ok(pkgLines[0].includes('package-complete 含同包补全，规模通常远大于最小闭包'), pkg.stderr);
+
+  const full = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--closure-mode', 'full', '--json']);
+  assert.equal(full.status, 0, full.stderr);
+  const fullLines = full.stderr.trim().split('\n').filter((line) => line.includes('警告'));
+  assert.equal(fullLines.length, 1, 'full 应恰好一行警告：' + full.stderr);
+  assert.ok(fullLines[0].includes('full 会越过 coupled/test 边界继续展开，规模通常远大于最小闭包'), full.stderr);
+
+  const defaults = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--json']);
+  assert.equal(defaults.status, 0, defaults.stderr);
+  assert.equal(defaults.stderr.includes('警告'), false);
+  assert.equal((JSON.parse(defaults.stdout) as Report).closureMode, 'minimal');
 });
 
 test('--closure-mode 参数校验：非法值/与旧开关冲突/js-ts 用 package-complete → exit 2', () => {
@@ -1227,16 +1292,30 @@ test('参数校验：--stub-large / --inflation-report 非法或冲突 → exit 
   });
 });
 
-test('extractClosure API：minimalClosure / stubLarge 选项生效，默认不变', () => {
+test('extractClosure API：默认 minimal；显式 package-complete / 遗留 packageComplete:true 恢复补全；stubLarge 生效', () => {
   withKotlinProject(INFLATION_FIXTURE, (root) => {
     const entry = 'src/main/java/com/acme/app/Entry.kt';
     const index = scanProject(root, 'jvm');
     const plain = extractClosure(index, entry, { root, entry });
-    assert.equal(plain.minimalClosure, false);
+    assert.equal(plain.closureMode, 'minimal');
+    assert.equal(plain.packageComplete, false);
+    assert.equal(plain.minimalClosure, true);
+    assert.equal(plain.totals.include, 4);
     assert.equal(plain.stubLarge, null);
     assert.equal(plain.effectiveIncludeLoc, plain.totals.includeLoc);
     assert.equal(plain.stubs.length, 0);
+
+    const pkg = extractClosure(index, entry, { root, entry, closureMode: 'package-complete' });
+    assert.equal(pkg.closureMode, 'package-complete');
+    assert.equal(pkg.packageComplete, true);
+    assert.equal(pkg.totals.include, 5);
+
+    const legacyTrue = extractClosure(index, entry, { root, entry, packageComplete: true });
+    assert.equal(legacyTrue.closureMode, 'package-complete');
+    assert.equal(legacyTrue.closureSha256, pkg.closureSha256);
+
     const minimal = extractClosure(index, entry, { root, entry, minimalClosure: true, stubLarge: 100 });
+    assert.equal(minimal.closureMode, 'minimal');
     assert.equal(minimal.packageComplete, false);
     assert.equal(minimal.totals.include, 4);
     assert.equal(minimal.stubs.length, 2);
@@ -1245,17 +1324,26 @@ test('extractClosure API：minimalClosure / stubLarge 选项生效，默认不�
 });
 
 test('legado reader 复现：minimal 显著缩闭包，枚举大文件可桩化（跳过缺失仓库）', { skip: !existsSync(LEGADO_SRC) }, () => {
-  const full = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--json']);
+  // 大闭包（同包补全）现在是显式 opt-in
+  const full = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--closure-mode', 'package-complete', '--json']);
   assert.equal(full.status, 0, full.stderr);
   const fullReport = JSON.parse(full.stdout) as Report;
+  assert.equal(fullReport.closureMode, 'package-complete');
   const paginator = fullReport.files.find((row) => row.path.endsWith('/layout/ReaderPaginator.kt'));
-  assert.ok(paginator, '默认闭包应包含 ReaderPaginator.kt');
+  assert.ok(paginator, 'package-complete 闭包应包含 ReaderPaginator.kt');
   assert.equal(paginator?.loc, 1075);
   assert.ok(fullReport.totals.include >= 150);
 
-  const minimal = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--minimal-closure', '--json']);
+  // 默认口径 = minimal；与显式 minimal 逐字节等价（同一份报告）
+  const defaulted = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--json']);
+  assert.equal(defaulted.status, 0, defaulted.stderr);
+  const defaultReport = JSON.parse(defaulted.stdout) as Report;
+  assert.equal(defaultReport.closureMode, 'minimal');
+  const minimal = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--closure-mode', 'minimal', '--json']);
   assert.equal(minimal.status, 0, minimal.stderr);
   const minimalReport = JSON.parse(minimal.stdout) as Report;
+  assert.equal(defaulted.stdout, minimal.stdout, '默认口径必须与显式 minimal 一致');
+  assert.equal(defaultReport.closureSha256, minimalReport.closureSha256);
   assert.equal(minimalReport.packageComplete, false);
   assert.ok(minimalReport.totals.include <= 30, 'minimal include：' + minimalReport.totals.include);
   assert.ok(minimalReport.totals.includeLoc < 6000, 'minimal includeLoc：' + minimalReport.totals.includeLoc);
@@ -1266,7 +1354,7 @@ test('legado reader 复现：minimal 显著缩闭包，枚举大文件可桩化�
 
   withTempDir((dir) => {
     const outDir = join(dir, 'out');
-    const stubbed = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--minimal-closure',
+    const stubbed = runCli(['--root', LEGADO_SRC, '--entry', LEGADO_READER_ENTRY, '--closure-mode', 'minimal',
       '--stub-large', '500', '--out', outDir, '--json']);
     assert.equal(stubbed.status, 0, stubbed.stderr);
     const stubbedReport = JSON.parse(stubbed.stdout) as Report;

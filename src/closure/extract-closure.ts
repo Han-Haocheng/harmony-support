@@ -23,14 +23,14 @@
  *   （对应 adapters/jvm.md「只用到注解的 → 去掉注解」）
  *
  * 同包引用：Kotlin/Java 同 package 的符号可以不带 import 直接用，正则穷举不可靠，
- * 所以 jvm 默认做 package 补全 —— 闭包只要碰到某个 package 的纯逻辑文件，就把该 package 其余的
- * 纯逻辑文件一并纳入，保证抽出的闭包可编译。
+ * 所以 jvm 提供 package 补全 —— 闭包只要碰到某个 package 的纯逻辑文件，就把该 package 其余的
+ * 纯逻辑文件一并纳入，保证抽出的闭包可编译；但它默认关闭（规模可能大一个数量级，见下）。
  *
  * 闭包口径（closureMode，报告里显式记录，golden 复验只认这个字段）：
- *   full             引用闭包 + package 补全 + 越过 coupled/test 边界继续展开（审计/清点用，最大）
- *   package-complete 引用闭包 + package 补全（jvm 默认；js-ts 没有同包隐式引用，不可用）
- *   minimal          严格引用闭包，不做 package 补全、不越边界（签名打包等场景用，最小）
- * 旧开关 --no-package-complete 等价于 minimal；--minimal-closure 是同义开关，已废弃（打警告）。
+ *   minimal          严格引用闭包，不做 package 补全、不越边界（默认口径）
+ *   package-complete 引用闭包 + package 补全（jvm；显式 opt-in，js-ts 没有同包隐式引用，不可用）
+ *   full             在 package-complete 之上越过 coupled/test 边界继续展开（显式 opt-in，审计/清点，最大）
+ * 旧开关 --no-package-complete / --minimal-closure 都等价于默认 minimal，均已废弃（各打一行提示）。
  *
  * 限制（诚实边界）：不做类型推断；不解析字符串字面量内的符号；Kotlin 只展开带花括号的模板表达式；
  * 不展开 "$name" 简单模板；对完全限定名（inline FQN，如 io.x.Y.z()）不做引用解析。
@@ -253,7 +253,7 @@ export interface ExtractOptions {
   root: string;
   entry: string;
   lang?: string;
-  /** 闭包口径（推荐）：full / package-complete / minimal；缺省按 lang 推导（jvm=package-complete，js-ts=minimal）。 */
+  /** 闭包口径（推荐）：minimal（缺省）/ package-complete / full；放大口径必须显式 opt-in。 */
   closureMode?: ClosureMode;
   /** 旧选项，等价于 closureMode='minimal'（closureMode 显式给出时以 closureMode 为准）。 */
   packageComplete?: boolean;
@@ -1562,7 +1562,7 @@ function sortVias(set: Set<Via>): Via[] {
   return order.filter((via) => set.has(via));
 }
 
-/** 口径推导（唯一真源）：显式 closureMode 优先；旧开关映射到 minimal；缺省 jvm=package-complete、js-ts=minimal。 */
+/** 口径推导（唯一真源）：显式 closureMode 优先；缺省一律 minimal；旧开关只能收敛到 minimal。 */
 export function resolveClosureMode(
   lang: string,
   options: Pick<ExtractOptions, 'closureMode' | 'packageComplete' | 'minimalClosure'>,
@@ -1573,8 +1573,9 @@ export function resolveClosureMode(
     }
     return options.closureMode;
   }
-  if (options.minimalClosure === true || options.packageComplete === false) return 'minimal';
-  return lang === 'jvm' ? 'package-complete' : 'minimal';
+  // 遗留 API：显式 packageComplete:true 仍表示旧的 jvm 同包补全口径（CLI 不再走这条隐式路径）
+  if (lang === 'jvm' && options.packageComplete === true) return 'package-complete';
+  return 'minimal';
 }
 
 /** 报告里的 root 规范化：绝对路径 + 解析符号链接 + posix 分隔符。 */
@@ -2042,7 +2043,8 @@ export function extractClosure(index: ProjectIndex, rawEntry: string, options: E
 // ---------------------------------------------------------------- CLI
 
 const USAGE = [
-  'extract-closure —— 从 entry 抽 JVM（Kotlin/Java）最小可编译依赖闭包（流水线 ②）',
+  'extract-closure —— 从 entry 抽引用依赖闭包（默认 minimal）；package-complete 会额外补全同 package 文件，',
+  '                   规模可能大一个数量级；full 会越过 coupled/test 边界继续展开（流水线 ②）',
   '',
   '用法：',
   '  node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]',
@@ -2064,12 +2066,13 @@ const USAGE = [
   '  --report <file>    把 JSON 报告写到文件',
   '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
   '  --closure-mode <mode>  闭包口径，报告里写 closureMode（golden 复验只认它）：',
-  '                     full=引用闭包+package 补全+越过 coupled/test 边界（审计/清点，最大）；',
-  '                     package-complete=引用闭包+package 补全（jvm 默认；js-ts 不可用）；',
-  '                     minimal=严格引用闭包（js-ts 默认）。缺省按 --lang 推导',
-  '  --no-package-complete  旧开关，等价于 --closure-mode minimal（保留兼容）',
+  '                     minimal=严格引用闭包（默认）；package-complete=引用闭包+package 补全',
+  '                     （jvm；显式 opt-in，规模可能大一个数量级）；full=在 package-complete 之上',
+  '                     越过 coupled/test 边界继续展开（显式 opt-in，审计/清点，最大）',
+  '                     显式选 package-complete/full 会打一行 stderr 警告，但不阻断',
+  '  --no-package-complete  [deprecated] 等价于默认 minimal，会打一行废弃提示（保留兼容）',
   '  --no-alias         js-ts：关闭 tsconfig paths / vite resolve.alias 解析（@/ 等别名回到 external）',
-  '  --minimal-closure  [deprecated] 与 --no-package-complete 完全同义，会打废弃警告；请改用 --closure-mode minimal',
+  '  --minimal-closure  [deprecated] 与 --no-package-complete 同义，也会打废弃提示；默认就是 minimal，可省略',
   '  --inflation-report <json|md>  输出膨胀报告：每个被拖进闭包的文件给出 loc/pulledBy/reasons/',
   '                     packageComplete/stubCandidate/top，正文是「为 symbol X 拖进 file Y，N 行」；',
   '                     与 --json 互斥（都写 stdout）',
@@ -2512,12 +2515,19 @@ export function main(): void {
   if (args.closureMode === 'package-complete' && lang !== 'jvm') {
     fail('--closure-mode package-complete 只适用于 jvm（js-ts 是路径导入，没有同包隐式引用）', 2);
   }
-  if (args.minimalClosure) {
-    console.error('extract-closure: 警告：--minimal-closure 已废弃，等价于 --no-package-complete / --closure-mode minimal；' +
-      '请改用 --closure-mode minimal');
+  // 显式放大口径要让人看得见，但不阻断（默认 minimal 才是最小闭包）
+  if (args.closureMode === 'package-complete') {
+    console.error('extract-closure: 警告：--closure-mode package-complete 含同包补全，规模通常远大于最小闭包');
+  } else if (args.closureMode === 'full') {
+    console.error('extract-closure: 警告：--closure-mode full 会越过 coupled/test 边界继续展开，规模通常远大于最小闭包');
   }
-  const closureMode: ClosureMode | undefined = args.closureMode
-    ?? ((args.packageComplete === false || args.minimalClosure) ? 'minimal' : undefined);
+  if (args.minimalClosure) {
+    console.error('extract-closure: 警告：--minimal-closure 已废弃，等价于默认 minimal；请直接省略该开关');
+  }
+  if (args.packageComplete === false) {
+    console.error('extract-closure: 警告：--no-package-complete 已废弃，等价于默认 minimal；请直接省略该开关');
+  }
+  const closureMode: ClosureMode | undefined = args.closureMode;
   const cfg = loadLangConfig(lang);
   const exts = new Set(cfg.extensions.map((item) => item.toLowerCase()));
 
@@ -2579,6 +2589,10 @@ export function main(): void {
   if (entryRow && entryRow.role === 'test') console.error('extract-closure: 提示：entry 在测试源集里，闭包角色记为 test');
   if (entryRow && entryRow.coupled) console.error('extract-closure: 提示：entry 自身命中平台耦合正则，仍会解析，平台依赖需人工处理');
 
+  if (finalReport.closureMode === 'full' && outDir !== null) {
+    console.error('extract-closure: 警告：closureMode=full 的 --out 会复制经 coupled/test 边界继承的 include' +
+      '（报告里 vias 含 boundary），产物不保证可编译；要可编译子集请用 --closure-mode package-complete 或 minimal');
+  }
   const json = JSON.stringify(finalReport, null, 2) + '\n';
   if (reportPath !== null) {
     mkdirSync(dirname(reportPath), { recursive: true });
