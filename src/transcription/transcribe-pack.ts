@@ -123,6 +123,28 @@ const ANNOTATION_IMPORT_ALLOWLIST = new Set([
   'androidx.compose.runtime.Immutable',
 ]);
 
+/**
+ * 「可移除注解」的显式标记（P0 补充）：映射/manualRules 的 note 里写明「可移除」（例如
+ * 「标注可移除：ProGuard 保活语义在 ArkTS 侧无对应，直接删 import 即可」）时，该注解 import
+ * 仍走 C1 自动删除，而不是因为「查到了映射」就退化成人工点。
+ *
+ * 为什么需要显式标记：注解 import 能否删除是注解语义（编译期无副作用）决定的，不能靠
+ * 「规则表里查不到」这个隐式条件来推断；一旦补了同名映射，隐式条件就会让自动删除失效。
+ * 已在 ANNOTATION_IMPORT_ALLOWLIST 里的注解不需要再写标记。
+ *
+ * 与 rules 侧的约定：marker 的规范前缀是「可移除：」（rules/api-mapping.md 的 manual 节正按
+ * 该前缀规范化，例如「可移除：ProGuard 保活语义在 ArkTS 侧无对应，直接删 import 即可」）；
+ * 读取侧用「包含 可移除」判断，天然兼容带前缀的写法，也兼容历史的「标注可移除：…」。
+ */
+const REMOVABLE_ANNOTATION_NOTE = '可移除';
+
+/** import 级命中能否按「编译期注解直接删 import」自动处理。 */
+function isRemovableAnnotationImport(api: ApiHit): boolean {
+  if (api.status === 'mapped') return false;
+  if (ANNOTATION_IMPORT_ALLOWLIST.has(api.api)) return true;
+  return api.status === 'manual' && api.note.includes(REMOVABLE_ANNOTATION_NOTE);
+}
+
 // ---------------------------------------------------------------- 类型
 
 interface SourceSymbol {
@@ -157,7 +179,11 @@ interface ApiHit {
   confidence: string;
   note: string;
   symbol: string | null;
-  /** mapped=可机械替换；manual=kind=none / manual-only，必须人工处理；unmapped=未收录 */
+  /**
+   * mapped=可机械替换：只有 kind=symbol|method 且 automation=measured|inferred 才成立；
+   * manual=映射存在但必须人工：kind=none、kind=architecture（只给设计方向）、automation=manual-only；
+   * unmapped=未收录。
+   */
   status: 'mapped' | 'manual' | 'unmapped';
   kind: MappingKind | null;
   automation: MappingAutomation | null;
@@ -718,9 +744,12 @@ function detectRisks(file: SourceFileModel): RiskHit[] {
 }
 
 function classifyMapping(mapping: MappingRow): { status: 'mapped' | 'manual'; harmony: string | null; note: string } {
-  const manual = mapping.kind === 'none' || mapping.automation === 'manual-only';
+  // 槽位判定不能只看「有没有映射」：kind=architecture 给的是设计方向，kind=none / manual-only
+  // 明确要求人工改写；只有 kind=symbol|method 且 automation=measured|inferred 才算可机械替换。
+  const manual = mapping.kind === 'none' || mapping.kind === 'architecture' || mapping.automation === 'manual-only';
   const notes: string[] = [];
   if (mapping.kind === 'none') notes.push('kind=none：无直接对应，需人工迁移');
+  else if (mapping.kind === 'architecture') notes.push('kind=architecture：只给设计方向，需人工改写');
   else if (mapping.automation === 'manual-only') notes.push('automation=manual-only：需人工迁移，不能按机械替换处理');
   if (mapping.deprecated) notes.push('deprecated：该映射已废弃，落地前需复核');
   if (mapping.note !== '') notes.push(mapping.note);
@@ -1546,37 +1575,51 @@ function classifyFile(file: SourceFileModel, risks: RiskHit[], apis: ApiHit[]): 
       tokenEstimate: Math.ceil((symbol.signature.length + 400) / 4),
     });
   }
-  const unmapped = apis.filter((api) => api.file === file.rel && api.status === 'unmapped');
-  if (unmapped.length > 0) {
-    const sortedUnmapped = unmapped.slice().sort((a, b) => a.line - b.line || a.api.localeCompare(b.api));
-    const annotationOnly = sortedUnmapped.every((api) => ANNOTATION_IMPORT_ALLOWLIST.has(api.api));
-    if (annotationOnly) {
-      const target = sortedUnmapped.map((api) => {
-        const annotation = api.api.split('.').pop() ?? api.api;
-        return '// 删除 import ' + api.api + '（编译期注解，无 ArkTS 对应）；同步删除源码中的 @' + annotation + ' 使用';
-      }).join('\n');
-      edit.auto.push({
-        id: 'auto-import-annotation-' + sortedUnmapped[0].line,
-        symbol: null, kind: 'imports',
-        line: sortedUnmapped[0].line,
-        lines: sortedUnmapped[sortedUnmapped.length - 1].line - sortedUnmapped[0].line + 1,
-        template: 'import-annotation',
-        target,
-      });
-    } else {
-      const lines = unmapped.map((api) => api.line).sort((a, b) => a - b);
-      edit.agent.push({
-        id: 'slot-pending', file: file.rel, symbol: 'imports', kind: 'imports',
-        line: lines[0], endLine: lines[lines.length - 1], lineCount: lines[lines.length - 1] - lines[0] + 1,
-        signature: unmapped.map((api) => api.api).join(', '),
-        risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
-        apis: unmapped.map((api) => api.api),
-        context: '未命中实测映射的平台 import（' + unmapped.length + ' 条）',
-        scaffold: null,
-        acceptance: ['lint'],
-        tokenEstimate: Math.ceil((unmapped.map((api) => api.api).join(', ').length + 300) / 4),
-      });
-    }
+  // import 级命中只认落在 import 行上的 API：方法级命中（调用行）不属于 import 槽。
+  const importLines = new Set(file.imports.map((item) => item.line));
+  const importApis = apis
+    .filter((api) => api.file === file.rel && importLines.has(api.line))
+    .sort((a, b) => a.line - b.line || a.api.localeCompare(b.api));
+  const removable = importApis.filter((api) => isRemovableAnnotationImport(api));
+  // 槽位判定看 automation/kind，不只看「有没有映射」：manual/unmapped 都必须留在人工点里，
+  // 否则补一条映射就会把人工槽「虚减」成已解决（Room 注解就是这种情况）。
+  const pending = importApis.filter((api) => api.status !== 'mapped' && !isRemovableAnnotationImport(api));
+  if (pending.length > 0) {
+    const listed = [...pending, ...removable].sort((a, b) => a.line - b.line || a.api.localeCompare(b.api));
+    const lines = listed.map((api) => api.line).sort((a, b) => a - b);
+    const manualApis = pending.filter((api) => api.status === 'manual');
+    const unmappedApis = pending.filter((api) => api.status === 'unmapped');
+    const notes: string[] = [];
+    if (manualApis.length > 0) notes.push(manualApis.length + ' 条有对应方向但需人工改写（' + manualApis.map((api) => api.api).join(', ') + '）');
+    if (unmappedApis.length > 0) notes.push(unmappedApis.length + ' 条未收录');
+    if (removable.length > 0) notes.push(removable.length + ' 条编译期注解可直接删 import');
+    // lineCount 按「实际列出的 import 行数」计，不按起止跨度：跨度会把中间的空行/注释/调用行
+    // 都算成工作量（例如 GsonExtensions L3-25 实际只有 5 行 import）。line/endLine 仍保留跨度端点。
+    edit.agent.push({
+      id: 'slot-pending', file: file.rel, symbol: 'imports', kind: 'imports',
+      line: lines[0], endLine: lines[lines.length - 1], lineCount: new Set(lines).size,
+      signature: listed.map((api) => api.api).join(', '),
+      risks: ['platform-api'], rules: ['arkts-no-any-unknown'],
+      apis: listed.map((api) => api.api),
+      context: 'import 槽需人工处理（' + notes.join('；') + '）',
+      scaffold: null,
+      acceptance: ['lint'],
+      tokenEstimate: Math.ceil((listed.map((api) => api.api).join(', ').length + 300) / 4),
+    });
+  } else if (removable.length > 0) {
+    // 全部 import 都可机械处理（映射 resolved 或编译期注解可移除）→ C1 自动删除注解 import。
+    const target = removable.map((api) => {
+      const annotation = api.api.split('.').pop() ?? api.api;
+      return '// 删除 import ' + api.api + '（编译期注解，无 ArkTS 对应）；同步删除源码中的 @' + annotation + ' 使用';
+    }).join('\n');
+    edit.auto.push({
+      id: 'auto-import-annotation-' + removable[0].line,
+      symbol: null, kind: 'imports',
+      line: removable[0].line,
+      lines: removable[removable.length - 1].line - removable[0].line + 1,
+      template: 'import-annotation',
+      target,
+    });
   }
   edit.auto.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.id.localeCompare(b.id)));
   edit.agent.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.symbol.localeCompare(b.symbol)));
@@ -1644,7 +1687,9 @@ function buildManualPoints(slots: AgentSlot[], blocked: BlockedItem[], golden: {
     points.push({
       id: 'mp-pending', kind: 'agent-slot',
       title: '转写 ' + slot.symbol + '（' + slot.file + ':' + slot.line + '-' + slot.endLine + '）',
-      detail: '只填这个槽：' + (slot.risks.length > 0 ? '风险 ' + slot.risks.join('/') : '无显式风险但含逻辑') + '；不要读整文件',
+      detail: slot.kind === 'imports'
+        ? '只填这个槽：' + slot.context + '；不要读整文件'
+        : '只填这个槽：' + (slot.risks.length > 0 ? '风险 ' + slot.risks.join('/') : '无显式风险但含逻辑') + '；不要读整文件',
       files: [slot.file], symbols: [slot.symbol], slotId: slot.id, rules: slot.rules,
       severity: slot.risks.length > 0 ? 'high' : 'medium',
     });

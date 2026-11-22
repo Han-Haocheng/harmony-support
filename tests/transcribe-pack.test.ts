@@ -823,7 +823,16 @@ test('P3-D3：高阶函数/lambda 位置的类型推断提示落到 agentSlot.co
   assert.ok(prompt.includes('ArkTS 不推断 lambda 形参类型'), 'prompt.md 必须渲染函数类型提示');
 });
 
-test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
+// 2026-11-22 第三代基线（映射表 58→131 条、规则 sha 3df14749，随 rules 侧 4 条「可移除：」注解一并生效）：
+// Gen1 363 / 15,798 / 365（映射 114 条、槽位判定尚未修）
+// Gen2 364 / 15,841 / 366 —— 变更一「槽位判定不再只看有没有映射」：kind=architecture 只给设计方向、
+//   manual-only/kind=none 必须人工，二者不再算「import 已解决」（新增 1 个 imports 槽：CastCapsuleStyle.kt
+//   的 SerializedName；architecture 命中并回已有槽）。
+// Gen3 364 / 15,758 / 366 —— 变更二「imports 槽 lineCount 由起止跨度改为实际 import 行数」：
+//   跨度虚高 83 行（BookHelp 65→10、GsonExtensions 23→5、UmdUtils 10→8 等）。
+// C1 保持 19、auto 保持 108：编译期注解（含映射 note 标「可移除：」的）继续自动删 import，不因「查到了映射」退化成人工点；
+// 新增的 Keep/StringRes/ColorInt/SuppressLint 四条不影响本闭包数字（StringRes/ColorInt/SuppressLint 零命中，Keep 仍走 C1）。
+test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 364 agentSlots 全唯一，两次运行逐字节相同', { skip: !existsSync('/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp') }, (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'arkts-b16-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
   const args = ['--closure', '/mnt/d/Project/legado-with-MD3/.refs/closure-bookhelp',
@@ -833,12 +842,12 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots
   const task = JSON.parse(first.stdout);
   assert.equal(task.summary.files, 185);
   assert.equal(task.summary.auto, 108);
-  assert.equal(task.editPlan.counts.agentSlots, 363);
+  assert.equal(task.editPlan.counts.agentSlots, 364);
   assert.equal(task.editPlan.counts.blocked, 0, 'blocked 不得增加');
-  assert.equal(task.editPlan.counts.agentLines, 15798);
-  assert.equal(task.editPlan.batch.slotIds.length, 363);
-  assert.equal(new Set(task.editPlan.batch.slotIds).size, 363, '真实闭包 slotIds 必须 363 唯一');
-  assert.equal(task.manualPoints.length, 365);
+  assert.equal(task.editPlan.counts.agentLines, 15758);
+  assert.equal(task.editPlan.batch.slotIds.length, 364);
+  assert.equal(new Set(task.editPlan.batch.slotIds).size, 364, '真实闭包 slotIds 必须 364 唯一');
+  assert.equal(task.manualPoints.length, 366);
   const templates = task.editPlan.files.flatMap((file: any) => file.auto.map((action: any) => action.template));
   assert.equal(templates.filter((name: string) => name === 'data-class').length, 47, 'C2 data-class 47 槽');
   assert.equal(templates.filter((name: string) => name === 'object-const').length, 13, 'C3 13 槽不变');
@@ -848,10 +857,10 @@ test('真实 BookHelp 闭包（185 文件）：C1/C4/C3/C2/C5 后 363 agentSlots
   const scaffolded = realSlots.filter((slot: any) => slot.scaffold !== null);
   assert.equal(scaffolded.length, 284, 'C5 bounded scaffold 284 槽（class 132 + object 56 + fun 96）');
   const nullSlots = realSlots.filter((slot: any) => slot.scaffold === null);
-  assert.equal(nullSlots.length, 79, 'imports 49 / interface 10 / enum 7 / val 13 不生成壳');
+  assert.equal(nullSlots.length, 80, 'imports 50 / interface 10 / enum 7 / val 13 不生成壳');
   const nullByKind: Record<string, number> = {};
   for (const slot of nullSlots) nullByKind[slot.kind] = (nullByKind[slot.kind] || 0) + 1;
-  assert.deepEqual(nullByKind, { imports: 49, interface: 10, enum: 7, val: 13 }, 'null 槽分布：映射扩到 58 条后 4 个 imports 槽收敛成可映射调用');
+  assert.deepEqual(nullByKind, { imports: 50, interface: 10, enum: 7, val: 13 }, 'null 槽分布：architecture/manual-only 不再算已解决后 imports 槽回到 50（新增 1 个 manual-only 槽）');
   for (const slot of scaffolded) assert.ok(slot.scaffold.includes('TODO(C5)'), slot.id);
   // P3-D3：只断言壳存在不够，非 void 的 export 壳必须有终止语句（删掉 throw/return 时本用例必须红）
   const exportShells = scaffolded.filter((slot: any) => String(slot.scaffold).startsWith('export function'));
@@ -994,6 +1003,116 @@ test('mappings：manualRules 单独登记（mappings 漏 kind=none）也进 manu
   assert.equal(provider.status, 'manual');
   assert.equal(provider.automation, 'manual-only');
   assert.equal(provider.note.includes('无直接对应'), true);
+});
+
+test('mappings：kind=architecture 只给设计方向，import 槽保留人工点（不能被算成已解决）', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/Arch.kt': [
+      'package com.acme',
+      '',
+      'import androidx.room.PrimaryKey',
+      '',
+      'class ArchRow {',
+      '    fun id(): Int = 1',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'androidx.room.PrimaryKey', harmony: 'CREATE TABLE DDL', kind: 'architecture', automation: 'inferred', note: '建表 SQL 写 ID INTEGER PRIMARY KEY', source: 'api-mapping.md#数据', deprecated: false },
+  ]));
+  const task = runWithRules(data);
+  const primaryKey = apiHit(task, 'androidx.room.PrimaryKey');
+  assert.ok(primaryKey);
+  assert.equal(primaryKey.status, 'manual', 'architecture 不得记为 mapped（只给设计方向）');
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/Arch.kt'));
+  const slot = file.agent.find((item: any) => item.kind === 'imports');
+  assert.ok(slot, 'architecture import 必须保留 imports 人工槽');
+  assert.ok(slot.apis.includes('androidx.room.PrimaryKey'));
+  assert.match(slot.context, /有对应方向但需人工改写/, '人工槽必须说明「有对应方向但需人工改写」：' + slot.context);
+  assert.ok(task.manualPoints.some((point: any) => point.slotId === slot.id), 'imports 槽必须计入 manualPoints');
+  assert.ok(!file.auto.some((action: any) => action.template === 'import-annotation'), 'architecture 不得走自动删除');
+});
+
+test('imports 槽 lineCount：按实际 import 行数计，不按起止跨度', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/Precise.kt': [
+      'package com.acme',
+      '',
+      'import androidx.annotation.Keep',
+      '',
+      '// 中间隔了注释与空行',
+      '',
+      '',
+      'import java.util.Locale',
+      '',
+      'class Precise {',
+      '    fun locale(): Locale = Locale.getDefault()',
+      '}',
+    ],
+  }, equivalenceDoc([]));
+  const task = runWithRules(data);
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/Precise.kt'));
+  const slot = file.agent.find((item: any) => item.kind === 'imports');
+  assert.ok(slot, '未收录 import 必须保留 imports 槽');
+  assert.equal(slot.apis.length, 2, '槽内应列出 Keep（可移除注解）与 Locale');
+  assert.equal(slot.line, 3);
+  assert.equal(slot.endLine, 8);
+  assert.equal(slot.lineCount, 2, 'lineCount 必须是 2 行 import，而不是 3-8 的 6 行跨度');
+  assert.equal(slot.endLine - slot.line + 1, 6, '端点仍保留跨度，便于定位');
+});
+
+test('C1 补充：映射 note 标「可移除」的编译期注解仍自动删 import（不靠「查不到映射」）', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/Ann2.kt': [
+      'package com.acme',
+      '',
+      'import androidx.annotation.Keep',
+      'import androidx.annotation.StringRes',
+      '',
+      'class Ann2 {',
+      '    fun id(): Int = 1',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'androidx.annotation.Keep', harmony: '', kind: 'none', automation: 'manual-only', note: '', source: 'api-mapping.md#无对应（manual）', deprecated: false },
+    { android: 'androidx.annotation.StringRes', harmony: '', kind: 'none', automation: 'manual-only', note: '', source: 'api-mapping.md#无对应（manual）', deprecated: false },
+  ], [
+    { android: 'androidx.annotation.Keep', reason: '可移除：ProGuard 保活语义在 ArkTS 侧无对应，直接删 import 即可', source: 'api-mapping.md#无对应（manual）' },
+    { android: 'androidx.annotation.StringRes', reason: '可移除：资源注解编译期展开，无 ArkTS 对应，直接删 import 即可', source: 'api-mapping.md#无对应（manual）' },
+  ]));
+  const task = runWithRules(data);
+  assert.equal(apiHit(task, 'androidx.annotation.Keep').status, 'manual', '映射本身仍是 manual（匹配不等于自动替换）');
+  assert.equal(apiHit(task, 'androidx.annotation.StringRes').status, 'manual');
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/Ann2.kt'));
+  const action = file.auto.find((item: any) => item.template === 'import-annotation');
+  assert.ok(action, '「可移除」注解必须走 C1 自动删除（StringRes 不在 allowlist，只能靠 note 标记命中）');
+  assert.ok(action.target.includes('androidx.annotation.Keep') && action.target.includes('androidx.annotation.StringRes'), action.target);
+  assert.ok(!file.agent.some((item: any) => item.kind === 'imports'), '纯可移除注解不应留 imports 槽');
+});
+
+test('C1 补充：manual-only 注解未标「可移除」→ 保留 imports 人工点，不自动删', (t) => {
+  const data = mappingFixture(t, {
+    'src/main/java/com/acme/EntityRow.kt': [
+      'package com.acme',
+      '',
+      'import androidx.room.Entity',
+      '',
+      'class EntityRow {',
+      '    fun id(): Int = 1',
+      '}',
+    ],
+  }, equivalenceDoc([
+    { android: 'androidx.room.Entity', harmony: '', kind: 'none', automation: 'manual-only', note: '', source: 'api-mapping.md#无对应（manual）', deprecated: false },
+  ], [
+    { android: 'androidx.room.Entity', reason: '需人工设计 DDL：实体字段类型/索引仍需人工核对', source: 'api-mapping.md#无对应（manual）' },
+  ]));
+  const task = runWithRules(data);
+  assert.equal(apiHit(task, 'androidx.room.Entity').status, 'manual');
+  const file = task.editPlan.files.find((item: any) => item.path.endsWith('/EntityRow.kt'));
+  const slot = file.agent.find((item: any) => item.kind === 'imports');
+  assert.ok(slot, '未标「可移除」的 manual-only 注解必须保留人工槽');
+  assert.ok(slot.apis.includes('androidx.room.Entity'));
+  assert.match(slot.context, /有对应方向但需人工改写/, slot.context);
+  assert.ok(!file.auto.some((action: any) => action.template === 'import-annotation'), '未标「可移除」不得自动删除');
 });
 
 test('mappings：kind=method 的方法级条目按调用形态命中', (t) => {
