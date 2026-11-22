@@ -26,6 +26,20 @@
 
 `src/main/java/Broken.kt` 没有 package 声明 → entry 无法解析，退出码 1。
 
+## modes/project
+
+三种闭包口径（`--closure-mode`）的最小夹具：
+
+| 文件 | 覆盖点 |
+|---|---|
+| `src/main/java/com/acme/modes/Entry.kt` | entry；只引用 `Local` 与耦合边界 `Bound` |
+| `src/main/java/com/acme/modes/Local.kt` | 同 package 无 import 的引用（严格闭包也纳入） |
+| `src/main/java/com/acme/modes/Peer.kt` | 同 package 内没被引用的纯逻辑 peer：minimal 不纳入，package-complete/full 纳入 |
+| `src/main/java/com/acme/modes/platform/Bound.kt` | 命中 platformPatterns 的 coupled 边界（android.os.SystemClock），且 import 了只在边界后面才可达的 `Hidden` |
+| `src/main/java/com/acme/modes/hidden/Hidden.kt` | 只能沿耦合边界到达：只有 `full` 纳入（via=boundary） |
+
+预期：`minimal` = Entry+Local（+coupled Bound）；`package-complete` = 再加 Peer；`full` = 再加 Hidden。三者 closureSha256 互不相同。
+
 ## 复跑
 
 ```bash

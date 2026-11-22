@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +72,8 @@ interface Report {
   entryPackage: string;
   root: string;
   lang: string;
+  closureMode: 'full' | 'package-complete' | 'minimal';
+  closureSha256: string;
   packageComplete: boolean;
   scannedFiles: number;
   files: ReportFile[];
@@ -991,6 +994,135 @@ test('--minimal-closure：关闭 package 补全，只保留直接引用的文件
     assert.equal(minimal.effectiveIncludeLoc, minimal.totals.includeLoc);
     assert.equal(minimal.stubSavedLines, 0);
     for (const row of minimal.files) assert.equal(row.vias.includes('package-peer'), false);
+  });
+});
+
+// ---------------------------------------------------------------- 闭包口径（closureMode）
+
+const MODES_ROOT = join(FIXTURES, 'modes/project');
+const MODES_ENTRY = 'src/main/java/com/acme/modes/Entry.kt';
+const MODES_LOCAL = 'src/main/java/com/acme/modes/Local.kt';
+const MODES_PEER = 'src/main/java/com/acme/modes/Peer.kt';
+const MODES_BOUND = 'src/main/java/com/acme/modes/platform/Bound.kt';
+const MODES_HIDDEN = 'src/main/java/com/acme/modes/hidden/Hidden.kt';
+
+/** 按报告公开的算法复算 closureSha256：path 码点升序，逐行 "path:sha256(file)\n"。 */
+function closureDigest(root: string, files: ReportFile[]): string {
+  const outer = createHash('sha256');
+  for (const row of files) {
+    const inner = createHash('sha256').update(readFileSync(join(root, row.path))).digest('hex');
+    outer.update(row.path + ':' + inner + '\n');
+  }
+  return outer.digest('hex');
+}
+
+test('closureMode：三种口径显式枚举，files 按 path 排序，closureSha256 可复算且互不相同', () => {
+  const full = reportOf(MODES_ROOT, MODES_ENTRY, ['--closure-mode', 'full']);
+  const pkg = reportOf(MODES_ROOT, MODES_ENTRY, ['--closure-mode', 'package-complete']);
+  const minimal = reportOf(MODES_ROOT, MODES_ENTRY, ['--closure-mode', 'minimal']);
+
+  assert.equal(full.closureMode, 'full');
+  assert.equal(pkg.closureMode, 'package-complete');
+  assert.equal(minimal.closureMode, 'minimal');
+  assert.equal(full.packageComplete, true);
+  assert.equal(pkg.packageComplete, true);
+  assert.equal(minimal.packageComplete, false);
+  assert.equal(minimal.minimalClosure, true);
+
+  // 口径语义：minimal 只有严格引用；package-complete 多出同包 peer；full 再越过 coupled 边界
+  assert.deepEqual(pathsOf(minimal, 'include'), [MODES_ENTRY, MODES_LOCAL]);
+  assert.deepEqual(pathsOf(minimal, 'coupled'), [MODES_BOUND]);
+  assert.deepEqual(pathsOf(pkg, 'include'), [MODES_ENTRY, MODES_LOCAL, MODES_PEER]);
+  assert.deepEqual(pathsOf(pkg, 'coupled'), [MODES_BOUND]);
+  assert.equal(pkg.files.some((row) => row.path === MODES_HIDDEN), false);
+  assert.deepEqual(pathsOf(full, 'include'), [MODES_ENTRY, MODES_LOCAL, MODES_PEER, MODES_HIDDEN]);
+  assert.deepEqual(pathsOf(full, 'coupled'), [MODES_BOUND]);
+  assert.ok(findFile(full, '/hidden/Hidden.kt').vias.includes('boundary'));
+
+  // 同一夹具三种口径 → 三个不同指纹
+  const shas = new Set([full.closureSha256, pkg.closureSha256, minimal.closureSha256]);
+  assert.equal(shas.size, 3);
+  for (const sha of shas) assert.match(sha, /^[0-9a-f]{64}$/);
+
+  // files 清单按 path 码点升序；closureSha256 用同一排序可复算
+  const paths = full.files.map((row) => row.path);
+  assert.deepEqual(paths, [...paths].sort());
+  for (const report of [full, pkg, minimal]) {
+    assert.equal(report.closureSha256, closureDigest(MODES_ROOT, report.files), 'closureSha256 应可复算：' + report.closureMode);
+  }
+
+  // entry/root 规范化：entry 是 posix 相对路径，root 是绝对路径且不含反斜杠
+  for (const report of [full, pkg, minimal]) {
+    assert.equal(report.entry, MODES_ENTRY);
+    assert.equal(report.root.includes('\\'), false);
+    assert.ok(report.root.startsWith('/') || /^[A-Za-z]:\//.test(report.root), 'root 应为绝对路径：' + report.root);
+  }
+});
+
+test('closureMode 确定性：同口径两次 --report 与 --json 逐字节一致', () => {
+  withTempDir((dir) => {
+    const runOnce = (tag: string): { stdout: string; file: string } => {
+      const reportPath = join(dir, tag + '.json');
+      const result = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--report', reportPath, '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      return { stdout: result.stdout, file: readFileSync(reportPath, 'utf8') };
+    };
+    const first = runOnce('first');
+    const second = runOnce('second');
+    assert.equal(first.stdout, second.stdout);
+    assert.equal(first.file, second.file);
+    const report = JSON.parse(first.file) as Report;
+    assert.equal(report.closureMode, 'package-complete');
+    assert.equal(report.closureSha256, closureDigest(MODES_ROOT, report.files));
+  });
+});
+
+test('--minimal-closure 与 --no-package-complete 同义：输出逐字节一致，前者打 deprecated 提示', () => {
+  const legacy = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--no-package-complete', '--json']);
+  const deprecated = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--minimal-closure', '--json']);
+  const canonical = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--closure-mode', 'minimal', '--json']);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(deprecated.status, 0, deprecated.stderr);
+  assert.equal(canonical.status, 0, canonical.stderr);
+
+  assert.equal(deprecated.stdout, legacy.stdout, '两个旧开关必须同义（同一份 JSON）');
+  assert.equal(canonical.stdout, legacy.stdout, '--closure-mode minimal 应等价于旧开关');
+  assert.ok(deprecated.stderr.includes('--minimal-closure 已废弃'), deprecated.stderr);
+  assert.equal(legacy.stderr.includes('已废弃'), false);
+
+  const report = JSON.parse(canonical.stdout) as Report;
+  assert.equal(report.closureMode, 'minimal');
+  assert.equal(report.packageComplete, false);
+  assert.equal(report.minimalClosure, true);
+
+  const pkg = runCli(['--root', MODES_ROOT, '--entry', MODES_ENTRY, '--json']);
+  assert.equal(pkg.status, 0, pkg.stderr);
+  assert.notEqual(pkg.stdout, canonical.stdout, '默认 package-complete 不得与 minimal 混同');
+});
+
+test('--closure-mode 参数校验：非法值/与旧开关冲突/js-ts 用 package-complete → exit 2', () => {
+  const base = ['--root', MODES_ROOT, '--entry', MODES_ENTRY];
+  assert.equal(runCli([...base, '--closure-mode', 'bogus']).status, 2);
+  assert.equal(runCli([...base, '--closure-mode', 'full', '--no-package-complete']).status, 2);
+  assert.equal(runCli([...base, '--closure-mode', 'full', '--minimal-closure']).status, 2);
+  assert.equal(runCli([...base, '--closure-mode']).status, 2);
+  assert.equal(runCli([...base, '--closure-mode', 'minimal', '--no-package-complete']).status, 0);
+  const js = runCli(['--root', MODES_ROOT, '--lang', 'js-ts', '--entry', MODES_ENTRY, '--closure-mode', 'package-complete']);
+  assert.equal(js.status, 2);
+  assert.ok(js.stderr.includes('只适用于 jvm'), js.stderr);
+});
+
+test('extractClosure API：closureMode 生效，遗留 packageComplete/minimalClosure 映射到 minimal', () => {
+  withKotlinProject(INFLATION_FIXTURE, (root) => {
+    const entry = 'src/main/java/com/acme/app/Entry.kt';
+    const index = scanProject(root, 'jvm');
+    const full = extractClosure(index, entry, { root, entry, closureMode: 'full' });
+    assert.equal(full.closureMode, 'full');
+    assert.equal(full.packageComplete, true);
+    const legacyMinimal = extractClosure(index, entry, { root, entry, packageComplete: false });
+    assert.equal(legacyMinimal.closureMode, 'minimal');
+    const explicitMinimal = extractClosure(index, entry, { root, entry, closureMode: 'minimal' });
+    assert.equal(explicitMinimal.closureSha256, legacyMinimal.closureSha256);
   });
 });
 

@@ -10,7 +10,7 @@
  *
  * 用法：
  *   node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]
- *        [--out <dir>] [--report <path.json>] [--json] [--no-package-complete]
+ *        [--out <dir>] [--report <path.json>] [--json] [--closure-mode <mode>]
  *   node cli/extract-closure.ts --help
  *
  * 退出码：0 成功（unresolved 非空仍为 0，但一定会报告）；1 entry 不存在/无法解析；2 参数错误。
@@ -23,13 +23,20 @@
  *   （对应 adapters/jvm.md「只用到注解的 → 去掉注解」）
  *
  * 同包引用：Kotlin/Java 同 package 的符号可以不带 import 直接用，正则穷举不可靠，
- * 所以默认做 package 补全 —— 闭包只要碰到某个 package 的纯逻辑文件，就把该 package 其余的
- * 纯逻辑文件一并纳入，保证抽出的闭包可编译。--no-package-complete 退回严格引用闭包（更小，可能缺同包符号）。
+ * 所以 jvm 默认做 package 补全 —— 闭包只要碰到某个 package 的纯逻辑文件，就把该 package 其余的
+ * 纯逻辑文件一并纳入，保证抽出的闭包可编译。
+ *
+ * 闭包口径（closureMode，报告里显式记录，golden 复验只认这个字段）：
+ *   full             引用闭包 + package 补全 + 越过 coupled/test 边界继续展开（审计/清点用，最大）
+ *   package-complete 引用闭包 + package 补全（jvm 默认；js-ts 没有同包隐式引用，不可用）
+ *   minimal          严格引用闭包，不做 package 补全、不越边界（签名打包等场景用，最小）
+ * 旧开关 --no-package-complete 等价于 minimal；--minimal-closure 是同义开关，已废弃（打警告）。
  *
  * 限制（诚实边界）：不做类型推断；不解析字符串字面量内的符号；Kotlin 只展开带花括号的模板表达式；
  * 不展开 "$name" 简单模板；对完全限定名（inline FQN，如 io.x.Y.z()）不做引用解析。
  */
-import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, copyFileSync, statSync, unlinkSync, rmdirSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync, copyFileSync, statSync, unlinkSync, rmdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve, extname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -89,7 +96,13 @@ export interface FileInfo {
   removable: RemovableImport[];
 }
 
-export type Via = 'entry' | 'import' | 'star-import' | 'same-package' | 'package-peer';
+/** via=boundary：closureMode=full 时，该文件是沿 coupled/test 边界继续展开才进入闭包的。 */
+export type Via = 'entry' | 'import' | 'star-import' | 'same-package' | 'package-peer' | 'boundary';
+
+/** 闭包口径。报告自证，不再靠开关名/布尔组合猜。 */
+export type ClosureMode = 'full' | 'package-complete' | 'minimal';
+
+export const CLOSURE_MODES: ClosureMode[] = ['full', 'package-complete', 'minimal'];
 
 export interface Dep {
   rel: string;
@@ -188,11 +201,19 @@ export interface StubRow {
 }
 
 export interface ClosureReport {
+  /** 规范化 root 相对路径（posix 分隔符、无 ./ 前缀）。 */
   entry: string;
   entryPackage: string;
+  /** 规范化绝对路径（解析符号链接、posix 分隔符）。 */
   root: string;
   lang: string;
+  /** 闭包口径（唯一真源）：full / package-complete / minimal。 */
+  closureMode: ClosureMode;
+  /** sha256(按 path 码点升序的 "path:sha256(file)\n" 拼接)；只依赖相对路径与文件内容，跨机器/跨目录可复验。 */
+  closureSha256: string;
+  /** 兼容字段：closureMode 为 full/package-complete 时为 true（js-ts 恒 false）。 */
   packageComplete: boolean;
+  /** 按 path 码点升序（localeCompare 随 locale 变，不能进可复验产物）。 */
   files: FileRow[];
   totals: {
     files: number;
@@ -213,7 +234,7 @@ export interface ClosureReport {
   aliases: AliasHit[];
   /** js-ts：实际读过的 alias 配置文件（root 相对） */
   aliasConfigs: string[];
-  /** --minimal-closure：只收直接引用（关闭 package 补全）。 */
+  /** 兼容字段：closureMode=minimal 且 lang=jvm 时为 true（旧开关回显，别用它判口径）。 */
   minimalClosure: boolean;
   /** --stub-large 阈值（null = 不生成桩）。 */
   stubLarge: number | null;
@@ -232,10 +253,13 @@ export interface ExtractOptions {
   root: string;
   entry: string;
   lang?: string;
+  /** 闭包口径（推荐）：full / package-complete / minimal；缺省按 lang 推导（jvm=package-complete，js-ts=minimal）。 */
+  closureMode?: ClosureMode;
+  /** 旧选项，等价于 closureMode='minimal'（closureMode 显式给出时以 closureMode 为准）。 */
   packageComplete?: boolean;
   /** js-ts：是否解析 tsconfig paths / vite alias（默认开；--no-alias 关闭）。 */
   aliases?: boolean;
-  /** 只收直接引用的顶层符号（关闭 package 补全），并给出 stubCandidate 标注。 */
+  /** 旧选项，等价于 closureMode='minimal'（closureMode 显式给出时以 closureMode 为准）。 */
   minimalClosure?: boolean;
   /** >n 行且仅类型/枚举引用时生成声明桩（null/缺省 = 不生成）。 */
   stubLarge?: number | null;
@@ -1534,14 +1558,49 @@ export function buildStubContent(index: ProjectIndex, rel: string, symbols: stri
 // ---------------------------------------------------------------- 闭包
 
 function sortVias(set: Set<Via>): Via[] {
-  const order: Via[] = ['entry', 'import', 'star-import', 'same-package', 'package-peer'];
+  const order: Via[] = ['entry', 'import', 'star-import', 'same-package', 'package-peer', 'boundary'];
   return order.filter((via) => set.has(via));
 }
 
-export function extractClosure(index: ProjectIndex, entryRel: string, options: ExtractOptions): ClosureReport {
-  // package 补全只对 jvm 有意义（js-ts 是路径导入，没有同包隐式引用）；--minimal-closure 强制关闭
-  const minimalClosure = options.minimalClosure === true;
-  const packageComplete = options.packageComplete !== false && !minimalClosure && index.lang === 'jvm';
+/** 口径推导（唯一真源）：显式 closureMode 优先；旧开关映射到 minimal；缺省 jvm=package-complete、js-ts=minimal。 */
+export function resolveClosureMode(
+  lang: string,
+  options: Pick<ExtractOptions, 'closureMode' | 'packageComplete' | 'minimalClosure'>,
+): ClosureMode {
+  if (options.closureMode !== undefined) {
+    if (lang !== 'jvm' && options.closureMode === 'package-complete') {
+      throw new Error('closureMode=package-complete 只适用于 jvm（js-ts 是路径导入，没有同包隐式引用）');
+    }
+    return options.closureMode;
+  }
+  if (options.minimalClosure === true || options.packageComplete === false) return 'minimal';
+  return lang === 'jvm' ? 'package-complete' : 'minimal';
+}
+
+/** 报告里的 root 规范化：绝对路径 + 解析符号链接 + posix 分隔符。 */
+function canonicalRootPath(root: string): string {
+  let abs = resolve(root);
+  try { abs = realpathSync(abs); } catch { /* 不可 realpath 时保留 resolve 结果 */ }
+  return abs.split(sep).join('/');
+}
+
+function sha256Hex(data: string | Buffer): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+/** 路径按码点排序：localeCompare 随 locale 变，不能进可复验产物。 */
+function compareRelPath(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function extractClosure(index: ProjectIndex, rawEntry: string, options: ExtractOptions): ClosureReport {
+  const closureMode = resolveClosureMode(index.lang, options);
+  // 口径 → 行为：package 补全只对 jvm 有意义；full 额外越过 coupled/test 边界
+  const packageComplete = index.lang === 'jvm' && closureMode !== 'minimal';
+  const expandBoundaries = closureMode === 'full';
+  // 兼容字段：旧 --minimal-closure / --no-package-complete 的派生回显（只对 jvm 有意义）
+  const minimalClosure = index.lang === 'jvm' && closureMode === 'minimal';
+  const entryRel = normalizeRelPath(String(rawEntry).replace(/\\/g, '/').split('/')) ?? String(rawEntry);
   const entryInfo = index.files.get(entryRel);
   if (!entryInfo) throw new Error('entry 不在工程索引里：' + entryRel + '（检查 --root 与扩展名）');
   if (!entryInfo.pkg && index.lang === 'jvm') throw new Error('无法解析 entry：缺少 package 声明 —— ' + entryRel);
@@ -1717,14 +1776,20 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
       ? 'test'
       : (info.coupled && !isEntry ? 'coupled' : 'include');
     rows.set(rel, { path: rel, loc: info.loc, role, coupled: info.coupled, pkg: info.pkg, vias: [] });
-    const descend = role === 'include' || (role === 'test' && isEntry);
+    // full：越过 coupled/test 边界继续展开；其余口径边界是不深入的 dead-end
+    const descend = role === 'include' || (role === 'test' && isEntry) || (expandBoundaries && role !== 'include');
     if (!descend) continue;
 
-    for (const item of info.removable) removableImports.push({ symbol: item.symbol, fromFile: rel, usage: item.usage });
+    if (role === 'include' || (role === 'test' && isEntry)) {
+      for (const item of info.removable) removableImports.push({ symbol: item.symbol, fromFile: rel, usage: item.usage });
+    }
+    // 从边界文件展开出来的依赖打 via=boundary，让「经耦合边界继承」在报告里可见
+    const fromBoundary = role !== 'include' && !(role === 'test' && isEntry);
     const deps = directDeps(rel, info);
     for (const dep of deps) {
       edges.push({ from: rel, to: dep.rel, via: dep.via, symbol: dep.symbol });
       addVia(dep.rel, dep.via);
+      if (fromBoundary) addVia(dep.rel, 'boundary');
       if (!visited.has(dep.rel)) queue.push(dep.rel);
     }
     if (packageComplete) {
@@ -1751,8 +1816,13 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
     }
   }
 
-  const files = [...rows.values()].sort((a, b) => a.path.localeCompare(b.path));
+  // path 用码点排序：localeCompare 随 locale 变，会破坏可复验性
+  const files = [...rows.values()].sort((a, b) => compareRelPath(a.path, b.path));
   for (const row of files) row.vias = sortVias(vias.get(row.path) ?? new Set<Via>());
+
+  // 可复验指纹：按相对路径码点升序，逐行 "path:sha256(file)\n" 拼接后整体 sha256
+  const digest = files.map((row) => row.path + ':' + sha256Hex(readFileSync(join(index.root, row.path))) + '\n').join('');
+  const closureSha256 = sha256Hex(digest);
 
   // ---- 膨胀报告：每个被拖进闭包的文件，为什么进来、多大、能不能用声明桩替代
   const pulledByMap = new Map<string, { symbol: string; fromFile: string; via: Via }[]>();
@@ -1801,6 +1871,7 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
     if (row.vias.includes('star-import')) reasons.push('star import 展开：' + symbolsOfVia('star-import').join(', '));
     if (row.vias.includes('same-package')) reasons.push('同 package 隐式引用：' + symbolsOfVia('same-package').join(', '));
     if (row.vias.includes('package-peer')) reasons.push('package 补全（同 package 下未被引用的纯逻辑 peer）');
+    if (row.vias.includes('boundary')) reasons.push('沿 coupled/test 边界继续展开（closureMode=full）');
 
     const ordered = [...decls].sort((a, b) => a.line - b.line);
     const top = ordered
@@ -1944,8 +2015,10 @@ export function extractClosure(index: ProjectIndex, entryRel: string, options: E
   return {
     entry: entryRel,
     entryPackage: entryInfo.pkg,
-    root: index.root,
+    root: canonicalRootPath(index.root),
     lang: index.lang,
+    closureMode,
+    closureSha256,
     packageComplete,
     files,
     totals,
@@ -1973,8 +2046,8 @@ const USAGE = [
   '',
   '用法：',
   '  node cli/extract-closure.ts --root <project> --entry <file.kt|.java> [--lang jvm]',
-  '       [--out <dir>] [--report <path.json>] [--json] [--no-package-complete]',
-  '       [--minimal-closure] [--inflation-report <json|md>] [--stub-large <n>]',
+  '       [--out <dir>] [--report <path.json>] [--json] [--closure-mode <full|package-complete|minimal>]',
+  '       [--inflation-report <json|md>] [--stub-large <n>]',
   '',
   '参数：',
   '  --root <dir>       必填，工程根目录（全工程扫描一次，用于建 package/import/声明索引）',
@@ -1990,9 +2063,13 @@ const USAGE = [
   '  --force            兼容旧用法：等价于 --allow-out-in-root 并打警告（仅调试）',
   '  --report <file>    把 JSON 报告写到文件',
   '  --json             把 JSON 报告打到 stdout（同时给 --report 时两者一致）',
-  '  --no-package-complete  关闭 package 补全，只保留严格引用闭包（更小，可能缺同包符号）',
+  '  --closure-mode <mode>  闭包口径，报告里写 closureMode（golden 复验只认它）：',
+  '                     full=引用闭包+package 补全+越过 coupled/test 边界（审计/清点，最大）；',
+  '                     package-complete=引用闭包+package 补全（jvm 默认；js-ts 不可用）；',
+  '                     minimal=严格引用闭包（js-ts 默认）。缺省按 --lang 推导',
+  '  --no-package-complete  旧开关，等价于 --closure-mode minimal（保留兼容）',
   '  --no-alias         js-ts：关闭 tsconfig paths / vite resolve.alias 解析（@/ 等别名回到 external）',
-  '  --minimal-closure  只收 entry 直接引用的顶层符号（强制关闭 package 补全），并标注 stubCandidate',
+  '  --minimal-closure  [deprecated] 与 --no-package-complete 完全同义，会打废弃警告；请改用 --closure-mode minimal',
   '  --inflation-report <json|md>  输出膨胀报告：每个被拖进闭包的文件给出 loc/pulledBy/reasons/',
   '                     packageComplete/stubCandidate/top，正文是「为 symbol X 拖进 file Y，N 行」；',
   '                     与 --json 互斥（都写 stdout）',
@@ -2006,7 +2083,7 @@ const USAGE = [
   '  vite 别名 @/）先按 tsconfig.json/jsconfig.json 的 baseUrl+paths、再按 vite.config 的 resolve.alias',
   '  解析（静态读配置，不 eval）；仍解析不到才归 external，alias 断链会单独标注 alias/target。',
   '  命中 adapters/languages.json#js-ts.platformPatterns → coupled boundary。',
-  '  js-ts 没有 package，报告中 entryPackage 为空，package 补全不生效。',
+  '  js-ts 没有 package，报告中 entryPackage 为空，package 补全不生效；闭包口径缺省为 minimal。',
   '',
   '分类：',
   '  include   闭包内纯逻辑文件（--out 复制这些）',
@@ -2015,13 +2092,15 @@ const USAGE = [
   '  平台 import 只用于注解（如 @Stable）或完全未使用 → 记入 removableImports，按 adapters/jvm.md 去掉即可',
   '',
   '报告 JSON：',
-  '  {entry, entryPackage, root, lang, packageComplete, scannedFiles,',
+  '  {entry, entryPackage, root, lang, closureMode, closureSha256, packageComplete, scannedFiles,',
   '   files[{path,loc,role,coupled,pkg,vias}], totals{files,loc,include,coupled,test,includeLoc,coupledLoc},',
   '   boundaries[{file,reason,evidence,patterns,symbols,declarations,neededBy}],',
   '   unresolved[{symbol,fromFile,reason,kind}], removableImports[{symbol,fromFile,usage}],',
   '   manualExtractions[{symbol,kind,declaredIn,neededBy,reason}],',
   '   aliasesEnabled, aliases[{specifier,alias,target,fromFile,source}], aliasConfigs[],',
   '   minimalClosure, stubLarge,',
+  '  closureSha256 = sha256(按 path 码点升序逐行 "path:sha256(file)\\n" 拼接)：只依赖相对路径 + 文件内容，',
+  '  不随 root 绝对路径/机器变化；同口径两次运行必须逐字节可复验。entry/root 写规范化路径。',
   '   inflation[{file,role,loc,packageComplete,reasons,pulledBy,stubCandidate,stubReason,top[]}],',
   '   stubs[{file,loc,mode,type-stub|manual,symbols,stubLoc,reason}]}',
   '  boundaries[].symbols + manualExtractions 就是「手工抽取模块」的来源映射：',
@@ -2045,6 +2124,7 @@ interface CliArgs {
   report?: string;
   json: boolean;
   packageComplete: boolean;
+  closureMode?: ClosureMode;
   force: boolean;
   allowOutInRoot: boolean;
   noAlias: boolean;
@@ -2055,7 +2135,7 @@ interface CliArgs {
 }
 
 const BOOL_FLAGS = new Set(['json', 'help', 'h', 'no-package-complete', 'no-alias', 'force', 'allow-out-in-root', 'minimal-closure']);
-const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report', 'inflation-report', 'stub-large']);
+const VALUE_FLAGS = new Set(['root', 'entry', 'lang', 'out', 'report', 'inflation-report', 'stub-large', 'closure-mode']);
 
 class UsageError extends Error {}
 
@@ -2087,6 +2167,12 @@ function parseArgs(argv: string[]): CliArgs {
     else if (name === 'lang') args.lang = value;
     else if (name === 'out') args.out = value;
     else if (name === 'report') args.report = value;
+    else if (name === 'closure-mode') {
+      if (!CLOSURE_MODES.includes(value as ClosureMode)) {
+        throw new UsageError('--closure-mode 只支持 ' + CLOSURE_MODES.join(' / ') + '，实际：' + value);
+      }
+      args.closureMode = value as ClosureMode;
+    }
     else if (name === 'inflation-report') {
       if (value !== 'json' && value !== 'md') throw new UsageError('--inflation-report 只支持 json 或 md，实际：' + value);
       args.inflationReport = value;
@@ -2097,6 +2183,11 @@ function parseArgs(argv: string[]): CliArgs {
   }
   if (args.inflationReport !== null && args.json) {
     throw new UsageError('--inflation-report 与 --json 不能同时使用（都写 stdout）');
+  }
+  const legacyMinimal = args.packageComplete === false || args.minimalClosure;
+  if (args.closureMode !== undefined && legacyMinimal && args.closureMode !== 'minimal') {
+    throw new UsageError('--closure-mode ' + args.closureMode +
+      ' 与 --no-package-complete/--minimal-closure 冲突；最小闭包请用 --closure-mode minimal');
   }
   return args;
 }
@@ -2218,6 +2309,8 @@ function renderInflationJson(report: ClosureReport): string {
     tool: 'extract-closure',
     entry: report.entry,
     lang: report.lang,
+    closureMode: report.closureMode,
+    closureSha256: report.closureSha256,
     packageComplete: report.packageComplete,
     minimalClosure: report.minimalClosure,
     stubLarge: report.stubLarge,
@@ -2248,8 +2341,8 @@ function renderInflationMd(report: ClosureReport): string {
   lines.push('# extract-closure 膨胀报告');
   lines.push('');
   lines.push('- entry：' + report.entry);
-  lines.push('- lang：' + report.lang + '；package 补全：' + (report.packageComplete ? 'on' : 'off') +
-    '；minimal-closure：' + (report.minimalClosure ? 'on' : 'off'));
+  lines.push('- lang：' + report.lang + '；closureMode：' + report.closureMode +
+    '；package 补全：' + (report.packageComplete ? 'on' : 'off'));
   lines.push('- 文件 ' + report.totals.files + '（include ' + report.totals.include + ' / coupled ' +
     report.totals.coupled + ' / test ' + report.totals.test + '），行数 ' + report.totals.loc +
     '（include ' + report.totals.includeLoc + '）');
@@ -2305,9 +2398,10 @@ function renderInflationMd(report: ClosureReport): string {
 function humanSummary(report: ClosureReport, elapsedMs: number, outDir: string | null, copied: number, removed: number, stubbed: number): string {
   const lines: string[] = [];
   lines.push('extract-closure: ' + report.entry);
-  lines.push('package ' + report.entryPackage + '  |  lang ' + report.lang + '  |  package 补全 ' + (report.packageComplete ? 'on' : 'off')
-    + (report.minimalClosure ? '  |  minimal-closure' : ''));
+  lines.push('package ' + report.entryPackage + '  |  lang ' + report.lang + '  |  closureMode ' + report.closureMode
+    + '  |  package 补全 ' + (report.packageComplete ? 'on' : 'off'));
   lines.push('扫描 ' + report.scannedFiles + ' 个源文件 / ' + elapsedMs.toFixed(0) + ' ms');
+  lines.push('closureSha256 ' + report.closureSha256 + '（' + report.totals.files + ' 文件，按 path 码点排序）');
   lines.push('');
   if (report.stubSavedLines > 0) lines.push('声明桩后有效 include 行数 ' + report.effectiveIncludeLoc + '（省 ' + report.stubSavedLines + ' 行）');
   lines.push('闭包 ' + report.totals.files + ' 文件 / ' + report.totals.loc + ' 行：'
@@ -2415,6 +2509,15 @@ export function main(): void {
   const root = resolve(args.root as string);
   if (!existsSync(root) || !statSync(root).isDirectory()) fail('--root 不是目录：' + root, 2);
   const lang = args.lang;
+  if (args.closureMode === 'package-complete' && lang !== 'jvm') {
+    fail('--closure-mode package-complete 只适用于 jvm（js-ts 是路径导入，没有同包隐式引用）', 2);
+  }
+  if (args.minimalClosure) {
+    console.error('extract-closure: 警告：--minimal-closure 已废弃，等价于 --no-package-complete / --closure-mode minimal；' +
+      '请改用 --closure-mode minimal');
+  }
+  const closureMode: ClosureMode | undefined = args.closureMode
+    ?? ((args.packageComplete === false || args.minimalClosure) ? 'minimal' : undefined);
   const cfg = loadLangConfig(lang);
   const exts = new Set(cfg.extensions.map((item) => item.toLowerCase()));
 
@@ -2462,8 +2565,7 @@ export function main(): void {
   try {
     index = scanProject(root, lang);
     report = extractClosure(index, entryRel, {
-      root, entry: entryRel, lang, packageComplete: args.packageComplete, aliases: !args.noAlias,
-      minimalClosure: args.minimalClosure, stubLarge: args.stubLarge,
+      root, entry: entryRel, lang, closureMode, aliases: !args.noAlias, stubLarge: args.stubLarge,
     });
   } catch (error) {
     fail((error as Error).message, 1);
