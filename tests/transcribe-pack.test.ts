@@ -117,6 +117,17 @@ function jsonOf(result: RunResult): any {
   return JSON.parse(result.stdout);
 }
 
+/** 建一个 --closure 目录（相对路径 → 行数组）；golden/harmony 复用 fixture。 */
+function makeClosureDir(data: Fixture, name: string, files: Record<string, string[]>): string {
+  const dir = join(data.dir, name);
+  for (const [rel, lines] of Object.entries(files)) {
+    const abs = join(dir, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, lines.join('\n') + '\n', 'utf8');
+  }
+  return dir;
+}
+
 // ---------------------------------------------------------------------------
 // 任务包内容
 // ---------------------------------------------------------------------------
@@ -340,6 +351,119 @@ test('--closure 模式：扫切片目录，产物结构与 root/entry 一致', (
   assert.ok(task.summary.agent >= 3);
   assert.ok(task.editPlan.counts.agentSlots >= 3);
   assert.equal(task.source.fidelityKey, 'slice-closure');
+});
+
+// ---------------------------------------------------------------------------
+// harness / --exclude：harness 类文件不计入转写面
+// ---------------------------------------------------------------------------
+
+test('harness 默认排除：Main.kt/*Harness*.kt/*replay* 单列 harnessFiles，不计入 slots/agentSlots/agentLines', (t) => {
+  const data = fixture(t);
+  const dir = makeClosureDir(data, 'closure-harness', {
+    'src/main/java/com/acme/Entry.kt': ENTRY_LINES,
+    'src/main/java/com/acme/Helper.kt': ['package com.acme', '', 'class Helper {', '    fun help(): Int = 3', '}', ''],
+  });
+  const runClosure = (out: string, extra: string[] = []) => jsonOf(run(['--closure', dir, '--out', join(data.dir, out),
+    '--golden', data.golden, '--harmony-project', data.harmony, '--json', ...extra]));
+
+  const base = runClosure('out-h0');
+  assert.equal(base.summary.files, 2, '基线：Entry + Helper');
+  assert.equal(base.editPlan.counts.agentSlots, 5);
+  assert.equal(base.editPlan.counts.agentLines, 24);
+
+  const pkg = join(dir, 'src/main/java/com/acme');
+  writeFileSync(join(pkg, 'Main.kt'), ['package com.acme', '', 'fun main() {', '    println("s1")', '}', '',
+    'class HarnessHelper {', '    fun run(): Int = 1', '}', ''].join('\n') + '\n', 'utf8');
+  writeFileSync(join(pkg, 'FeedHarness.kt'), ['package com.acme', '', 'class FeedHarness {',
+    '    fun go(): Int = 2', '}', ''].join('\n') + '\n', 'utf8');
+  writeFileSync(join(pkg, 'GoldenReplay.kt'), ['package com.acme', '', 'class GoldenReplay {',
+    '    fun replay(): Int = 3', '}', ''].join('\n') + '\n', 'utf8');
+
+  const task = runClosure('out-h1');
+  assert.deepEqual(task.harnessFiles.map((item: any) => item.path.split('/').pop()).sort(),
+    ['FeedHarness.kt', 'GoldenReplay.kt', 'Main.kt'], '三个 harness 类文件必须单列：' + JSON.stringify(task.harnessFiles));
+  assert.equal(task.summary.harnessFiles, 3);
+  assert.equal(task.summary.files, 2, 'harness 不得计入转写面');
+  assert.ok(!task.files.some((file: any) => /(Main|FeedHarness|GoldenReplay)\.kt$/.test(file.path)),
+    'harness 不得出现在 files：' + JSON.stringify(task.files.map((file: any) => file.path)));
+  assert.equal(task.editPlan.counts.agentSlots, base.editPlan.counts.agentSlots, '排除 harness 后 slots 不变（5→5）');
+  assert.equal(task.editPlan.counts.agentLines, base.editPlan.counts.agentLines);
+  assert.equal(task.summary.manualPoints, base.summary.manualPoints);
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('harness-excluded：')), '必须留 harness-excluded 告警');
+  const prompt = readFileSync(join(data.dir, 'out-h1', 'prompt.md'), 'utf8');
+  assert.match(prompt, /排除 harness 3 文件/, 'prompt 必须写清计入转写面 N / 排除 harness M');
+  assert.match(prompt, /### 排除文件（不转写、不要读）/);
+
+  // 关掉默认 → harness 重新计入（5 文件 / 9 slots），证明被排除的正是这 3 个文件
+  const all = runClosure('out-h2', ['--include-harness']);
+  assert.equal(all.summary.harnessFiles, 0);
+  assert.equal(all.summary.files, 5);
+  assert.equal(all.editPlan.counts.agentSlots, 9, '--include-harness 时 harness 计入（9）');
+  assert.equal(all.editPlan.counts.agentLines, 40);
+});
+
+test('--exclude：可重复、glob 匹配路径与 basename，报告 excludedFiles 且不计入转写面', (t) => {
+  const data = fixture(t);
+  const dir = makeClosureDir(data, 'closure-exclude', {
+    'src/main/java/com/acme/Entry.kt': ENTRY_LINES,
+    'src/main/java/com/acme/Helper.kt': ['package com.acme', '', 'class Helper {', '    fun help(): Int = 3', '}', ''],
+    'src/main/java/com/acme/Peer.kt': ['package com.acme', '', 'class Peer {', '    fun g(): Int = 2', '}', ''],
+  });
+  const outDir = join(data.dir, 'out-exclude');
+  const task = jsonOf(run(['--closure', dir, '--out', outDir, '--golden', data.golden,
+    '--harmony-project', data.harmony, '--json', '--exclude', '**/Helper.kt', '--exclude', 'Peer.kt']));
+  assert.equal(task.summary.files, 1, 'Entry 之外都被 --exclude 排除');
+  assert.equal(task.summary.excludedFiles, 2);
+  assert.deepEqual(task.excludedFiles.map((item: any) => item.path.split('/').pop()), ['Helper.kt', 'Peer.kt']);
+  assert.deepEqual(task.excludedFiles.map((item: any) => item.pattern), ['**/Helper.kt', 'Peer.kt']);
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('exclude-files：')), '必须留 exclude-files 告警');
+  const prompt = readFileSync(join(outDir, 'prompt.md'), 'utf8');
+  assert.match(prompt, /--exclude 2 文件/);
+});
+
+test('harness 作为 --entry：入口单列 harnessFiles，其导入仍按闭包转写（不被当源码）', (t) => {
+  const data = fixture(t);
+  const root = join(data.dir, 'proj-harness-entry');
+  const pkg = join(root, 'src/main/java/com/acme');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'Main.kt'), ['package com.acme', '', 'import com.acme.Model', '',
+    'fun main() { println(Model().value) }', ''].join('\n'), 'utf8');
+  writeFileSync(join(pkg, 'Model.kt'), ['package com.acme', '', 'class Model {',
+    '    val value: Int = 1', '}', ''].join('\n'), 'utf8');
+  const task = jsonOf(run(['--root', root, '--entry', 'src/main/java/com/acme/Main.kt',
+    '--out', join(data.dir, 'out-harness-entry'), '--golden', data.golden,
+    '--harmony-project', data.harmony, '--json']));
+  assert.equal(task.summary.harnessFiles, 1);
+  assert.deepEqual(task.harnessFiles, [{ path: 'src/main/java/com/acme/Main.kt', pattern: 'basename=Main.kt' }]);
+  assert.equal(task.summary.files, 1, '只转写 Main.kt 导入的 Model.kt');
+  assert.ok(task.files.some((file: any) => file.path.endsWith('/Model.kt')));
+  assert.ok(!task.files.some((file: any) => file.path.endsWith('/Main.kt')), 'harness 入口不得出现在 files');
+  assert.ok(task.warnings.some((warning: string) => warning.startsWith('harness-excluded：')));
+});
+
+test('harness 判定覆盖 .java：Main.java / *Harness*.java 默认排除，--include-harness 恢复', (t) => {
+  const data = fixture(t);
+  const dir = makeClosureDir(data, 'closure-harness-java', {
+    'src/main/java/com/acme/Entry.kt': ENTRY_LINES,
+    'src/main/java/com/acme/Main.java': ['package com.acme;', '', 'public class Main {',
+      '    public static void main(String[] args) { System.out.println("s1"); }', '}', ''],
+    'src/main/java/com/acme/FeedHarness.java': ['package com.acme;', '', 'public final class FeedHarness {',
+      '    public static int go() { return 2; }', '}', ''],
+  });
+  const runClosure = (out: string, extra: string[] = []) => jsonOf(run(['--closure', dir, '--out', join(data.dir, out),
+    '--golden', data.golden, '--harmony-project', data.harmony, '--json', ...extra]));
+
+  const task = runClosure('out-j1');
+  assert.deepEqual(task.harnessFiles.map((item: any) => item.path.split('/').pop()).sort(),
+    ['FeedHarness.java', 'Main.java'], 'Java harness 必须按同一规则单列：' + JSON.stringify(task.harnessFiles));
+  assert.deepEqual(task.harnessFiles.map((item: any) => item.pattern).sort(),
+    ['basename=Main.java', 'basename≈*Harness*.kt|*.java']);
+  assert.equal(task.summary.files, 1, '只剩 Entry.kt 进入转写面');
+  assert.ok(!task.files.some((file: any) => /\.java$/.test(file.path)), 'Java harness 不得进 files');
+
+  const all = runClosure('out-j2', ['--include-harness']);
+  assert.equal(all.summary.harnessFiles, 0);
+  assert.equal(all.summary.files, 3, '--include-harness 时两个 Java 文件重新计入');
 });
 
 // ---------------------------------------------------------------------------

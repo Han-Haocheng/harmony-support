@@ -53,6 +53,9 @@ const USAGE = [
   '  --rules <dir>       ArkTS 规则目录（默认仓库 rules/；读 arkts-rules.json + android-equivalence.json）',
   '  --sdk <dir>         OpenHarmony SDK 路径（只记录/提示，不拷贝、不联网）',
   '  --harmony-project <dir> 鸿蒙工程目录（写进 lint/reach 验收命令；缺省用 <harmony-project> 占位）',
+  '  --exclude <glob>    额外排除的文件/目录（可重复；glob 支持 *、**、?\'；不含 / 时也匹配 basename）',
+  '  --include-harness   关闭 harness 类文件的默认排除（判定表见下）',
+  '  harness 判定（basename，默认排除，不进转写面）：Main.kt / Main.java / *Harness*.kt / *Harness*.java / *replay*',
   '  --json              stdout 输出任务包 JSON（与 transcription-task.json 一致）',
   '  --md                stdout 输出 prompt.md',
   '  --help, -h          显示本帮助',
@@ -299,6 +302,10 @@ interface TranscribePack {
     autoLines: number;
     agentLines: number;
     blockedLines: number;
+    /** 默认排除的 harness 类文件数（--include-harness 关闭） */
+    harnessFiles: number;
+    /** --exclude 显式排除的文件数 */
+    excludedFiles: number;
   };
   files: {
     path: string;
@@ -311,6 +318,10 @@ interface TranscribePack {
     androidApis: string[];
     edit: { auto: number; agent: number; blocked: number };
   }[];
+  /** harness 类文件（默认不进转写面；单列供审计，不进入 files/slots） */
+  harnessFiles: { path: string; pattern: string }[];
+  /** --exclude 显式排除的文件（不进入 files/slots） */
+  excludedFiles: { path: string; pattern: string }[];
   risks: RiskHit[];
   androidApis: ApiHit[];
   arktsRules: RuleRow[];
@@ -347,6 +358,10 @@ interface TranscribeOptions {
   rulesDir: string;
   sdk: string | null;
   harmonyProject: string | null;
+  /** --exclude <glob>（可重复）：显式排除的文件，命中即不进转写面 */
+  exclude: string[];
+  /** --include-harness：关闭 harness 类文件的默认排除 */
+  includeHarness: boolean;
 }
 
 // ---------------------------------------------------------------- 基础工具
@@ -1723,6 +1738,54 @@ function buildManualPoints(slots: AgentSlot[], blocked: BlockedItem[], golden: {
 }
 
 /**
+ * harness 类文件的默认判定（basename）：Main.kt / Main.java、*Harness*.kt / *Harness*.java、*replay*。
+ * 这些文件是 gen-golden 的跑数入口，不是待转写源码；默认单列到 harnessFiles[]、不进转写面。
+ */
+function harnessPatternOf(rel: string): string | null {
+  const base = rel.split('/').pop() ?? rel;
+  if (base === 'Main.kt' || base === 'Main.java') return 'basename=' + base;
+  if (/Harness[^/]*\.(kt|java)$/i.test(base)) return 'basename≈*Harness*.kt|*.java';
+  if (/replay/i.test(base)) return 'basename≈*replay*';
+  return null;
+}
+
+/** glob → 正则：'*' 不跨 '/'，'**' 跨目录，'?' 单字符；供 --exclude 使用。 */
+function globToRegExp(glob: string): RegExp {
+  let out = '^';
+  let index = 0;
+  if (glob.startsWith('**/')) {
+    out += '(?:.*/)?';
+    index = 3;
+  }
+  for (; index < glob.length; index++) {
+    const ch = glob[index];
+    if (ch === '*') {
+      if (glob[index + 1] === '*') {
+        out += '.*';
+        index++;
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(out + '$');
+}
+
+/** --exclude 匹配：不含 '/' 的 glob 同时匹配 basename（与常见 ignore 直觉一致）。 */
+function globMatches(rel: string, glob: string): boolean {
+  const pattern = glob.replace(/\\/g, '/').trim();
+  if (pattern === '') return false;
+  const regex = globToRegExp(pattern);
+  if (regex.test(rel)) return true;
+  if (pattern.includes('/')) return false;
+  return regex.test(rel.split('/').pop() ?? rel);
+}
+
+/**
  * 内部 root+entry 模式跑 extractClosure 时显式传的闭包口径（唯一调用点，不做隐式默认）。
  * closureMode 必须显式 opt-in：extractClosure 的缺省值历史上从 full 收敛到 minimal 时曾把闭包
  * 放大 40 倍，转写任务包不能依赖「当前默认是什么」。要改口径只能改这里，并让 golden 重新对账。
@@ -1809,6 +1872,36 @@ export function buildTranscribePack(options: TranscribeOptions): BuildResult {
     files.sort((a, b) => a.rel.localeCompare(b.rel));
   }
 
+  // ---- harness / --exclude：在风险/API/槽分类之前剔除，确保不计入 slots/agentSlots/agentLines ----
+  const harnessFiles: { path: string; pattern: string }[] = [];
+  const excludedFiles: { path: string; pattern: string }[] = [];
+  const keptFiles: SourceFileModel[] = [];
+  for (const file of files) {
+    const matchedPattern = options.exclude.find((pattern) => globMatches(file.rel, pattern));
+    if (matchedPattern !== undefined) {
+      excludedFiles.push({ path: file.rel, pattern: matchedPattern });
+      continue;
+    }
+    // 默认只把 include 里的 harness 类文件单列；blocked（coupled/test）本来就不进转写面，保留原分类
+    const harnessPattern = options.includeHarness || file.role !== 'include' ? null : harnessPatternOf(file.rel);
+    if (harnessPattern !== null) {
+      harnessFiles.push({ path: file.rel, pattern: harnessPattern });
+      continue;
+    }
+    keptFiles.push(file);
+  }
+  files = keptFiles;
+  harnessFiles.sort((a, b) => a.path.localeCompare(b.path));
+  excludedFiles.sort((a, b) => a.path.localeCompare(b.path));
+  if (harnessFiles.length > 0) {
+    warnings.push('harness-excluded：' + harnessFiles.length + ' 个 harness 类文件不进转写面（' +
+      harnessFiles.map((item) => item.path).join(', ') + '）；确需转写加 --include-harness');
+  }
+  if (excludedFiles.length > 0) {
+    warnings.push('exclude-files：--exclude 排除 ' + excludedFiles.length + ' 个文件（' +
+      excludedFiles.map((item) => item.path + ' ← ' + item.pattern).join(', ') + '）');
+  }
+
   const allRisks: RiskHit[] = [];
   const allApis: ApiHit[] = [];
   for (const file of files) {
@@ -1893,6 +1986,8 @@ export function buildTranscribePack(options: TranscribeOptions): BuildResult {
     androidApis: allApis.length,
     rules: arktsRules.length,
     manualPoints: manualPoints.length,
+    harnessFiles: harnessFiles.length,
+    excludedFiles: excludedFiles.length,
     ...counts,
   };
 
@@ -1928,6 +2023,8 @@ export function buildTranscribePack(options: TranscribeOptions): BuildResult {
         },
       };
     }),
+    harnessFiles,
+    excludedFiles,
     risks: allRisks,
     androidApis: allApis,
     arktsRules,
@@ -1990,6 +2087,15 @@ export function renderPromptMd(pack: TranscribePack): string {
     : 'root ' + (pack.source.root ?? '') + ' / entry ' + (pack.source.entry ?? '')));
   lines.push('- 文件 ' + pack.summary.files + '（include ' + pack.summary.includeFiles + ' / blocked ' + pack.summary.blockedFiles + '）'
     + '；符号 ' + pack.summary.symbols + '；风险 ' + pack.summary.risks + '；规则 ' + pack.summary.rules);
+  lines.push('- 转写面：计入 ' + pack.summary.files + ' 文件（include ' + pack.summary.includeFiles +
+    ' / blocked ' + pack.summary.blockedFiles + '）；排除 harness ' + pack.summary.harnessFiles +
+    ' 文件（--include-harness 可关闭默认）/ --exclude ' + pack.summary.excludedFiles + ' 文件');
+  if (pack.harnessFiles.length > 0 || pack.excludedFiles.length > 0) {
+    lines.push('');
+    lines.push('### 排除文件（不转写、不要读）');
+    for (const item of pack.harnessFiles) lines.push('- harness  ' + item.path + '（' + item.pattern + '）');
+    for (const item of pack.excludedFiles) lines.push('- --exclude  ' + item.path + '（' + item.pattern + '）');
+  }
   lines.push('- editPlan：auto ' + pack.editPlan.counts.auto + ' / agent ' + pack.editPlan.counts.agent
     + ' / blocked ' + pack.editPlan.counts.blocked + '；agentSlots ' + pack.editPlan.counts.agentSlots
     + '（auto 行 ' + pack.editPlan.counts.autoLines + ' / agent 行 ' + pack.editPlan.counts.agentLines
@@ -2103,6 +2209,8 @@ interface CliArgs {
   rules: string;
   sdk: string | null;
   harmonyProject: string | null;
+  exclude: string[];
+  includeHarness: boolean;
   json: boolean;
   md: boolean;
   help: boolean;
@@ -2112,10 +2220,11 @@ function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     closure: null, root: null, entry: null, lang: 'jvm', out: DEFAULT_OUT,
     fidelityKey: null, golden: null, rules: DEFAULT_RULES_DIR, sdk: null, harmonyProject: null,
+    exclude: [], includeHarness: false,
     json: false, md: false, help: false,
   };
-  const valueFlags = new Set(['closure', 'root', 'entry', 'lang', 'out', 'fidelity-key', 'golden', 'rules', 'sdk', 'harmony-project']);
-  const boolFlags = new Set(['json', 'md', 'help', 'h']);
+  const valueFlags = new Set(['closure', 'root', 'entry', 'lang', 'out', 'fidelity-key', 'golden', 'rules', 'sdk', 'harmony-project', 'exclude']);
+  const boolFlags = new Set(['json', 'md', 'help', 'h', 'include-harness']);
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
     if (!token.startsWith('--')) throw new UsageError('无法识别的参数：' + token);
@@ -2140,11 +2249,13 @@ function parseArgs(argv: string[]): CliArgs {
       else if (name === 'rules') args.rules = value;
       else if (name === 'sdk') args.sdk = value;
       else if (name === 'harmony-project') args.harmonyProject = value;
+      else if (name === 'exclude') args.exclude.push(value);
       continue;
     }
     if (boolFlags.has(name)) {
       if (name === 'json') args.json = true;
       else if (name === 'md') args.md = true;
+      else if (name === 'include-harness') args.includeHarness = true;
       else args.help = true;
       continue;
     }
@@ -2185,6 +2296,7 @@ export function main(): void {
       closure: args.closure, root: args.root, entry: args.entry, lang: args.lang, out: args.out,
       fidelityKey: args.fidelityKey, golden: args.golden, rulesDir: args.rules, sdk: args.sdk,
       harmonyProject: args.harmonyProject,
+      exclude: args.exclude, includeHarness: args.includeHarness,
     };
     const result = buildTranscribePack(options);
     ensureDir(outDir);
@@ -2204,6 +2316,7 @@ export function main(): void {
     const lines = [
       'transcribe-pack: ' + result.pack.batchId,
       '输入 ' + result.pack.source.mode + '  |  文件 ' + result.pack.summary.files + '（include ' + result.pack.summary.includeFiles + ' / blocked ' + result.pack.summary.blockedFiles + '）',
+      '转写面 ' + result.pack.summary.files + ' 文件；排除 harness ' + result.pack.summary.harnessFiles + ' / --exclude ' + result.pack.summary.excludedFiles,
       '符号 ' + result.pack.summary.symbols + ' / 风险 ' + result.pack.summary.risks + ' / Android API ' + result.pack.summary.androidApis + ' / 规则 ' + result.pack.summary.rules,
       'editPlan：auto ' + counts.auto + ' / agent ' + counts.agent + ' / blocked ' + counts.blocked + '；agentSlots ' + counts.agentSlots,
       '行数：auto ' + counts.autoLines + ' / agent ' + counts.agentLines + ' / blocked ' + counts.blockedLines,
