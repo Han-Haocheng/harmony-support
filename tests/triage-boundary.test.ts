@@ -72,6 +72,10 @@ interface TriageReport {
   candidates: TriageFile[];
   excludedShort: Array<{ file: string; loc: number; reason: string }>;
   notes: string[];
+  closure: { enabled: boolean; mode?: string; elapsedMs?: number; failures: Array<{ file: string; error: string }> };
+  blockedFilter: { applied: boolean; verdict: string; blocks: Array<{ module: string; route: string; reason: string }>; skipped: unknown[]; reason?: string };
+  blockedSkipped: Array<{ file: string; loc: number; module: string; route: string; reason: string }>;
+  counts: { coupledAtLeastMinLines: number; splittableCandidates: number; blockedSkipped: number; byClass: Record<string, number> };
 }
 
 /** 生成一个物理行数确定的 Kotlin 文件（末尾换行，所以 loc = lines.length）。 */
@@ -124,7 +128,7 @@ test('triage-boundary：fixture 漏斗与分类计数', (t) => {
   setupFixture(dir);
   const json = triageJson(dir);
   assert.equal(json.tool, 'triage-boundary');
-  assert.equal(json.version, 1);
+  assert.equal(json.version, 2);
   assert.deepEqual(json.funnel, {
     scannedKotlinFiles: 11,
     skippedTestSources: 0,
@@ -140,6 +144,7 @@ test('triage-boundary：fixture 漏斗与分类计数', (t) => {
   assert.deepEqual(json.counts, {
     coupledAtLeastMinLines: 9,
     splittableCandidates: 4,
+    blockedSkipped: 0,
     byClass: { 'splittable-candidate': 4, 'boundary-only': 2, ui: 2, 'not-worth': 1 },
   });
   assert.deepEqual(json.excludedShort, [{ file: 'src/short.kt', loc: 20, reason: '短于 --min-lines（20 < 100）' }]);
@@ -337,6 +342,96 @@ test('triage-boundary: 共享策略跳过 .worktrees/out/.hidden/generated 并�
   const offJson = JSON.parse(off.stdout) as { funnel: { scannedKotlinFiles: number }; skippedByPolicy: { gitignore: number } };
   assert.equal(offJson.funnel.scannedKotlinFiles, 2, '关闭 gitignore 后 generated/w.kt 计入');
   assert.equal(offJson.skippedByPolicy.gitignore, 0, '关闭后无 gitignore 跳过');
+});
+
+// ---------------------------------------------------------------------------
+// #7 成本排序：--closure-size 抽最小闭包，按 closureLoc 升序
+// ---------------------------------------------------------------------------
+/** 造一个“贵但短、便宜却长”的工程：Cheap 无内部依赖（闭包 1 文件），Expensive 拖 6 个文件。 */
+function closureFixture(root: string): void {
+  const helpers: string[] = [];
+  for (let index = 1; index <= 5; index += 1) {
+    put(root, 'src/Com' + index + '.kt', ktFile('com.legado.app.helper', [], ['class Com' + index + ' { fun v() = ' + index + ' }'], 30));
+    helpers.push('com.legado.app.helper.Com' + index);
+  }
+  put(root, 'src/Cheap.kt', ktFile('com.legado.app.cheap', ['kotlinx.coroutines.Dispatchers'], ['object Cheap { val d = Dispatchers.Default }'], 120));
+  put(root, 'src/Expensive.kt', ktFile('com.legado.app.exp', ['kotlinx.coroutines.flow.Flow', ...helpers],
+    ['class Expensive { fun all() = listOf(Com1(), Com2(), Com3(), Com4(), Com5()) }'], 300));
+}
+
+test('triage-boundary #7: --closure-size 按 closureLoc 升序并给 closureFiles/closureLoc', (t) => {
+  const root = makeTmp(t, 'arkts-triage-cost-');
+  closureFixture(root);
+  const dflt = triageJson(root);
+  assert.deepEqual(dflt.sort, ['loc:desc', 'internal-imports:asc', 'suspend+flow:asc', 'path:asc']);
+  assert.equal(dflt.candidates[0].file, 'src/Expensive.kt', '默认按 loc：300 行在前');
+  assert.ok(dflt.notes.some((note) => note.includes('非成本顺序')), '摘要/notes 必须说明按 loc 排序非成本');
+
+  const costly = triageJson(root, ['--closure-size', '--top', '5']);
+  assert.deepEqual(costly.sort, ['closureLoc:asc', 'closureFiles:asc', 'loc:desc', 'path:asc']);
+  assert.equal(costly.closure.enabled, true);
+  assert.equal(costly.closure.mode, 'minimal');
+  assert.equal(costly.closure.failures.length, 0, '夹具闭包必须可抽');
+  assert.equal(costly.candidates[0].file, 'src/Cheap.kt', '闭包 1 文件/120 行的 Cheap 必须排最前');
+  assert.equal(costly.candidates[0].closureFiles, 1);
+  assert.equal(costly.candidates[0].closureLoc, 120);
+  assert.equal(costly.candidates[1].file, 'src/Expensive.kt');
+  assert.equal(costly.candidates[1].closureFiles, 6, 'Expensive 自身 + 5 个 helper');
+  assert.ok((costly.candidates[1].closureLoc ?? 0) > 400);
+  assert.ok(costly.closure.elapsedMs >= 0);
+
+  const md = runTriage(['--root', root, '--md', '--closure-size'], root);
+  assert.equal(md.code, 0, md.stderr);
+  assert.match(md.stdout, /closureFiles/);
+  assert.match(md.stdout, /closureLoc/);
+  assert.match(md.stdout, /\| 1 \| src\/Cheap\.kt \| 120 \| 1 \| 120 \|/);
+});
+
+// ---------------------------------------------------------------------------
+// #8 blocked 过滤：verdict.blockers 模块的候选进 blockedSkipped，不静默丢弃
+// ---------------------------------------------------------------------------
+function blockedFixture(root: string, verdictPath: string): void {
+  put(root, 'mod-a/Big.kt', ktFile('com.legado.app.a', ['kotlinx.coroutines.Dispatchers'], ['object Big { val d = Dispatchers.Default }'], 200));
+  put(root, 'mod-b/Bar.kt', ktFile('com.legado.app.b', ['kotlinx.coroutines.Dispatchers'], ['object Bar { val d = Dispatchers.Default }'], 200));
+  put(root, 'verdict.json', JSON.stringify({
+    projectRoute: { route: null, confidence: 'low' },
+    blockers: [{ module: 'mod-a', route: 'cannot-recover', reason: 'Rhino/JVM-only，不可转写' }],
+    scope: { modules: [{ name: 'mod-a', path: 'mod-a', exists: true }, { name: 'mod-b', path: 'mod-b', exists: true }] },
+  }, null, 2) + '\n');
+  assert.ok(existsSync(verdictPath));
+}
+
+test('triage-boundary #8: --verdict blockers 模块的候选进 blockedSkipped 且不参与排序', (t) => {
+  const root = makeTmp(t, 'arkts-triage-blocked-');
+  blockedFixture(root, join(root, 'verdict.json'));
+  const json = triageJson(root, ['--verdict', join(root, 'verdict.json')]);
+  assert.equal(json.blockedFilter.applied, true);
+  assert.deepEqual(json.blockedFilter.blocks.map((block) => block.module + '=' + block.route), ['mod-a=cannot-recover']);
+  assert.equal(json.blockedSkipped.length, 1);
+  assert.equal(json.blockedSkipped[0].file, 'mod-a/Big.kt');
+  assert.equal(json.blockedSkipped[0].module, 'mod-a');
+  assert.equal(json.blockedSkipped[0].route, 'cannot-recover');
+  assert.match(json.blockedSkipped[0].reason, /不可转写/);
+  assert.deepEqual(json.candidates.map((row) => row.file), ['mod-b/Bar.kt'], 'blocked 模块的候选必须被移出候选表');
+  assert.equal(json.counts.blockedSkipped, 1);
+
+  const human = runTriage(['--root', root, '--verdict', join(root, 'verdict.json')], root);
+  assert.equal(human.code, 0, human.stderr);
+  assert.match(human.stdout, /blocked：verdict 命中 1 个 blocker 模块/);
+  assert.match(human.stdout, /mod-a\/Big\.kt ← mod-a=cannot-recover/);
+});
+
+test('triage-boundary #8: verdict 缺失时跳过过滤并打印一行提示', (t) => {
+  const root = makeTmp(t, 'arkts-triage-noverdict-');
+  blockedFixture(root, join(root, 'verdict.json'));
+  const missing = join(root, 'no-such-verdict.json');
+  const json = triageJson(root, ['--verdict', missing]);
+  assert.equal(json.blockedFilter.applied, false);
+  assert.ok((json.blockedFilter.reason ?? '').includes('verdict 不存在'));
+  assert.equal(json.blockedSkipped.length, 0);
+  assert.deepEqual(json.candidates.map((row) => row.file).sort(), ['mod-a/Big.kt', 'mod-b/Bar.kt'], '缺失 verdict 时不得过滤任何候选');
+  const res = runTriage(['--root', root, '--verdict', missing, '--json'], root);
+  assert.match(res.stderr, /提示：.*verdict 不存在/);
 });
 
 // ---------------------------------------------------------------------------

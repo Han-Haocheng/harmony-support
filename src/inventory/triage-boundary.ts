@@ -39,7 +39,8 @@
  *
  * 退出码：0 成功；1 运行时（读/写失败）；2 用法或参数错误。
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
@@ -50,8 +51,13 @@ const EXIT_RUNTIME = 1;
 const EXIT_USAGE = 2;
 
 const TOOL = 'triage-boundary';
-const VERSION = 1;
+const VERSION = 2;
 const MAX_INTERNAL_IMPORTS = 8;
+const EXTRACT_CLOSURE_CLI = fileURLToPath(new URL('../../cli/extract-closure.ts', import.meta.url));
+const CLOSURE_CONCURRENCY = 4;
+const CLOSURE_TIMEOUT_MS = 120000;
+/** 默认 verdict：相对于 cwd（与 port/detect-stack 的默认落盘一致）。 */
+const DEFAULT_VERDICT = join('out', 'logs', 'stack', 'verdict.json');
 
 const USAGE = [
   '用法：',
@@ -70,6 +76,10 @@ const USAGE = [
   '  --top <n>        候选表输出前 n 个（默认 8）',
   '  --ignore-gitignore 诊断用：关闭 .gitignore 排除（默认开启；隐藏/deny 优先级不变）',
   '  --gitignore-root <dir> 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）',
+  '  --closure-size   为每个候选抽最小闭包（extract-closure --closure-mode minimal，并发 ' + CLOSURE_CONCURRENCY + '），',
+  '                   报告增加 closureFiles/closureLoc 并按 closureLoc 升序（真正的成本顺序；默认关）',
+  '  --verdict <path> detect-stack 的 verdict.json（默认 ' + DEFAULT_VERDICT + '；缺省文件则跳过并提示）',
+  '                   命中 blockers 的模块对应候选会移入 blockedSkipped[]，不静默丢弃',
   '  --help, -h       打印本帮助',
   '',
   '分类：splittable-candidate / boundary-only / ui / not-worth（详见文件头注释）。',
@@ -85,6 +95,8 @@ interface Args {
   top: number;
   ignoreGitignore: boolean;
   gitignoreRoot: string;
+  closureSize: boolean;
+  verdict: string | null;
   help: boolean;
 }
 
@@ -114,7 +126,7 @@ function parsePositiveInt(name: string, raw: string): number | null {
 }
 
 function parseArgs(argv: string[]): { args?: Args; error?: string } {
-  const args: Args = { root: '', json: false, md: false, out: null, minLines: 100, top: 8, ignoreGitignore: false, gitignoreRoot: '', help: false };
+  const args: Args = { root: '', json: false, md: false, out: null, minLines: 100, top: 8, ignoreGitignore: false, gitignoreRoot: '', closureSize: false, verdict: null, help: false };
   const seen = new Set<string>();
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
@@ -136,9 +148,18 @@ function parseArgs(argv: string[]): { args?: Args; error?: string } {
         args.ignoreGitignore = true;
         continue;
       case 'gitignore-root': {
-        const value = argv[++i];
+        const value = argv[++index];
         if (value === undefined || value === '' || value.startsWith('--')) return { error: '--gitignore-root 缺少取值' };
         args.gitignoreRoot = value;
+        continue;
+      }
+      case 'closure-size':
+        args.closureSize = true;
+        continue;
+      case 'verdict': {
+        const value = argv[++index];
+        if (value === undefined || value === '' || value.startsWith('--')) return { error: '--verdict 缺少路径' };
+        args.verdict = value;
         continue;
       }
       case 'root': {
@@ -440,6 +461,214 @@ function computeFunnel(files: FileMetrics[], scanned: number, skippedTestSources
   };
 }
 
+// ---------------------------------------------------------------- 成本排序（--closure-size）与 blocked 过滤（--verdict）
+
+interface ClosureInfo {
+  files: number | null;
+  loc: number | null;
+  error?: string;
+}
+
+interface BlockedModule {
+  module: string;
+  route: string;
+  reason: string;
+}
+
+interface BlockedSkipped {
+  file: string;
+  loc: number;
+  module: string;
+  route: string;
+  reason: string;
+}
+
+interface BlockedFilter {
+  applied: boolean;
+  verdict: string;
+  blocks: BlockedModule[];
+  skipped: BlockedSkipped[];
+  reason?: string;
+}
+
+/** 读 detect-stack verdict，把 blockers 模块对应的候选标记出来（不静默丢弃）。 */
+function loadBlockedFilter(verdictPathAbs: string, displayPath: string, candidates: FileMetrics[]): BlockedFilter {
+  if (!existsSync(verdictPathAbs)) {
+    return {
+      applied: false,
+      verdict: displayPath,
+      blocks: [],
+      skipped: [],
+      reason: 'verdict 不存在（未做 blocked 过滤）：' + displayPath + '；可用 --verdict <path> 指定',
+    };
+  }
+  let parsed: { blockers?: unknown; scope?: { modules?: unknown } };
+  try {
+    parsed = JSON.parse(readFileSync(verdictPathAbs, 'utf8')) as { blockers?: unknown; scope?: { modules?: unknown } };
+  } catch (error) {
+    return {
+      applied: false,
+      verdict: displayPath,
+      blocks: [],
+      skipped: [],
+      reason: 'verdict 解析失败（' + (error as Error).message + '）：' + displayPath,
+    };
+  }
+  const blockersRaw = Array.isArray(parsed.blockers) ? (parsed.blockers as Array<Record<string, unknown>>) : [];
+  const modulesRaw = Array.isArray(parsed.scope?.modules) ? (parsed.scope?.modules as Array<Record<string, unknown>>) : [];
+  const modulePath = (name: string): string => {
+    const hit = modulesRaw.find((module) => module.name === name);
+    const raw = typeof hit?.path === 'string' ? hit.path : name;
+    const normalized = toPosix(raw).replace(/^\.\/+/, '').replace(/\/+$/, '');
+    return normalized === '' ? '.' : normalized;
+  };
+  const blocks: BlockedModule[] = [];
+  for (const raw of blockersRaw) {
+    const moduleName = typeof raw.module === 'string' ? raw.module : null;
+    if (moduleName === null) continue;
+    const route = typeof raw.route === 'string' ? raw.route : 'unknown';
+    const reason = typeof raw.reason === 'string' && raw.reason !== '' ? raw.reason : 'detect-stack 判定 ' + route;
+    blocks.push({ module: moduleName, route, reason });
+  }
+  const skipped: BlockedSkipped[] = [];
+  for (const row of candidates) {
+    const hit = blocks.find((block) => {
+      const prefix = modulePath(block.module);
+      if (prefix === '.') return true;
+      return row.file === prefix || row.file.startsWith(prefix + '/');
+    });
+    if (hit !== undefined) {
+      skipped.push({ file: row.file, loc: row.loc, module: hit.module, route: hit.route, reason: hit.reason });
+    }
+  }
+  const reason = blocks.length > 0 && skipped.length === 0
+    ? 'verdict 有 ' + blocks.length + ' 个 blocker 模块，但没有候选落在这些模块下（检查 --root 与 verdict 的 root 是否一致）'
+    : undefined;
+  return { applied: true, verdict: displayPath, blocks, skipped, ...(reason !== undefined ? { reason } : {}) };
+}
+
+/**
+ * 并发限流地为候选抽最小闭包（extract-closure --closure-mode minimal）。
+ * CLI 门面是同步签名（process.exit(main(...))），所以并发池放在一个子进程驱动里：
+ * 本进程 spawnSync 一次 node -e <driver>，driver 内部用 spawn 跑 N 个 extract-closure。
+ */
+function closureForCandidates(
+  rootAbs: string,
+  candidates: FileMetrics[],
+): { map: Map<string, ClosureInfo>; elapsedMs: number } {
+  const map = new Map<string, ClosureInfo>();
+  if (candidates.length === 0) return { map, elapsedMs: 0 };
+  const config = JSON.stringify({
+    root: rootAbs,
+    cli: EXTRACT_CLOSURE_CLI,
+    entries: candidates.map((row) => row.file),
+    concurrency: CLOSURE_CONCURRENCY,
+    timeoutMs: CLOSURE_TIMEOUT_MS,
+  });
+  const driver = String.raw`
+const { spawn } = require('node:child_process');
+const cfg = JSON.parse(process.argv[1]);
+const results = Object.create(null);
+let cursor = 0;
+const started = Date.now();
+function run(entry) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cfg.cli, '--root', cfg.root, '--entry', entry, '--lang', 'jvm', '--closure-mode', 'minimal', '--json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ files: null, loc: null, error: 'timeout ' + cfg.timeoutMs + 'ms' }); }, cfg.timeoutMs);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ files: null, loc: null, error: 'spawn: ' + e.message }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) { resolve({ files: null, loc: null, error: 'exit ' + code + ': ' + err.trim().slice(-200) }); return; }
+      try {
+        const parsed = JSON.parse(out);
+        const list = Array.isArray(parsed.files) ? parsed.files : [];
+        resolve({ files: list.length, loc: list.reduce((sum, row) => sum + (Number(row.loc) || 0), 0) });
+      } catch (e) { resolve({ files: null, loc: null, error: 'parse: ' + e.message }); }
+    });
+  });
+}
+(async () => {
+  const workers = Array.from({ length: Math.min(cfg.concurrency, cfg.entries.length) }, async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= cfg.entries.length) return;
+      const entry = cfg.entries[index];
+      results[entry] = await run(entry);
+    }
+  });
+  await Promise.all(workers);
+  process.stdout.write(JSON.stringify({ entries: results, elapsedMs: Date.now() - started }));
+})().catch((error) => { process.stderr.write(String(error && error.message ? error.message : error)); process.exit(1); });
+`;
+  const budget = CLOSURE_TIMEOUT_MS * Math.ceil(candidates.length / CLOSURE_CONCURRENCY) + 60000;
+  const started = Date.now();
+  const result = spawnSync(process.execPath, ['-e', driver, config], { encoding: 'utf8', timeout: budget, maxBuffer: 32 * 1024 * 1024 });
+  const elapsedMs = Date.now() - started;
+  if (result.status !== 0) {
+    for (const row of candidates) {
+      map.set(row.file, { files: null, loc: null, error: 'driver exit ' + String(result.status) + '：' + (result.stderr ?? '').trim().slice(0, 300) });
+    }
+    return { map, elapsedMs };
+  }
+  try {
+    const parsed = JSON.parse(result.stdout) as { entries?: Record<string, ClosureInfo>; elapsedMs?: number };
+    for (const row of candidates) {
+      const info = parsed.entries?.[row.file];
+      map.set(row.file, info !== undefined && (typeof info.files === 'number' || info.error !== undefined)
+        ? info
+        : { files: null, loc: null, error: 'driver 未返回该 entry' });
+    }
+    return { map, elapsedMs: parsed.elapsedMs ?? elapsedMs };
+  } catch (error) {
+    for (const row of candidates) {
+      map.set(row.file, { files: null, loc: null, error: 'driver JSON 解析失败：' + (error as Error).message });
+    }
+    return { map, elapsedMs };
+  }
+}
+
+/** 默认按 loc 排；开启 --closure-size 后按 closureLoc 升序（失败项排末尾，再退回 loc）。 */
+function sortCandidates(rows: FileMetrics[], closure: Map<string, ClosureInfo> | null): FileMetrics[] {
+  if (closure === null) return rows.slice().sort(compareCandidates);
+  return rows.slice().sort((left, right) => {
+    const leftClosure = closure.get(left.file);
+    const rightClosure = closure.get(right.file);
+    const leftLoc = leftClosure?.loc ?? Number.POSITIVE_INFINITY;
+    const rightLoc = rightClosure?.loc ?? Number.POSITIVE_INFINITY;
+    if (leftLoc !== rightLoc) return leftLoc - rightLoc;
+    const leftFiles = leftClosure?.files ?? Number.POSITIVE_INFINITY;
+    const rightFiles = rightClosure?.files ?? Number.POSITIVE_INFINITY;
+    if (leftFiles !== rightFiles) return leftFiles - rightFiles;
+    return compareCandidates(left, right);
+  });
+}
+
+function candidateRows(
+  files: FileMetrics[],
+  minLines: number,
+  blocked: BlockedFilter | null,
+  closure: Map<string, ClosureInfo> | null,
+): FileMetrics[] {
+  const base = files
+    .filter((row) => row.coupled && row.loc >= minLines && row.classification === 'splittable-candidate')
+    .sort(compareCandidates);
+  const visible = blocked !== null && blocked.skipped.length > 0
+    ? base.filter((row) => !blocked.skipped.some((skip) => skip.file === row.file))
+    : base;
+  return sortCandidates(visible, closure);
+}
+
+function sortBasis(closure: Map<string, ClosureInfo> | null): string[] {
+  return closure === null
+    ? ['loc:desc', 'internal-imports:asc', 'suspend+flow:asc', 'path:asc']
+    : ['closureLoc:asc', 'closureFiles:asc', 'loc:desc', 'path:asc'];
+}
+
 // ---------------------------------------------------------------- 报告
 
 function compareCandidates(left: FileMetrics, right: FileMetrics): number {
@@ -459,11 +688,12 @@ function buildPayload(
   skippedByPolicy: ReturnType<PolicyStats['toJSON']>,
   gitignoreRoots: string[],
   gitignoreWarnings: string[],
+  closure: { map: Map<string, ClosureInfo>; elapsedMs: number } | null = null,
+  blocked: BlockedFilter | null = null,
 ): Record<string, unknown> {
   const coupledBig = files.filter((row) => row.coupled && row.loc >= minLines);
-  const candidates = coupledBig
-    .filter((row) => row.classification === 'splittable-candidate')
-    .sort(compareCandidates);
+  const closureMap = closure === null ? null : closure.map;
+  const candidates = candidateRows(files, minLines, blocked, closureMap);
   const byClass: Record<Classification, number> = {
     'splittable-candidate': 0,
     'boundary-only': 0,
@@ -481,15 +711,29 @@ function buildPayload(
     root: '.',
     minLines,
     top,
-    sort: ['loc:desc', 'internal-imports:asc', 'suspend+flow:asc', 'path:asc'],
+    sort: sortBasis(closureMap),
+    closure: closure === null
+      ? { enabled: false }
+      : {
+        enabled: true,
+        extractor: 'extract-closure',
+        mode: 'minimal',
+        concurrency: CLOSURE_CONCURRENCY,
+        elapsedMs: closure.elapsedMs,
+        failures: [...closure.map.entries()].filter(([, info]) => info.error !== undefined).map(([entry, info]) => ({ file: entry, error: info.error })),
+        entries: candidates.map((row) => ({ file: row.file, closureFiles: closure.map.get(row.file)?.files ?? null, closureLoc: closure.map.get(row.file)?.loc ?? null })),
+      },
+    blockedFilter: blocked ?? { applied: false, verdict: '', blocks: [], skipped: [], reason: '未启用' },
+    blockedSkipped: blocked === null ? [] : blocked.skipped,
     funnel,
     counts: {
       coupledAtLeastMinLines: coupledBig.length,
       splittableCandidates: candidates.length,
+      blockedSkipped: blocked === null ? 0 : blocked.skipped.length,
       byClass,
     },
-    top: candidates.slice(0, top).map(publicRow),
-    candidates: candidates.map(publicRow),
+    top: candidates.slice(0, top).map((row) => publicRow(row, closureMap)),
+    candidates: candidates.map((row) => publicRow(row, closureMap)),
     excludedShort,
     skippedByPolicy,
     gitignoreRoots,
@@ -504,14 +748,27 @@ function buildPayload(
       'legacyPathUi 给出旧路径启发式下的窄依赖计数（narrowDepsNonUiPath）与被路径单独排除的文件数。',
       'legacyScanUi 给出旧 scan-candidates.mjs 子串 UI 启发式下的 zero-platform 计数（71 - 4 = 67）与误判文件数。',
       '--root 建议指向被移植模块的生产源集（如 legado 的 app/src/main/java）；扫整个仓库会把其他模块（modules/rhino、baselineProfile）和测试源集算进漏斗，数字会变大。',
+      closureMap === null
+        ? '排序：按 loc 降序，非成本顺序；要按闭包成本排产请加 --closure-size（按 closureLoc 升序）。'
+        : '排序：按最小闭包 closureLoc 升序（extract-closure --closure-mode minimal，并发 ' + CLOSURE_CONCURRENCY + '；失败项排末尾）。',
+      blocked === null || !blocked.applied
+        ? 'blocked 过滤未启用：' + (blocked?.reason ?? '未提供 verdict')
+        : 'blocked 过滤：verdict ' + blocked.verdict + ' 中 ' + blocked.blocks.length + ' 个 blocker 模块，跳过 ' + blocked.skipped.length + ' 个候选（见 blockedSkipped）。',
+      ...(blocked !== null && blocked.reason !== undefined ? ['blocked 提示：' + blocked.reason] : []),
     ],
   };
 }
 
-function publicRow(row: FileMetrics): Record<string, unknown> {
+function publicRow(row: FileMetrics, closure: Map<string, ClosureInfo> | null = null): Record<string, unknown> {
+  const info = closure === null ? undefined : closure.get(row.file);
   return {
     file: row.file,
     loc: row.loc,
+    ...(closure === null ? {} : {
+      closureFiles: info?.files ?? null,
+      closureLoc: info?.loc ?? null,
+      ...(info?.error !== undefined ? { closureError: info.error } : {}),
+    }),
     imports: row.imports,
     platformImports: row.platformImports,
     ui: { value: row.ui.value, reasons: row.ui.reasons, uiPath: row.ui.uiPath },
@@ -521,11 +778,17 @@ function publicRow(row: FileMetrics): Record<string, unknown> {
   };
 }
 
-function renderMarkdown(files: FileMetrics[], funnel: Funnel, minLines: number, top: number): string {
+function renderMarkdown(
+  files: FileMetrics[],
+  funnel: Funnel,
+  minLines: number,
+  top: number,
+  closure: { map: Map<string, ClosureInfo>; elapsedMs: number } | null = null,
+  blocked: BlockedFilter | null = null,
+): string {
+  const closureMap = closure === null ? null : closure.map;
   const coupledBig = files.filter((row) => row.coupled && row.loc >= minLines);
-  const candidates = coupledBig
-    .filter((row) => row.classification === 'splittable-candidate')
-    .sort(compareCandidates);
+  const candidates = candidateRows(files, minLines, blocked, closureMap);
   const byClass: Record<Classification, number> = {
     'splittable-candidate': 0,
     'boundary-only': 0,
@@ -537,6 +800,9 @@ function renderMarkdown(files: FileMetrics[], funnel: Funnel, minLines: number, 
   lines.push('# 低 API 文件边界拆分分诊');
   lines.push('');
   lines.push('工具：' + TOOL + ' v' + VERSION + '。root：.；最小行数：' + minLines + '；候选 top ' + top + '。');
+  lines.push(closureMap === null
+    ? '排序：LOC 降序（非成本顺序；加 --closure-size 改按 closureLoc 升序）。'
+    : '排序：最小闭包 closureLoc 升序（extract-closure --closure-mode minimal，并发 ' + CLOSURE_CONCURRENCY + '，用时 ' + closure?.elapsedMs + 'ms）。');
   lines.push('');
   lines.push('## 漏斗');
   lines.push('');
@@ -568,14 +834,45 @@ function renderMarkdown(files: FileMetrics[], funnel: Funnel, minLines: number, 
   lines.push('| ui | ' + byClass.ui + ' |');
   lines.push('| not-worth | ' + byClass['not-worth'] + ' |');
   lines.push('');
-  lines.push('## 候选 top ' + top + '（排序：LOC 降序 → 内部依赖升序 → suspend+Flow 升序 → 路径）');
+  lines.push('## 候选 top ' + top + '（排序：' + (closureMap === null
+    ? 'LOC 降序 → 内部依赖升序 → suspend+Flow 升序 → 路径'
+    : 'closureLoc 升序 → closureFiles 升序 → LOC 降序 → 路径') + '）');
   lines.push('');
-  lines.push('| # | 文件 | LOC | 协程 import | 内部依赖 | suspend | Flow |');
-  lines.push('| ---: | --- | ---: | ---: | ---: | ---: | ---: |');
-  candidates.slice(0, top).forEach((row, index) => {
-    lines.push('| ' + (index + 1) + ' | ' + row.file + ' | ' + row.loc + ' | ' + row.imports.coroutines +
-      ' | ' + row.imports.internal + ' | ' + row.async.suspendCount + ' | ' + row.async.flowCount + ' |');
-  });
+  if (closureMap === null) {
+    lines.push('| # | 文件 | LOC | 协程 import | 内部依赖 | suspend | Flow |');
+    lines.push('| ---: | --- | ---: | ---: | ---: | ---: | ---: |');
+    candidates.slice(0, top).forEach((row, index) => {
+      lines.push('| ' + (index + 1) + ' | ' + row.file + ' | ' + row.loc + ' | ' + row.imports.coroutines +
+        ' | ' + row.imports.internal + ' | ' + row.async.suspendCount + ' | ' + row.async.flowCount + ' |');
+    });
+  } else {
+    lines.push('| # | 文件 | LOC | closureFiles | closureLoc | 协程 import | 内部依赖 |');
+    lines.push('| ---: | --- | ---: | ---: | ---: | ---: | ---: |');
+    candidates.slice(0, top).forEach((row, index) => {
+      const info = closureMap.get(row.file);
+      const filesText = info?.files === null || info?.files === undefined ? '失败' : String(info.files);
+      const locText = info?.loc === null || info?.loc === undefined ? '失败' : String(info.loc);
+      lines.push('| ' + (index + 1) + ' | ' + row.file + ' | ' + row.loc + ' | ' + filesText + ' | ' + locText +
+        ' | ' + row.imports.coroutines + ' | ' + row.imports.internal + ' |');
+    });
+  }
+  lines.push('');
+  lines.push('## blocked（detect-stack verdict）');
+  lines.push('');
+  if (blocked === null || !blocked.applied) {
+    lines.push('未启用：' + (blocked?.reason ?? '未提供 verdict'));
+  } else if (blocked.blocks.length === 0) {
+    lines.push('verdict ' + blocked.verdict + ' 没有 blockers。');
+  } else {
+    lines.push('blocker 模块：' + blocked.blocks.map((block) => block.module + ' → ' + block.route).join('；'));
+    lines.push('');
+    lines.push('已跳过 ' + blocked.skipped.length + ' 个候选（blockedSkipped）：');
+    lines.push('');
+    for (const skip of blocked.skipped) {
+      lines.push('- ' + skip.file + '（' + skip.module + ' = ' + skip.route + '；' + skip.reason + '）');
+    }
+    if (blocked.skipped.length === 0) lines.push('- （无候选落在这些模块下，检查 --root 与 verdict root 是否一致）');
+  }
   lines.push('');
   lines.push('## 复跑');
   lines.push('');
@@ -618,11 +915,23 @@ function main(argv: string[]): number {
   );
   const metrics = sources.map((entry) => analyzeSource(entry.rel, entry.text, pattern, projectRoot, args.minLines));
   const funnel = computeFunnel(metrics, files.length, skippedTestSources, args.minLines);
+  // #8：与 detect-stack 结论对齐——blockers 模块的候选进 blockedSkipped，不静默丢弃
+  const baseCandidates = metrics
+    .filter((row) => row.coupled && row.loc >= args.minLines && row.classification === 'splittable-candidate')
+    .sort(compareCandidates);
+  const verdictDisplay = args.verdict ?? DEFAULT_VERDICT;
+  const blocked = loadBlockedFilter(resolve(verdictDisplay), verdictDisplay, baseCandidates);
+  if (!blocked.applied) process.stderr.write('提示：' + (blocked.reason ?? '未启用 blocked 过滤') + '\n');
+  const remaining = blocked.skipped.length > 0
+    ? baseCandidates.filter((row) => !blocked.skipped.some((skip) => skip.file === row.file))
+    : baseCandidates;
+  // #7：--closure-size 才抽最小闭包（并发限流），否则保持 loc 排序并显式声明非成本
+  const closure = args.closureSize ? closureForCandidates(root, remaining) : null;
   const content = args.json
-    ? JSON.stringify(buildPayload(metrics, funnel, args.minLines, args.top, skippedByPolicy, gitignoreRoots, gitignoreWarnings), null, 2) + '\n'
+    ? JSON.stringify(buildPayload(metrics, funnel, args.minLines, args.top, skippedByPolicy, gitignoreRoots, gitignoreWarnings, closure, blocked), null, 2) + '\n'
     : args.md
-      ? renderMarkdown(metrics, funnel, args.minLines, args.top)
-      : renderSummary(funnel, metrics, args.minLines, args.top);
+      ? renderMarkdown(metrics, funnel, args.minLines, args.top, closure, blocked)
+      : renderSummary(funnel, metrics, args.minLines, args.top, closure, blocked);
   if (args.out !== null) {
     const outPath = resolve(args.out);
     try {
@@ -638,20 +947,36 @@ function main(argv: string[]): number {
   return EXIT_OK;
 }
 
-function renderSummary(funnel: Funnel, files: FileMetrics[], minLines: number, top: number): string {
-  const coupledBig = files.filter((row) => row.coupled && row.loc >= minLines);
-  const candidates = coupledBig
-    .filter((row) => row.classification === 'splittable-candidate')
-    .sort(compareCandidates);
+function renderSummary(
+  funnel: Funnel,
+  files: FileMetrics[],
+  minLines: number,
+  top: number,
+  closure: { map: Map<string, ClosureInfo>; elapsedMs: number } | null = null,
+  blocked: BlockedFilter | null = null,
+): string {
+  const closureMap = closure === null ? null : closure.map;
+  const candidates = candidateRows(files, minLines, blocked, closureMap);
   const lines: string[] = [];
   lines.push('扫描 ' + funnel.scannedKotlinFiles + ' 个 .kt（跳过测试源集 ' + funnel.skippedTestSources + ' 个）');
   lines.push('漏斗：coupled ' + funnel.coupledFiles + ' → coupled≥' + minLines + ' ' + funnel.coupledAtLeastMinLines +
     ' → 0 平台 import ' + funnel.zeroPlatformImports + ' → 窄依赖非 UI ' + funnel.narrowDepsNonUi +
     ' → 0 internal ' + funnel.zeroInternalImports);
+  lines.push(closureMap === null
+    ? '排序：按 loc 降序，非成本顺序（加 --closure-size 改按最小闭包 closureLoc 升序）'
+    : '排序：按最小闭包 closureLoc 升序（extract-closure --closure-mode minimal，用时 ' + closure?.elapsedMs + 'ms）');
+  if (blocked !== null && blocked.applied) {
+    lines.push('blocked：verdict 命中 ' + blocked.blocks.length + ' 个 blocker 模块，跳过 ' + blocked.skipped.length + ' 个候选' +
+      (blocked.skipped.length > 0 ? '（' + blocked.skipped.map((skip) => skip.file + ' ← ' + skip.module + '=' + skip.route).join('；') + '）' : ''));
+  } else {
+    lines.push('blocked：未启用（' + (blocked?.reason ?? '未提供 verdict') + '）');
+  }
   lines.push('候选（top ' + top + '，共 ' + candidates.length + '）：');
   candidates.slice(0, top).forEach((row, index) => {
+    const info = closureMap === null ? undefined : closureMap.get(row.file);
+    const cost = closureMap === null ? '' : '  closureFiles=' + (info?.files ?? '失败') + ' closureLoc=' + (info?.loc ?? '失败');
     lines.push('  ' + String(index + 1).padStart(2, ' ') + '. ' + row.file +
-      '  loc=' + row.loc + ' coroutines=' + row.imports.coroutines + ' internal=' + row.imports.internal +
+      '  loc=' + row.loc + cost + ' coroutines=' + row.imports.coroutines + ' internal=' + row.imports.internal +
       ' suspend=' + row.async.suspendCount + ' flow=' + row.async.flowCount);
   });
   lines.push('用 --json 或 --md 拿完整结果。');
