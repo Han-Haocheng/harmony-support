@@ -42,6 +42,8 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
+import { PolicyStats, shouldSkipDir, shouldSkipFile } from './scan-policy.ts';
 
 const EXIT_OK = 0;
 const EXIT_RUNTIME = 1;
@@ -66,6 +68,8 @@ const USAGE = [
   '  --out <path>     写文件而不是打 stdout（父目录会创建）',
   '  --min-lines <n>  计入漏斗的最小物理行数（默认 100）',
   '  --top <n>        候选表输出前 n 个（默认 8）',
+  '  --ignore-gitignore 诊断用：关闭 .gitignore 排除（默认开启；隐藏/deny 优先级不变）',
+  '  --gitignore-root <dir> 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）',
   '  --help, -h       打印本帮助',
   '',
   '分类：splittable-candidate / boundary-only / ui / not-worth（详见文件头注释）。',
@@ -79,6 +83,8 @@ interface Args {
   out: string | null;
   minLines: number;
   top: number;
+  ignoreGitignore: boolean;
+  gitignoreRoot: string;
   help: boolean;
 }
 
@@ -108,7 +114,7 @@ function parsePositiveInt(name: string, raw: string): number | null {
 }
 
 function parseArgs(argv: string[]): { args?: Args; error?: string } {
-  const args: Args = { root: '', json: false, md: false, out: null, minLines: 100, top: 8, help: false };
+  const args: Args = { root: '', json: false, md: false, out: null, minLines: 100, top: 8, ignoreGitignore: false, gitignoreRoot: '', help: false };
   const seen = new Set<string>();
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
@@ -126,6 +132,15 @@ function parseArgs(argv: string[]): { args?: Args; error?: string } {
       case 'md':
         args.md = true;
         continue;
+      case 'ignore-gitignore':
+        args.ignoreGitignore = true;
+        continue;
+      case 'gitignore-root': {
+        const value = argv[++i];
+        if (value === undefined || value === '' || value.startsWith('--')) return { error: '--gitignore-root 缺少取值' };
+        args.gitignoreRoot = value;
+        continue;
+      }
       case 'root': {
         const value = argv[++index];
         if (value === undefined || value.startsWith('--')) return { error: '--root 缺少目录' };
@@ -169,34 +184,61 @@ function failUsage(message: string): never {
 
 // ---------------------------------------------------------------- 扫描
 
-const SKIP_DIR_NAMES = new Set([
-  '.git', '.gradle', '.idea', '.vscode', 'build', 'out', 'target', 'obj', 'bin',
-  'node_modules', 'vendor', 'dist', 'coverage', '.next', '.nuxt', '.refs',
-  '.hvigor', '.ohos-tools', '.cxx',
-]);
+// 共享扫描策略（scan-policy）负责隐藏目录/deny 段/.gitignore；这里只保留本工具特有的额外跳过项。
+const EXTRA_DENY_SEGMENTS = ['target', 'obj', 'bin', '.vscode', '.next', '.nuxt', '.hvigor', '.ohos-tools', '.cxx'];
 const TEST_SOURCE_PATH = /(^|\/)src\/(test|androidTest)\//;
 
 function toPosix(path: string): string {
   return path.split('\\').join('/');
 }
 
-function listKotlinFiles(root: string): { files: string[]; skippedTestSources: number } {
+function listKotlinFiles(root: string, ignoreGitignore: boolean, explicitGitignoreRoot: string = ''): {
+  files: string[];
+  skippedTestSources: number;
+  skippedByPolicy: ReturnType<PolicyStats['toJSON']>;
+  gitignoreRoots: string[];
+  gitignoreWarnings: string[];
+} {
   const files: string[] = [];
   let skippedTestSources = 0;
+  const gitignore = ignoreGitignore ? null : new GitignoreMatcher(root);
+  const gitignoreRoots: string[] = [];
+  const gitignoreWarnings: string[] = [];
+  if (gitignore !== null) {
+    const info = findGitignoreRoot(root, explicitGitignoreRoot);
+    if (info.warning !== null) gitignoreWarnings.push(info.warning);
+    if (info.root !== null) gitignoreRoots.push(...gitignore.loadAncestors(info.root, root));
+  }
+  const policy = { includeVendor: false, gitignore, extraDenySegments: EXTRA_DENY_SEGMENTS };
+  const stats = new PolicyStats();
   const walk = (dir: string): void => {
+    if (gitignore !== null) gitignore.addFile(dir, toPosix(relative(root, dir)));
     const entries = readdirSync(dir, { withFileTypes: true })
       .slice()
       .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const abs = join(dir, entry.name);
+      const rel = toPosix(relative(root, abs));
       if (entry.isDirectory()) {
-        if (SKIP_DIR_NAMES.has(entry.name)) continue;
+        const skip = shouldSkipDir(rel, entry.name, policy);
+        if (skip !== null) {
+          if (skip.layer === 'gitignore' && gitignore !== null && gitignore.mightReincludeBelow(rel)) {
+            walk(abs);
+            continue;
+          }
+          stats.mark(skip);
+          continue;
+        }
         walk(abs);
         continue;
       }
       if (!entry.isFile() || !entry.name.endsWith('.kt')) continue;
-      const rel = toPosix(relative(root, abs));
+      const fileSkip = shouldSkipFile(rel, policy);
+      if (fileSkip !== null) {
+        stats.mark(fileSkip);
+        continue;
+      }
       if (TEST_SOURCE_PATH.test(rel)) {
         skippedTestSources++;
         continue;
@@ -206,7 +248,7 @@ function listKotlinFiles(root: string): { files: string[]; skippedTestSources: n
   };
   walk(root);
   files.sort();
-  return { files, skippedTestSources };
+  return { files, skippedTestSources, skippedByPolicy: stats.toJSON(), gitignoreRoots, gitignoreWarnings };
 }
 
 // ---------------------------------------------------------------- 单文件指标
@@ -409,7 +451,15 @@ function compareCandidates(left: FileMetrics, right: FileMetrics): number {
   return left.file < right.file ? -1 : left.file > right.file ? 1 : 0;
 }
 
-function buildPayload(files: FileMetrics[], funnel: Funnel, minLines: number, top: number): Record<string, unknown> {
+function buildPayload(
+  files: FileMetrics[],
+  funnel: Funnel,
+  minLines: number,
+  top: number,
+  skippedByPolicy: ReturnType<PolicyStats['toJSON']>,
+  gitignoreRoots: string[],
+  gitignoreWarnings: string[],
+): Record<string, unknown> {
   const coupledBig = files.filter((row) => row.coupled && row.loc >= minLines);
   const candidates = coupledBig
     .filter((row) => row.classification === 'splittable-candidate')
@@ -441,6 +491,9 @@ function buildPayload(files: FileMetrics[], funnel: Funnel, minLines: number, to
     top: candidates.slice(0, top).map(publicRow),
     candidates: candidates.map(publicRow),
     excludedShort,
+    skippedByPolicy,
+    gitignoreRoots,
+    gitignoreWarnings,
     notes: [
       '路径都相对 --root；无时间戳/绝对路径，同输入两次输出逐字节相同。',
       'LOC 用物理行数（split 换行后去掉末尾空行），coupled = 命中 adapters/languages.json#jvm.platformPatterns。',
@@ -544,10 +597,16 @@ function main(argv: string[]): number {
   const root = resolve(args.root);
   let files: string[];
   let skippedTestSources: number;
+  let skippedByPolicy: ReturnType<PolicyStats['toJSON']> = { hidden: 0, deny: 0, gitignore: 0, scope: 0, total: 0 };
+  let gitignoreRoots: string[] = [];
+  let gitignoreWarnings: string[] = [];
   try {
-    const listed = listKotlinFiles(root);
+    const listed = listKotlinFiles(root, args.ignoreGitignore, args.gitignoreRoot);
     files = listed.files;
     skippedTestSources = listed.skippedTestSources;
+    skippedByPolicy = listed.skippedByPolicy;
+    gitignoreRoots = listed.gitignoreRoots;
+    gitignoreWarnings = listed.gitignoreWarnings;
   } catch (error) {
     process.stderr.write('错误：无法读取 --root：' + args.root + '（' + (error as Error).message + '）\n');
     return EXIT_USAGE;
@@ -560,7 +619,7 @@ function main(argv: string[]): number {
   const metrics = sources.map((entry) => analyzeSource(entry.rel, entry.text, pattern, projectRoot, args.minLines));
   const funnel = computeFunnel(metrics, files.length, skippedTestSources, args.minLines);
   const content = args.json
-    ? JSON.stringify(buildPayload(metrics, funnel, args.minLines, args.top), null, 2) + '\n'
+    ? JSON.stringify(buildPayload(metrics, funnel, args.minLines, args.top, skippedByPolicy, gitignoreRoots, gitignoreWarnings), null, 2) + '\n'
     : args.md
       ? renderMarkdown(metrics, funnel, args.minLines, args.top)
       : renderSummary(funnel, metrics, args.minLines, args.top);

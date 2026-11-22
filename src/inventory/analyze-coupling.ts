@@ -18,6 +18,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, extname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
+import { shouldSkipDir, shouldSkipFile } from './scan-policy.ts';
+import { detectStack } from './detect-stack.ts';
 
 interface LangConfig {
   name: string;
@@ -50,6 +53,9 @@ const USAGE = [
   '  --top <n>      模块排序取前 n 个（默认 15，正整数）',
   '  --include <rel> 只扫描该子目录（可重复；相对 --root；传 detect-stack scope.modules）',
   '  --exclude <rel> 跳过该子路径（可重复；相对 --root；传 detect-stack scope.excluded）',
+  '  --scoped       用 detect-stack 的 scope 收敛（modules→include、excluded→exclude；与 port analyze 同源）',
+  '  --ignore-gitignore 诊断用：关闭 .gitignore 排除（默认开启）',
+  '  --gitignore-root <dir> 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）',
   '  --json         输出机器可读 JSON（不打印人类摘要）',
   '  --list-langs   列出 adapters/languages.json 支持的语言与状态',
   '  --help, -h     显示本帮助',
@@ -72,8 +78,9 @@ const USAGE = [
   '退出码：0 = 统计完成；2 = 用法错误（含 --root 不存在 / 没有匹配文件）',
 ].join('\n');
 
-const VALUE_OPTS = new Set(['root', 'lang', 'top', 'include', 'exclude']);
-const BOOL_OPTS = new Set(['json', 'list-langs', 'help']);
+const VALUE_OPTS = new Set(['root', 'lang', 'top', 'include', 'exclude', 'gitignore-root']);
+const BOOL_OPTS = new Set(['json', 'list-langs', 'help', 'scoped', 'ignore-gitignore']);
+
 
 function failUsage(message: string): never {
   console.error('analyze-coupling: ' + message);
@@ -173,8 +180,30 @@ function pathList(key: 'include' | 'exclude'): string[] {
   return out;
 }
 
-const includePaths = pathList('include');
-const excludePaths = pathList('exclude');
+const explicitIncludes = pathList('include');
+const explicitExcludes = pathList('exclude');
+const useScoped = args.scoped === true;
+const ignoreGitignore = args['ignore-gitignore'] === true;
+// --scoped：复用 detect-stack 的 scope（modules→include、excluded→exclude），与 port analyze 同源。
+let scopedIncludes: string[] = [...explicitIncludes];
+let scopedExcludes: string[] = [...explicitExcludes];
+let scopeApplied = false;
+if (useScoped) {
+  const detected = detectStack({ root: rootDir, ignoreGitignore });
+  if (detected.failure !== null) failUsage('--scoped 依赖的 detect-stack 失败：' + detected.failure.message);
+  const input = detected.stackInput;
+  if (input === null) failUsage('--scoped 依赖的 detect-stack 未产出 stack-input');
+  const modulePaths = input.scope.modules
+    .map((module) => module.path)
+    .filter((modulePath) => modulePath !== '' && modulePath !== '.')
+    .map((modulePath) => modulePath.replace(/\\/g, '/'));
+  scopedIncludes = explicitIncludes.length > 0 ? explicitIncludes : modulePaths;
+  const mergedExcludes = new Set<string>([...explicitExcludes, ...input.scope.excluded.map((entry) => entry.path)]);
+  scopedExcludes = [...mergedExcludes].sort();
+  scopeApplied = true;
+}
+const includePaths = scopedIncludes;
+const excludePaths = scopedExcludes;
 // 嵌套 include 去重：保留最短前缀，避免同一文件被统计两次
 const compactIncludes = includePaths
   .slice()
@@ -191,7 +220,20 @@ for (const [id, cfg] of Object.entries(LANGS)) {
   for (const ext of cfg.extensions) extToLang.set(ext, id);
 }
 
-const SKIP_DIRS = new Set(['build', 'node_modules', 'gradle', '.git', '.gradle', '.idea', 'oh_modules', '.hvigor', 'test', 'androidTest', 'ohosTest', '__tests__', 'dist', 'out']);
+// 策略层（scan-policy）负责 deny 段/隐藏目录/.gitignore；这里只保留 analyze 特有的额外跳过项，
+// 以保持既有口径不变（gradle/oh_modules/test/... 原先在 SKIP_DIRS 里）。
+const EXTRA_DENY_SEGMENTS = ['gradle', 'oh_modules', 'test', 'androidTest', 'ohosTest', '__tests__', 'target', 'obj', 'bin'];
+const gitignoreRootArg = typeof args['gitignore-root'] === 'string' ? (args['gitignore-root'] as string) : undefined;
+const gitignoreMatcher = ignoreGitignore ? null : new GitignoreMatcher(rootDir);
+const gitignoreAncestorRoots = (() => {
+  if (gitignoreMatcher === null) return [] as string[];
+  const info = findGitignoreRoot(rootDir, gitignoreRootArg);
+  if (info.warning !== null) console.error('warning: ' + info.warning);
+  return info.root === null ? [] : gitignoreMatcher.loadAncestors(info.root, rootDir);
+})();
+// analyze 历来把 vendor/third_party/Pods 当源码扫（旧 SKIP_DIRS 不含它们）；为不改变既有口径，
+// 这里用 includeVendor=true 只放宽这三段，隐藏目录/.gitignore/其它 deny 段照旧生效。
+const scanPolicy = { includeVendor: true, gitignore: gitignoreMatcher, exclude: excludePaths, extraDenySegments: EXTRA_DENY_SEGMENTS };
 const patternCache = new Map<string, RegExp[]>();
 function patternsOf(lang: string): RegExp[] {
   let p = patternCache.get(lang);
@@ -264,19 +306,28 @@ function relOf(abs: string): string {
   return rel === '' ? '.' : rel;
 }
 
-/** 只扫 --include 指定的子目录（栈判定 scope.modules），并跳过 --exclude（scope.excluded）。 */
+/** 只扫 --include 指定的子目录（栈判定 scope.modules），并跳过策略层（deny/隐藏/.gitignore）与 --exclude。 */
 function walk(dir: string): void {
-  if (dir !== rootDir && excludedRel(relOf(dir))) return;
+  if (gitignoreMatcher !== null) {
+    const baseDir = relOf(dir);
+    gitignoreMatcher.addFile(dir, baseDir === '.' ? '' : baseDir);
+  }
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue;
     const p = join(dir, entry.name);
+    const rel = relOf(p);
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      if (excludedRel(relOf(p))) continue;
+      const skip = shouldSkipDir(rel, entry.name, scanPolicy);
+      if (skip !== null) {
+        if (skip.layer === 'gitignore' && gitignoreMatcher !== null && gitignoreMatcher.mightReincludeBelow(rel)) {
+          walk(p);
+          continue;
+        }
+        continue;
+      }
       walk(p);
       continue;
     }
-    if (excludedRel(relOf(p))) continue;
+    if (shouldSkipFile(rel, scanPolicy) !== null) continue;
     const lang = extToLang.get(extname(entry.name));
     if (!lang) continue;
     const src = readFileSync(p, 'utf8');
@@ -351,8 +402,15 @@ for (const r of rows) {
   buckets.set(pkg, b);
 }
 
+if (gitignoreMatcher !== null && gitignoreMatcher.warnings.length > 0) {
+  for (const warning of gitignoreMatcher.warnings) console.error('warning: ' + warning);
+}
 const result = {
   root: rootDir,
+  scopeApplied,
+  scopeSource: scopeApplied ? 'detect-stack' : 'cli',
+  denominatorKind: scopeApplied ? 'scoped' : 'root',
+  gitignoreRoots: gitignoreAncestorRoots,
   languages: langsPresent,
   ...overall,
   ...(includeStats.length > 0 ? { includeStats } : {}),
@@ -374,6 +432,7 @@ if (args.json) {
 
 function printHumanReport(): void {
   console.log('根目录: ' + result.root);
+  console.log('扫描口径: ' + result.denominatorKind + (result.scopeApplied ? '（scope 来源 " + result.scopeSource + "）' : '（未套用 scope）'));
   console.log('语言: ' + result.languages.map((l) => l + '(' + LANGS[l].status + ')').join(', '));
   console.log('文件 ' + result.files + '，总行数 ' + result.totalLoc);
   console.log('耦合原平台 ' + result.coupledFiles + ' 个文件 / ' + result.coupledLoc + ' 行');

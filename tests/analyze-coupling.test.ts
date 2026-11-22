@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +32,8 @@ function runAnalyze(args: string[], cwd: string) {
   return { code: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
 
-function analyzeJson(root: string, extra: string[] = []) {
-  const res = runAnalyze(['--root', root, '--json', ...extra], root);
+function analyzeJson(root: string, extra: string[] = [], cwd: string = root) {
+  const res = runAnalyze(['--root', root, '--json', ...extra], cwd);
   assert.equal(res.code, 0, res.stderr);
   return JSON.parse(res.stdout) as {
     files: number;
@@ -221,4 +221,89 @@ test('--help：列出 --json 的实际字段与取值（autoConvertiblePct/total
     assert.ok(help.includes(field), 'help 应包含 JSON 字段 ' + field);
   }
   assert.ok(help.includes('high') && help.includes('medium') && help.includes('low'), 'help 应说明 verdict 取值');
+});
+
+// ---------------------------------------------------------------------------
+// .gitignore / 共享扫描策略 / --scoped（口径收敛）
+// ---------------------------------------------------------------------------
+const FIXTURES = join(repoRoot, 'tests', 'fixtures', 'detect-stack');
+
+test('analyze-coupling: .gitignore 默认排除 generated/，--ignore-gitignore 关闭', (t) => {
+  const cwd = makeTmp(t);
+  const on = runAnalyze(['--root', join(FIXTURES, 'gitignore-detect'), '--json'], cwd);
+  assert.equal(on.code, 0, on.stderr);
+  const onJson = JSON.parse(on.stdout) as { files: number; scopeApplied: boolean; denominatorKind: string };
+  // analyze 同时扫 js-ts：gitignore-detect 里 vite.config.ts 计入，generated/Gen.kt 不计入 ⇒ 2
+  assert.equal(onJson.files, 2, 'generated/Gen.kt 不得计入');
+  assert.equal(onJson.scopeApplied, false);
+  assert.equal(onJson.denominatorKind, 'root');
+  const off = JSON.parse(runAnalyze(['--root', join(FIXTURES, 'gitignore-detect'), '--json', '--ignore-gitignore'], cwd).stdout) as { files: number };
+  assert.equal(off.files, 3, '关闭后 generated/Gen.kt 计入');
+});
+
+test('analyze-coupling: 共享策略跳过 .worktrees/.hidden/out/generated', (t) => {
+  const cwd = makeTmp(t);
+  const on = runAnalyze(['--root', join(FIXTURES, 'policy-skip'), '--json'], cwd);
+  assert.equal(on.code, 0, on.stderr);
+  const onJson = JSON.parse(on.stdout) as { files: number };
+  // 计入：app/Foo.kt + vite.config.ts；跳过：.worktrees/out/.hidden/generated
+  assert.equal(onJson.files, 2, '只有 app/Foo.kt 与 vite.config.ts 计入');
+  const off = JSON.parse(runAnalyze(['--root', join(FIXTURES, 'policy-skip'), '--json', '--ignore-gitignore'], cwd).stdout) as { files: number };
+  assert.equal(off.files, 3, '关闭 gitignore 只放行 generated/w.kt，hidden/deny 不变');
+});
+
+test('analyze-coupling: --scoped 与 port analyze、assess-conversion --scoped 分母一致', (t) => {
+  const cwd = makeTmp(t);
+  const root = join(FIXTURES, 'android-multi');
+  const scopedRes = runAnalyze(['--root', root, '--json', '--scoped'], cwd);
+  assert.equal(scopedRes.code, 0, scopedRes.stderr);
+  const scoped = JSON.parse(scopedRes.stdout) as { files: number; totalLoc: number; scopeApplied: boolean; scopeSource: string; denominatorKind: string };
+  assert.equal(scoped.scopeApplied, true);
+  assert.equal(scoped.scopeSource, 'detect-stack');
+  assert.equal(scoped.denominatorKind, 'scoped');
+
+  const portReport = join(cwd, 'port-report.json');
+  const port = spawnSync(process.execPath, [join(repoRoot, 'cli', 'port.ts'), '--src', root, '--stages', 'analyze', '--report', portReport], { cwd, encoding: 'utf8' });
+  assert.equal(port.status, 0, port.stderr);
+  const report = JSON.parse(readFileSync(portReport, 'utf8')) as { stages: Array<{ name: string; metrics?: { files?: number; totalLoc?: number } }> };
+  const analyzeStage = report.stages.find((stage) => stage.name === 'analyze');
+  assert.ok(analyzeStage?.metrics !== undefined);
+  assert.equal(analyzeStage.metrics.files, scoped.files, 'analyze --scoped 与 port analyze files 一致');
+  assert.equal(analyzeStage.metrics.totalLoc, scoped.totalLoc, 'analyze --scoped 与 port analyze totalLoc 一致');
+
+  const assess = spawnSync(process.execPath, [join(repoRoot, 'cli', 'assess-conversion.ts'), '--root', root, '--lang', 'jvm', '--scoped', '--json', '--out', join(cwd, 'assess-out')], { cwd, encoding: 'utf8' });
+  assert.equal(assess.status, 0, assess.stderr);
+  const assessJson = JSON.parse(assess.stdout) as { scopeApplied: boolean; denominator: { files: number; lines: number }; classificationSources: { categories: { algorithm: string }; analyzeAuto: { relation: string } } };
+  assert.equal(assessJson.scopeApplied, true);
+  assert.equal(assessJson.denominator.files, scoped.files, 'assess --scoped 与 analyze --scoped files 一致');
+  assert.equal(assessJson.denominator.lines, scoped.totalLoc, 'assess --scoped 与 analyze --scoped totalLoc 一致');
+  assert.match(assessJson.classificationSources.categories.algorithm, /conversion-share\.json/);
+  assert.match(assessJson.classificationSources.analyzeAuto.relation, /不同源/);
+});
+
+// ---------------------------------------------------------------------------
+// 祖先 .gitignore：子目录起扫继承仓库根规则（analyze / assess 同一根因）
+// ---------------------------------------------------------------------------
+const ANCESTOR_APP = join(repoRoot, 'tests', 'fixtures', 'gitignore-ancestor', 'repo', 'app');
+const ANCESTOR_REPO = join(repoRoot, 'tests', 'fixtures', 'gitignore-ancestor', 'repo');
+
+test('analyze-coupling: 子目录起扫继承祖先 .gitignore（generated/）', (t) => {
+  const cwd = makeTmp(t);
+  const on = runAnalyze(['--root', ANCESTOR_APP, '--json'], cwd);
+  assert.equal(on.code, 0, on.stderr);
+  const onJson = JSON.parse(on.stdout) as { files: number; gitignoreRoots: string[] };
+  // 计入 src/main/Keep.kt + vite.config.ts（js-ts）；src/generated/Foo.kt 被祖先规则排除
+  assert.equal(onJson.files, 2, '祖先 generated/ 生效，Foo.kt 不计入');
+  assert.ok(onJson.gitignoreRoots.some((r) => r.endsWith('/gitignore-ancestor/repo')), 'gitignoreRoots 含仓库根');
+  const off = JSON.parse(runAnalyze(['--root', ANCESTOR_APP, '--json', '--ignore-gitignore'], cwd).stdout) as { files: number };
+  assert.equal(off.files, 3, '--ignore-gitignore 后 Foo.kt 计入');
+});
+
+test('assess-conversion: 子目录起扫继承祖先 .gitignore 并在报告标 gitignoreRoots', (t) => {
+  const cwd = makeTmp(t);
+  const res = spawnSync(process.execPath, [join(repoRoot, 'cli', 'assess-conversion.ts'), '--root', ANCESTOR_APP, '--lang', 'jvm', '--scoped', '--json', '--out', join(cwd, 'assess-anc')], { cwd, encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const report = JSON.parse(res.stdout) as { scopeApplied: boolean; gitignoreRoots: string[] };
+  assert.equal(report.scopeApplied, true);
+  assert.ok(report.gitignoreRoots.includes(ANCESTOR_REPO), 'assess 报告必须记录祖先 .gitignore 根');
 });

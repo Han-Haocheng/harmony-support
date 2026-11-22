@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * detect-stack —— L1 判定器骨架：输入形态（stack-input/4）+ 路线裁决（stack-verdict/3）。
+ * detect-stack —— L1 判定器骨架：输入形态（stack-input/5）+ 路线裁决（stack-verdict/3）。
  *
  * 契约（唯一真源，本文件不发明字段）：
  *   docs/contracts/stack-input.md      kind 三值 / 按栈解析 scope / deny 集合 / E_* 拒绝
@@ -42,7 +42,7 @@
  *   6 无 external 且无任何可执行部分（blockers 覆盖全部模块，不产交接包）
  *
  * 说明（schema 3 口径以 Lead 裁决 2026-11-21 为准；与文档的差异都集中在此，不静默发明）：
- *   - 顶层 scope / stacks 必填（stack-verdict/3）；input 内嵌完整 stack-input/4 产物，与 inputRef 同时给
+ *   - 顶层 scope / stacks 必填（stack-verdict/3）；input 内嵌完整 stack-input/5 产物，与 inputRef 同时给
  *     （契约允许二选一，同时给便于一次消费）。
  *   - handoff-pack/2：limits 必填非空；verdict.handoffPack 额外附带 limits 原文数组，
  *     用于满足「JSON 调用方必须有 limits 原文」（handoff-pack §2.4.6）。
@@ -65,12 +65,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
+import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
+import { PolicyStats, shouldSkipDir, shouldSkipFile } from './scan-policy.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ---------------------------------------------------------------------------
 // §1 schema / 退出码 / 路线注册表
 // ---------------------------------------------------------------------------
-const SCHEMA_INPUT = 'stack-input/4';
+const SCHEMA_INPUT = 'stack-input/5';
 const SCHEMA_VERDICT = 'stack-verdict/3';
 const SCHEMA_HANDOFF = 'handoff-pack/2';
 
@@ -381,6 +383,10 @@ export interface DetectOptions {
   root?: string;
   apk?: string;
   includeVendor?: boolean;
+  /** 诊断用：关闭 .gitignore 排除（默认开启，契约 stack-input 2.6）。 */
+  ignoreGitignore?: boolean;
+  /** 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）。 */
+  gitignoreRoot?: string;
   /** 迁移路线注册表路径（默认 <repo>/rules/migration-routes.json；也可用 ARKTS_MIGRATION_ROUTES）。 */
   routes?: string;
 }
@@ -423,7 +429,7 @@ export interface StackInput {
     hasManifest: boolean;
     contentHash: string;
   } | null;
-  options: { includeVendor: boolean };
+  options: { includeVendor: boolean; ignoreGitignore: boolean };
   contentHash: string;
 }
 
@@ -764,7 +770,8 @@ function emptyStats(): ScanStats {
 
 function pushExcluded(list: ExcludedEntry[], path: string, reason: string): void {
   if (list.length >= 500) return;
-  if (list.some((e) => e.path === path && e.reason === reason)) return;
+  // 契约 2.6 第 2 条：同一路径只允许一条记录（deny/hidden 先判，因此 gitignore 不会覆盖已有原因）
+  if (list.some((e) => e.path === path)) return;
   list.push({ path, reason });
 }
 
@@ -773,12 +780,35 @@ interface WalkResult {
   excluded: ExcludedEntry[];
   truncated: boolean;
   visitedFiles: number;
+  /** 已加载的 .gitignore 规则条数（关闭时为 0） */
+  gitignoreRules: number;
+  /** 祖先 .gitignore 所在目录（绝对路径；排查“为什么被忽略”） */
+  gitignoreRoots: string[];
+  /** .gitignore 不可读/格式异常的降级提示（不改变退出码） */
+  warnings: string[];
+}
+
+/** 构建带祖先 .gitignore 的匹配器（向上找 .git 仓库根；--gitignore-root 可覆盖）。 */
+function buildGitignore(
+  scanRootAbs: string,
+  ignoreGitignore: boolean,
+  explicitRoot?: string,
+): { matcher: GitignoreMatcher | null; roots: string[]; warnings: string[] } {
+  if (ignoreGitignore) return { matcher: null, roots: [], warnings: [] };
+  const info = findGitignoreRoot(scanRootAbs, explicitRoot);
+  const warnings: string[] = [];
+  if (info.warning !== null) warnings.push(info.warning);
+  const matcher = new GitignoreMatcher(scanRootAbs);
+  let roots: string[] = [];
+  if (info.root !== null) roots = matcher.loadAncestors(info.root, scanRootAbs);
+  return { matcher, roots, warnings };
 }
 
 function walkScope(
   rootAbs: string,
   modules: ModuleEntry[],
   includeVendor: boolean,
+  gitignore: GitignoreMatcher | null,
 ): WalkResult {
   const stats = new Map<string, ScanStats>();
   for (const m of modules) stats.set(m.name, emptyStats());
@@ -796,6 +826,7 @@ function walkScope(
   };
 
   const excluded: ExcludedEntry[] = [];
+  const policy = { includeVendor, gitignore };
   const MAX_FILES = 20000;
   let visitedFiles = 0;
   let truncated = false;
@@ -803,6 +834,8 @@ function walkScope(
 
   while (stack.length > 0) {
     const cur = stack.pop() as { abs: string; rel: string };
+    // 增量加载当前目录的 .gitignore：祖先先加载、后代后加载 ⇒ 深层优先
+    if (gitignore !== null) gitignore.addFile(cur.abs, cur.rel);
     let names: string[];
     try {
       names = readdirSync(cur.abs).sort();
@@ -823,13 +856,25 @@ function walkScope(
         continue;
       }
       if (st.isDirectory()) {
-        const deny = denyReason(name, includeVendor);
-        if (deny !== null) {
-          pushExcluded(excluded, rel, deny);
+        const skip = shouldSkipDir(rel, name, policy);
+        if (skip !== null) {
+          // 目录被忽略但存在取反规则可能重新包含其子孙 ⇒ 仍然下钻，逐文件判定
+          if (skip.layer === 'gitignore' && gitignore !== null && gitignore.mightReincludeBelow(rel)) {
+            stack.push({ abs, rel });
+            continue;
+          }
+          pushExcluded(excluded, rel, skip.reason);
           continue;
         }
         stack.push({ abs, rel });
         continue;
+      }
+      if (gitignore !== null) {
+        const skipFile = shouldSkipFile(rel, policy);
+        if (skipFile !== null) {
+          pushExcluded(excluded, rel, skipFile.reason);
+          continue;
+        }
       }
       if (visitedFiles >= MAX_FILES) {
         truncated = true;
@@ -853,7 +898,15 @@ function walkScope(
       }
     }
   }
-  return { stats, excluded, truncated, visitedFiles };
+  return {
+    stats,
+    excluded,
+    truncated,
+    visitedFiles,
+    gitignoreRules: gitignore === null ? 0 : gitignore.ruleCount,
+    warnings: gitignore === null ? [] : gitignore.warnings,
+    gitignoreRoots: [],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,6 +1555,7 @@ export function detectStack(options: DetectOptions): DetectResult {
   const registry = ensureRegistry(options.routes);
   if (registry.error !== null) return fail('E_ROUTES_REGISTRY', registry.error);
   const includeVendor = options.includeVendor === true;
+  const ignoreGitignore = options.ignoreGitignore === true;
   const apkInput = options.apk !== undefined && options.apk !== '';
   const rootInput = options.root !== undefined && options.root !== '';
   if (!apkInput && !rootInput) {
@@ -1540,7 +1594,7 @@ export function detectStack(options: DetectOptions): DetectResult {
       sources,
       scope,
       apk: apkMeta,
-      options: { includeVendor },
+      options: { includeVendor, ignoreGitignore },
       contentHash: contentHashOf('apk', stacks, inputPath, sources),
     };
     const stats = new Map<string, ScanStats>([[ 'apk', emptyStats() ]]);
@@ -1593,7 +1647,9 @@ export function detectStack(options: DetectOptions): DetectResult {
     const uniq = dedupeSources(sources);
     const scope = resolveScope(inputPath, 'unknown', [], new Map(), includeVendor);
     // 零栈证据也要把被跳过路径逐条落盘（stack-input §2.2 第 10 条）
-    const unknownWalk = walkScope(inputPath, scope.modules, includeVendor);
+    const unknownGi = buildGitignore(inputPath, ignoreGitignore, options.gitignoreRoot);
+    const unknownWalk = walkScope(inputPath, scope.modules, includeVendor, unknownGi.matcher);
+    unknownWalk.gitignoreRoots = unknownGi.roots;
     scope.excluded = unknownWalk.excluded.sort((a, b) => (a.path + a.reason).localeCompare(b.path + b.reason));
     const stackInput: StackInput = {
       schemaVersion: SCHEMA_INPUT,
@@ -1603,7 +1659,7 @@ export function detectStack(options: DetectOptions): DetectResult {
       sources: uniq,
       scope,
       apk: null,
-      options: { includeVendor },
+      options: { includeVendor, ignoreGitignore },
       contentHash: contentHashOf('unknown', [], inputPath, uniq),
     };
     const decision: RouteDecision = { route: null, confidence: 'low', ambiguous: { candidates: [] }, requiresHuman: true };
@@ -1642,7 +1698,9 @@ export function detectStack(options: DetectOptions): DetectResult {
 
   // 已知栈：解析 scope（按栈并集）
   const scopeResolved = resolveScope(inputPath, kind, stacks, detected.moduleDirs, includeVendor);
-  const walk = walkScope(inputPath, scopeResolved.modules, includeVendor);
+  const gitignore = buildGitignore(inputPath, ignoreGitignore, options.gitignoreRoot);
+  const walk = walkScope(inputPath, scopeResolved.modules, includeVendor, gitignore.matcher);
+  walk.gitignoreRoots = gitignore.roots;
   enrichStats(inputPath, scopeResolved.modules, walk.stats);
   collectOutOfScope(inputPath, scopeResolved.modules, includeVendor, walk.excluded, stacks);
   const excluded = [...scopeResolved.excluded, ...walk.excluded].sort((a, b) => (a.path + a.reason).localeCompare(b.path + b.reason));
@@ -1668,7 +1726,7 @@ export function detectStack(options: DetectOptions): DetectResult {
     sources,
     scope,
     apk: null,
-    options: { includeVendor },
+    options: { includeVendor, ignoreGitignore },
     contentHash: contentHashOf(kind, stacks, inputPath, sources),
   };
 
@@ -1696,6 +1754,14 @@ export function detectStack(options: DetectOptions): DetectResult {
     unresolvedReason: scopeResolved.unresolvedReason,
   });
   if (walk.truncated) verdict.notes += ' 扫描达到 20000 文件上限，统计为下界。';
+  const gitignoreExcluded = walk.excluded.filter((e) => e.reason.startsWith('gitignore:')).length;
+  if (!ignoreGitignore && walk.gitignoreRules > 0) {
+    verdict.notes += ' .gitignore 已启用：读取 ' + walk.gitignoreRules + ' 条规则，排除 ' + gitignoreExcluded + ' 项（stack-input 2.6）。';
+  }
+  if (ignoreGitignore) verdict.notes += ' 已开启 --ignore-gitignore（诊断用）：excluded 不含 gitignore:* 条目。';
+  for (const warning of walk.warnings) verdict.notes += ' gitignore warning: ' + warning;
+  for (const warning of gitignore.warnings) verdict.notes += ' gitignore warning: ' + warning;
+  if (walk.gitignoreRoots.length > 0) verdict.notes += ' gitignoreRoots: ' + walk.gitignoreRoots.join(', ');
   return { exitCode, rejection: null, failure: null, verdict, stackInput, handoff, human: humanSummary(verdict, exitCode, handoff) };
 }
 
@@ -1778,7 +1844,7 @@ function finishVerdict(args: FinishArgs): { verdict: Verdict; handoff: HandoffPa
   if (args.includeVendor) notes.push('已开启 --include-vendor：仅放宽 vendor/third_party/Pods，.refs 与隐藏目录仍永久 deny（stack-input §3.5）。');
   if (blockers.length > 0) notes.push('blockers 非空：' + blockers.map((b) => b.module).join(', ') + ' 不可迁移，已逐条打印；部分可做不报 6（gate-exit-codes §2.3）。');
   if (stackInput.scope.excluded.length > 0) notes.push('scope.excluded 逐条记录被跳过路径，未汇总成数字（stack-input §2.2 第 10 条）。');
-  notes.push('stack-verdict/3：顶层 scope/stacks 必填，input 内嵌 stack-input/4 且与 inputRef 同时给；handoff-pack/2 的 limits 必填非空，verdict.handoffPack 附 limits 原文。');
+  notes.push('stack-verdict/3：顶层 scope/stacks 必填，input 内嵌 stack-input/5 且与 inputRef 同时给；handoff-pack/2 的 limits 必填非空，verdict.handoffPack 附 limits 原文。');
   const verdict: Verdict = {
     schemaVersion: SCHEMA_VERDICT,
     kind: stackInput.kind,
@@ -1887,6 +1953,10 @@ function buildEvidenceEntries(ev: Evidence, scope: Scope, walk: WalkResult, tieb
   if (ev.cordovaWidget) out.push({ type: 'cordovaWidgetConfig', value: true, ref: 'config.xml <widget>' });
   if (ev.cordovaWwwJs) out.push({ type: 'cordovaWwwCordovaJs', value: true, ref: 'www/cordova.js' });
   if (ev.capacitorDep) out.push({ type: 'capacitorDep', value: true, ref: 'package.json @capacitor/*' });
+  if (walk.gitignoreRules > 0) out.push({ type: 'gitignoreRules', value: walk.gitignoreRules, ref: '.gitignore' });
+  if (walk.gitignoreRoots.length > 0) out.push({ type: 'gitignoreRoots', value: walk.gitignoreRoots, ref: 'ancestor .gitignore' });
+  const gitignoreExcluded = walk.excluded.filter((e) => e.reason.startsWith('gitignore:')).length;
+  if (gitignoreExcluded > 0) out.push({ type: 'gitignoreExcluded', value: gitignoreExcluded, ref: 'scope.excluded' });
   if (ev.webAssetsOwn) out.push({ type: 'webAssets', value: true, ref: 'assets/www | public/index.html' });
   if (walk.truncated) out.push({ type: 'scanTruncated', value: true, ref: 'walkScope MAX_FILES=20000' });
   if (tiebreak !== null) out.push({ type: 'tiebreak', value: tiebreak.chosen, ref: tiebreak.ruleId });
@@ -1995,6 +2065,8 @@ const USAGE = [
   '  --json            输出 verdict JSON（stdout 只含 JSON）',
   '  --out <path>      额外把 verdict 写到该路径（默认写 <cwd>/out/stack/verdict.json）',
   '  --include-vendor  放宽 vendor/third_party/Pods（.refs 与隐藏目录仍永久 deny）',
+  '  --ignore-gitignore 诊断用：关闭 .gitignore 排除（默认开启；deny/隐藏目录优先级不变）',
+  '  --gitignore-root <dir> 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）',
   '  --routes <path>   迁移路线注册表（默认 <repo>/rules/migration-routes.json）',
   '  --help, -h        打印本帮助',
   '',
@@ -2008,6 +2080,13 @@ export function parseArgs(argv: string[]): CliArgs {
     if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--json') args.json = true;
     else if (a === '--include-vendor') args.includeVendor = true;
+    else if (a === '--ignore-gitignore') args.ignoreGitignore = true;
+    else if (a === '--gitignore-root') {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) throw new Error('--gitignore-root 缺少取值');
+      args.gitignoreRoot = v;
+      i += 1;
+    }
     else if (a === '--root' || a === '--apk' || a === '--out' || a === '--routes') {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) throw new Error(a + ' 缺少取值');
@@ -2086,7 +2165,14 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     return EXIT_OK;
   }
   const outDirAbs = args.out !== null ? dirname(resolve(args.out)) : resolve(process.cwd(), 'out/stack');
-  const result = detectStack({ root: args.root, apk: args.apk, includeVendor: args.includeVendor, routes: args.routes });
+  const result = detectStack({
+    root: args.root,
+    apk: args.apk,
+    includeVendor: args.includeVendor,
+    ignoreGitignore: args.ignoreGitignore,
+    gitignoreRoot: args.gitignoreRoot,
+    routes: args.routes,
+  });
   if (registryWarnings.length > 0) {
     process.stderr.write(registryWarnings.map((w) => 'warning: ' + w).join('\n') + '\n');
   }

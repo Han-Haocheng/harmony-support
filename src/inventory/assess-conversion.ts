@@ -24,6 +24,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
+import { shouldSkipDir, shouldSkipFile } from './scan-policy.ts';
+import { detectStack } from './detect-stack.ts';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const RULES_PATH = join(repoRoot, 'rules', 'conversion-share.json');
@@ -59,6 +62,9 @@ const USAGE = [
   '  --lang <id>        语言（当前支持 jvm；规则见 rules/conversion-share.json）',
   '  --profile <id>     broad | conservative（默认 conservative）',
   '  --production-only  conservative 下再排除 test/macrobenchmark（baselineProfile），分母 2,093/402,755',
+  '  --scoped           用 detect-stack 的 scope 收敛（modules→include、excluded→exclude；与 port analyze 同源）',
+  '  --ignore-gitignore 诊断用：关闭 .gitignore 排除（默认开启）',
+  '  --gitignore-root <dir> 诊断用：显式指定祖先 .gitignore 的仓库根（默认向上找 .git）',
   '  --json             stdout 输出结构化 JSON',
   '  --md               stdout 输出 Markdown 报告',
   '  --out <dir>        报告目录（默认 <cwd>/out/conversion-share；不得位于 --root 内）',
@@ -180,6 +186,11 @@ type Profile = 'broad' | 'conservative';
 interface ScanOptions {
   includeTestVariants: boolean;
   productionOnly: boolean;
+  ignoreGitignore?: boolean;
+  gitignoreRoot?: string;
+  scopeInclude?: string[];
+  scopeExclude?: string[];
+  scopeApplied?: boolean;
 }
 
 interface CompiledConservative {
@@ -219,8 +230,8 @@ interface RulesFile {
   };
 }
 
-const VALUE_OPTS = new Set(['root', 'lang', 'out', 'profile']);
-const BOOL_OPTS = new Set(['json', 'md', 'help', 'production-only']);
+const VALUE_OPTS = new Set(['root', 'lang', 'out', 'profile', 'gitignore-root']);
+const BOOL_OPTS = new Set(['json', 'md', 'help', 'production-only', 'scoped', 'ignore-gitignore']);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -359,6 +370,7 @@ interface XmlEntry {
 }
 
 interface ScanResult {
+  gitignoreRoots: string[];
   sources: SourceFile[];
   excluded: ExcludedBucket[];
   xml: XmlEntry[];
@@ -407,7 +419,25 @@ function scanRepo(rootAbs: string, jvm: JvmRules, profile: Profile, options: Sca
     if (bucket.samples.length < 5) bucket.samples.push(rel);
   };
 
+  const scopeApplied = options.scopeApplied === true;
+  const scopeInclude = options.scopeInclude ?? [];
+  const scopeExclude = options.scopeExclude ?? [];
+  const inScope = (rel: string): boolean => {
+    if (!scopeApplied) return true;
+    if (scopeExclude.some((ex) => rel === ex || rel.startsWith(ex + '/'))) return false;
+    if (scopeInclude.length === 0) return true;
+    return scopeInclude.some((inc) => rel === inc || rel.startsWith(inc + '/') || inc.startsWith(rel + '/'));
+  };
+  const gitignore = options.ignoreGitignore === true ? null : new GitignoreMatcher(rootAbs);
+  const gitignoreRoots: string[] = [];
+  if (gitignore !== null) {
+    const info = findGitignoreRoot(rootAbs, options.gitignoreRoot);
+    if (info.warning !== null) skippedDirs.push('（' + info.warning + '）');
+    if (info.root !== null) gitignoreRoots.push(...gitignore.loadAncestors(info.root, rootAbs));
+  }
+  const policy = { includeVendor: false, gitignore };
   const walk = (dirAbs: string, relParts: string[]): void => {
+    if (gitignore !== null) gitignore.addFile(dirAbs, relParts.join('/'));
     let entries;
     try {
       entries = readdirSync(dirAbs, { withFileTypes: true });
@@ -418,7 +448,20 @@ function scanRepo(rootAbs: string, jvm: JvmRules, profile: Profile, options: Sca
     for (const entry of entries) {
       const rel = relParts.length === 0 ? entry.name : [...relParts, entry.name].join('/');
       const abs = join(dirAbs, entry.name);
+      if (!inScope(rel)) {
+        skippedDirs.push(rel + '/（scope 未纳入）');
+        continue;
+      }
       if (entry.isDirectory()) {
+        const policySkip = shouldSkipDir(rel, entry.name, policy);
+        if (policySkip !== null) {
+          if (policySkip.layer === 'gitignore' && gitignore !== null && gitignore.mightReincludeBelow(rel)) {
+            walk(abs, [...relParts, entry.name]);
+            continue;
+          }
+          skippedDirs.push(rel + '/（' + policySkip.reason + '）');
+          continue;
+        }
         if (entry.name.startsWith('.')) {
           skippedDirs.push(rel + '/（hidden）');
           continue;
@@ -431,6 +474,7 @@ function scanRepo(rootAbs: string, jvm: JvmRules, profile: Profile, options: Sca
         walk(abs, [...relParts, entry.name]);
         continue;
       }
+      if (shouldSkipFile(rel, policy) !== null) continue;
       const ext = extname(entry.name);
       const isSource = extensions.has(ext);
       const isXml = ext === '.xml';
@@ -469,7 +513,7 @@ function scanRepo(rootAbs: string, jvm: JvmRules, profile: Profile, options: Sca
   walk(rootAbs, []);
   const excluded = [...excludedMap.values()].sort((a, b) => b.files - a.files || (a.reason < b.reason ? -1 : 1));
   xml.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  return { sources, excluded, xml, skippedDirs };
+  return { sources, excluded, xml, skippedDirs, gitignoreRoots };
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,6 +1088,17 @@ function buildReport(
     root: rootArg,
     lang: 'jvm',
     profile,
+    gitignoreRoots: scan.gitignoreRoots,
+    scopeApplied: options.scopeApplied === true,
+    scopeSource: options.scopeApplied === true ? 'detect-stack' : 'cli',
+    denominatorKind: options.scopeApplied === true ? 'scoped' : 'root',
+    classificationSources: {
+      categories: { algorithm: 'rules/conversion-share.json', version: rules.version },
+      analyzeAuto: {
+        algorithm: 'analyze-coupling auto（platformPatterns 命中即耦合）',
+        relation: '仅 files/totalLoc 可比；A/B/C 四类与 auto 判定不同源，不合并数字',
+      },
+    },
     productionOnly: options.productionOnly,
     denominator: {
       files: totalFiles,
@@ -1420,7 +1475,31 @@ function main(): void {
   if (profile === 'conservative' && (jvm as any).conservative?.reference === undefined) {
     failUsage('规则文件缺少 conservative profile/reference（需要 rules v1.1；请勿混用 v1.0 rules 与新 CLI）');
   }
-  const scanOptions: ScanOptions = { includeTestVariants: profile === 'conservative', productionOnly };
+  const ignoreGitignore = raw['ignore-gitignore'] === true;
+  const useScoped = raw.scoped === true;
+  let scopeInclude: string[] = [];
+  let scopeExclude: string[] = [];
+  let scopeApplied = false;
+  if (useScoped) {
+    const detected = detectStack({ root: rootAbs, ignoreGitignore });
+    if (detected.failure !== null) failUsage('--scoped 依赖的 detect-stack 失败：' + detected.failure.message);
+    const input = detected.stackInput;
+    if (input === null) failUsage('--scoped 依赖的 detect-stack 未产出 stack-input');
+    scopeInclude = input.scope.modules
+      .map((module) => module.path)
+      .filter((modulePath) => modulePath !== '' && modulePath !== '.');
+    scopeExclude = input.scope.excluded.map((entry) => entry.path);
+    scopeApplied = true;
+  }
+  const scanOptions: ScanOptions = {
+    includeTestVariants: profile === 'conservative',
+    productionOnly,
+    gitignoreRoot: typeof raw['gitignore-root'] === 'string' ? (raw['gitignore-root'] as string) : undefined,
+    ignoreGitignore,
+    scopeInclude,
+    scopeExclude,
+    scopeApplied,
+  };
   const scan = scanRepo(rootAbs, jvm, profile, scanOptions);
   const reference = profile === 'conservative' ? resolveConservativeReference(outDir, jvm, productionOnly) : null;
   const report = buildReport(rootArg, rootAbs, rules, sha, scan, profile, scanOptions, reference);

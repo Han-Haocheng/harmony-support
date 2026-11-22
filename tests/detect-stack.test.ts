@@ -26,10 +26,11 @@ import { spawnSync } from 'node:child_process';
  *   m) Ionic/Capacitor 最小夹具 → recompile-ionic / exit 5
  *   n) 只有 www/index.html 的弱信号 → 2 分 low → route=null + exit 2（防放宽）
  *   o) cordova 栈命中但注册表缺路线 → E_ROUTES_REGISTRY + exit 1（不静默降级）
- *   p) stack-input/4 互斥自查（ionic 优先 / electron 排除 cordova·ionic / web 排除）+ 嵌套 config.xml 不识别
+ *   p) stack-input/5 互斥自查（ionic 优先 / electron 排除 cordova·ionic / web 排除）+ 嵌套 config.xml 不识别
  *   q) config.xml root-only：一级子目录 config.xml 不识别 → unknown/exit 2
  *   r) Cordova APK 指纹（assets/www/config.xml）→ recompile-cordova / exit 5
  *   s) Ionic APK 指纹（assets/www/capacitor.config.json）→ recompile-ionic / exit 5；同包内 cordova+ionic 优先判 ionic
+ *   t) .gitignore（generated/）排除并记 reason；u) 取反重新包含；v) --ignore-gitignore；w) 共享策略四类跳过；x) 无 .gitignore 回归
  * 另加：作用域为空、deny/--include-vendor、APK 拒绝路径、--help。
  */
 
@@ -141,7 +142,7 @@ function updateFixtureVerdict(t: TestHooks, name: string, extra: string[] = []):
 /** stack-verdict.md §4 的机械断言（服务端/契约侧要求，测试内固化）。 */
 function assertVerdictContract(v: Verdict): void {
   assert.equal(v.schemaVersion, 'stack-verdict/3');
-  assert.equal(v.input.schemaVersion, 'stack-input/4');
+  assert.equal(v.input.schemaVersion, 'stack-input/5');
   // schema 3：顶层 scope/stacks 必填，input 与 inputRef 至少给一个（本实现两者都给）
   assert.ok(Array.isArray(v.stacks), '顶层 stacks 必填');
   assert.equal(typeof v.scope.resolvedBy, 'string');
@@ -903,7 +904,7 @@ test('detect-stack o: cordova 栈命中但注册表缺 recompile-cordova → exi
 });
 
 // ---------------------------------------------------------------------------
-// p) stack-input/4 互斥自查（§3.11）：electron/tauri 不计 cordova/ionic；cordova+ionic 判 ionic；
+// p) stack-input/5 互斥自查（§3.11）：electron/tauri 不计 cordova/ionic；cordova+ionic 判 ionic；
 //    web 与 cordova/ionic 互斥；另按 §5.11 确认 platforms/ohos 内 config.xml 不识别
 // ---------------------------------------------------------------------------
 test('detect-stack p: 互斥规则（ionic 优先 / electron 排除 / web 排除）+ 嵌套 config.xml 不识别', (t) => {
@@ -917,7 +918,7 @@ test('detect-stack p: 互斥规则（ionic 优先 / electron 排除 / web 排除
   assert.deepEqual(dv.stacks, ['ionic'], 'cordova+ionic 同时命中只保留 ionic');
   assert.ok(!dv.stacks.includes('cordova'));
   assert.equal(dv.projectRoute.route, 'recompile-ionic');
-  assert.equal(dv.input.schemaVersion, 'stack-input/4');
+  assert.equal(dv.input.schemaVersion, 'stack-input/5');
 
   // ② electron 命中 ⇒ 不计 cordova/ionic（即使有 config.xml 与 cordova 依赖）
   const ec = runCli(['--root', join(FIX, 'electron-cordova'), '--json'], cwd);
@@ -944,9 +945,9 @@ test('detect-stack p: 互斥规则（ionic 优先 / electron 排除 / web 排除
   assert.equal(deepV.kind, 'unknown');
   assert.deepEqual(deepV.stacks, [], 'platforms/ohos 内 config.xml 不识别（§5.11）');
 
-  // 产物落盘的 input.json 也必须是 stack-input/4（描述符扫描过的输入）
+  // 产物落盘的 input.json 也必须是 stack-input/5（描述符扫描过的输入）
   const written = JSON.parse(readFileSync(join(cwd, 'out/stack/input.json'), 'utf8')) as { schemaVersion: string };
-  assert.equal(written.schemaVersion, 'stack-input/4');
+  assert.equal(written.schemaVersion, 'stack-input/5');
 });
 
 // ---------------------------------------------------------------------------
@@ -1020,6 +1021,189 @@ test('detect-stack s: Ionic APK 指纹 → recompile-ionic；cordova+ionic 同�
   assert.equal(dv.projectRoute.route, 'recompile-ionic');
 });
 
+// ---------------------------------------------------------------------------
+// t) .gitignore 排除（默认开启）：generated/ 记 gitignore:<pattern>，且不计入统计
+// ---------------------------------------------------------------------------
+test('detect-stack t: .gitignore generated/ 排除并记 reason，不计统计', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(FIX, 'gitignore-detect'), '--json'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  const gen = v.scope.excluded.find((e) => e.path === 'generated');
+  assert.ok(gen !== undefined, 'excluded 必须含 generated');
+  assert.equal(gen.reason, 'gitignore:generated/', 'reason 保留原始模式串');
+  const evidence = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(evidence.get('kotlinFilesInScope'), 1, 'generated/Gen.kt 不计入统计');
+  assert.equal(evidence.get('platformImportCount'), 0, '被忽略文件的平台 import 不得计入');
+  for (const e of v.scope.excluded) assert.match(e.reason, /^(deny-segment:|gitignore:)/, 'reason 只允许契约两种取值');
+  assert.equal(JSON.parse(res.stdout).input.schemaVersion, 'stack-input/5');
+});
+
+// ---------------------------------------------------------------------------
+// u) 取反：outputs/ + !outputs/keep.kt ⇒ keep.kt 被扫到，其它被排除
+// ---------------------------------------------------------------------------
+test('detect-stack u: .gitignore 取反重新包含 keep.kt', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(FIX, 'gitignore-negate'), '--json'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  const evidence = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(evidence.get('kotlinFilesInScope'), 1, '只有 keep.kt 被计入');
+  assert.ok(v.scope.excluded.some((e) => e.path === 'outputs/drop.kt' && e.reason === 'gitignore:outputs/'), 'drop.kt 被排除且带原始模式串');
+  assert.ok(!v.scope.excluded.some((e) => e.path === 'outputs'), '目录因取反而未整体剪枝，不得记 outputs 本身');
+});
+
+// ---------------------------------------------------------------------------
+// v) --ignore-gitignore：关闭后上述文件被扫到，excluded 不含 gitignore:*
+// ---------------------------------------------------------------------------
+test('detect-stack v: --ignore-gitignore 关闭 gitignore 排除', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(FIX, 'gitignore-detect'), '--json', '--ignore-gitignore'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  assert.equal(v.input.options.ignoreGitignore, true);
+  assert.ok(!v.scope.excluded.some((e) => e.reason.startsWith('gitignore:')), '关闭后不得出现 gitignore:*');
+  const evidence = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(evidence.get('kotlinFilesInScope'), 2, 'generated/Gen.kt 被扫到');
+});
+
+// ---------------------------------------------------------------------------
+// w) 共享扫描策略：.worktrees/out/.hidden/generated 四类跳过（含隐藏目录非 .refs）
+// ---------------------------------------------------------------------------
+test('detect-stack w: 共享策略（hidden/deny/gitignore）四类跳过', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(FIX, 'policy-skip'), '--json'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  const reasons = new Map(v.scope.excluded.map((e) => [e.path, e.reason]));
+  assert.equal(reasons.get('.worktrees'), 'deny-segment:.worktrees');
+  assert.equal(reasons.get('.hidden'), 'deny-segment:hidden');
+  assert.equal(reasons.get('out'), 'deny-segment:out');
+  assert.equal(reasons.get('generated'), 'gitignore:generated/');
+  const evidence = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(evidence.get('kotlinFilesInScope'), 1, '只有 app/Foo.kt 计入');
+
+  // 对照：普通目录 app/Foo.kt 必须计入；关闭 gitignore 后 generated/w.kt 计入，但 hidden/deny 不变
+  const off = runCli(['--root', join(FIX, 'policy-skip'), '--json', '--ignore-gitignore'], cwd);
+  const ov = JSON.parse(off.stdout) as Verdict;
+  const offEvidence = new Map(ov.evidence.map((e) => [e.type, e.value]));
+  assert.equal(offEvidence.get('kotlinFilesInScope'), 2, '关闭 gitignore 后 generated/w.kt 计入');
+  for (const p of ['.worktrees', '.hidden', 'out']) {
+    assert.ok(ov.scope.excluded.some((e) => e.path === p), '关闭 gitignore 不影响 hidden/deny：' + p);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// x) 回归：无 .gitignore 时 excluded 逐项与 --ignore-gitignore 一致
+// ---------------------------------------------------------------------------
+test('detect-stack x: 无 .gitignore 的夹具 excluded 逐项不变', (t) => {
+  const cwd = makeTmp(t);
+  const base = runCli(['--root', join(FIX, 'android-multi'), '--json'], cwd);
+  const off = runCli(['--root', join(FIX, 'android-multi'), '--json', '--ignore-gitignore'], cwd);
+  const bv = JSON.parse(base.stdout) as Verdict;
+  const ov = JSON.parse(off.stdout) as Verdict;
+  assert.deepEqual(bv.scope.excluded, [{ path: '.refs', reason: 'deny-segment:.refs' }]);
+  assert.deepEqual(bv.scope.excluded, ov.scope.excluded, '无 .gitignore ⇒ 开关不改变 excluded');
+});
+// ---------------------------------------------------------------------------
+// y) 祖先 .gitignore：子目录起扫仍生效（向上找 .git 仓库根）
+// ---------------------------------------------------------------------------
+const ANCESTOR = join(repoRoot, 'tests', 'fixtures', 'gitignore-ancestor', 'repo');
+
+test('detect-stack y: 子目录起扫继承祖先 .gitignore（generated/）', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(ANCESTOR, 'app'), '--json'], cwd);
+  assert.equal(res.code, 5, res.stderr);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  const gen = v.scope.excluded.find((e) => e.path === 'src/generated');
+  assert.ok(gen !== undefined, '祖先 .gitignore 的 generated/ 必须生效');
+  assert.equal(gen.reason, 'gitignore:generated/');
+  const ev = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(ev.get('kotlinFilesInScope'), 1, 'src/generated/Foo.kt 不得计入');
+  const roots = ev.get('gitignoreRoots') as string[];
+  assert.ok(roots.some((r) => r.endsWith('/gitignore-ancestor/repo')), 'gitignoreRoots 必须记录仓库根');
+
+  // 对照：从仓库根起扫，同一文件也被排除
+  const rootRun = runCli(['--root', ANCESTOR, '--json'], cwd);
+  const rv = JSON.parse(rootRun.stdout) as Verdict;
+  assert.ok(rv.scope.excluded.some((e) => e.path === 'app/src/generated' && e.reason === 'gitignore:generated/'));
+});
+
+test('detect-stack z: 祖先规则在 --ignore-gitignore 下失效', (t) => {
+  const cwd = makeTmp(t);
+  const res = runCli(['--root', join(ANCESTOR, 'app'), '--json', '--ignore-gitignore'], cwd);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  const ev = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(ev.get('kotlinFilesInScope'), 2, '关闭后 generated/Foo.kt 计入');
+  assert.ok(!v.scope.excluded.some((e) => e.reason.startsWith('gitignore:')));
+});
+
+/** 在临时目录写一棵树（相对路径 → 内容），用于“不位于任何 git 仓库内”的夹具。 */
+function writeTree(base: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const parts = rel.split('/');
+    const name = parts.pop() as string;
+    const dir = join(base, ...parts);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), content, 'utf8');
+  }
+}
+
+test('detect-stack aa: 无 .git 时只加载扫描根规则 + warning', (t) => {
+  const cwd = makeTmp(t);
+  // 必须放在 tmp（不在任何 git 仓库内）才能触发“向上无 .git”分支；仓库内夹具会先找到本仓库 .git
+  const nogit = makeTmp(t);
+  writeTree(nogit, {
+    '.gitignore': 'generated/\n',
+    'index.html': '<!doctype html><html><body></body></html>\n',
+    'vite.config.ts': 'export default {};\n',
+    'generated/Foo.kt': 'package gen\nclass Foo\n',
+    'Keep.kt': 'package main\nobject Keep\n',
+  });
+  const res = runCli(['--root', nogit, '--json'], cwd);
+  const v = JSON.parse(res.stdout) as Verdict;
+  assertVerdictContract(v);
+  assert.ok(v.scope.excluded.some((e) => e.path === 'generated' && e.reason === 'gitignore:generated/'), '扫描根自己的 .gitignore 仍生效');
+  assert.ok(v.notes.includes('未找到 git 仓库根'), '无 .git 必须留 warning');
+  const ev = new Map(v.evidence.map((e) => [e.type, e.value]));
+  assert.equal(ev.get('kotlinFilesInScope'), 1, 'generated/Foo.kt 不得计入');
+  const off = runCli(['--root', nogit, '--json', '--ignore-gitignore'], cwd);
+  const ov = JSON.parse(off.stdout) as Verdict;
+  const offEv = new Map(ov.evidence.map((e) => [e.type, e.value]));
+  assert.equal(offEv.get('kotlinFilesInScope'), 2);
+});
+
+test('detect-stack ab: --gitignore-root 显式指定仓库根', (t) => {
+  const cwd = makeTmp(t);
+  const repo = makeTmp(t);
+  writeTree(repo, {
+    '.gitignore': 'generated/\n',
+    'app/index.html': '<!doctype html><html><body></body></html>\n',
+    'app/vite.config.ts': 'export default {};\n',
+    'app/src/generated/Bar.kt': 'package gen\nclass Bar\n',
+    'app/Keep.kt': 'package main\nobject Keep\n',
+  });
+  const app = join(repo, 'app');
+  const without = runCli(['--root', app, '--json'], cwd);
+  const wv = JSON.parse(without.stdout) as Verdict;
+  assert.ok(wv.notes.includes('未找到 git 仓库根'), '无 .git 且无显式根 ⇒ 只读扫描根');
+  assert.ok(!wv.scope.excluded.some((e) => e.path === 'src/generated'), '未指定祖先根时不得套用 repo/.gitignore');
+
+  const withRoot = runCli(['--root', app, '--json', '--gitignore-root', repo], cwd);
+  const v = JSON.parse(withRoot.stdout) as Verdict;
+  assertVerdictContract(v);
+  const gen = v.scope.excluded.find((e) => e.path === 'src/generated');
+  assert.ok(gen !== undefined, '显式 --gitignore-root 后祖先规则生效');
+  assert.equal(gen.reason, 'gitignore:generated/');
+  const roots = new Map(v.evidence.map((e) => [e.type, e.value])).get('gitignoreRoots') as string[];
+  assert.ok(roots.includes(repo), 'gitignoreRoots 必须记录显式仓库根');
+});
 // ---------------------------------------------------------------------------
 // 作用域无法解析：settings 存在但 include 为空 ⇒ route=null + moduleRoutes=[]
 // ---------------------------------------------------------------------------

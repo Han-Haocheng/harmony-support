@@ -314,3 +314,71 @@ test('triage-boundary：legado 复现 834→71→35（旧口径 32）→5 漏斗
   assert.ok(topNames.some((name) => name.endsWith('/WholeBookPageCoordinator.kt')));
   assert.ok(topNames.some((name) => name.endsWith('/DefaultMangaReaderSession.kt')));
 });
+
+// ---------------------------------------------------------------------------
+// 共享扫描策略（.worktrees/out/.hidden/generated）与 skippedByPolicy
+// ---------------------------------------------------------------------------
+test('triage-boundary: 共享策略跳过 .worktrees/out/.hidden/generated 并输出 skippedByPolicy', (t) => {
+  const cwd = makeTmp(t, 'arkts-triage-policy-');
+  const root = join(repoRoot, 'tests', 'fixtures', 'detect-stack', 'policy-skip');
+  const res = runTriage(['--root', root, '--json'], cwd);
+  assert.equal(res.code, 0, res.stderr);
+  const json = JSON.parse(res.stdout) as {
+    funnel: { scannedKotlinFiles: number };
+    skippedByPolicy: { hidden: number; deny: number; gitignore: number; total: number };
+  };
+  assert.equal(json.funnel.scannedKotlinFiles, 1, '只有 app/Foo.kt 计入');
+  assert.ok(json.skippedByPolicy.hidden >= 1, '隐藏目录计数');
+  assert.ok(json.skippedByPolicy.deny >= 1, 'deny 段计数（out）');
+  assert.ok(json.skippedByPolicy.gitignore >= 1, 'gitignore 计数（generated/）');
+
+  const off = runTriage(['--root', root, '--json', '--ignore-gitignore'], cwd);
+  assert.equal(off.code, 0, off.stderr);
+  const offJson = JSON.parse(off.stdout) as { funnel: { scannedKotlinFiles: number }; skippedByPolicy: { gitignore: number } };
+  assert.equal(offJson.funnel.scannedKotlinFiles, 2, '关闭 gitignore 后 generated/w.kt 计入');
+  assert.equal(offJson.skippedByPolicy.gitignore, 0, '关闭后无 gitignore 跳过');
+});
+
+// ---------------------------------------------------------------------------
+// 祖先 .gitignore（向上找 .git 仓库根）与无仓库根 warning
+// ---------------------------------------------------------------------------
+test('triage-boundary: 子目录起扫继承祖先 .gitignore 并标 gitignoreRoots', (t) => {
+  const cwd = makeTmp(t, 'arkts-triage-anc-');
+  const root = join(repoRoot, 'tests', 'fixtures', 'gitignore-ancestor', 'repo', 'app');
+  const res = runTriage(['--root', root, '--json'], cwd);
+  assert.equal(res.code, 0, res.stderr);
+  const json = JSON.parse(res.stdout) as {
+    funnel: { scannedKotlinFiles: number };
+    skippedByPolicy: { gitignore: number };
+    gitignoreRoots: string[];
+    gitignoreWarnings: string[];
+  };
+  assert.equal(json.funnel.scannedKotlinFiles, 1, 'src/generated/Foo.kt 不得计入');
+  assert.ok(json.skippedByPolicy.gitignore >= 1, 'gitignore 层计数');
+  assert.ok(json.gitignoreRoots.some((r) => r.endsWith('/gitignore-ancestor/repo')), 'gitignoreRoots 含仓库根');
+  assert.deepEqual(json.gitignoreWarnings, []);
+});
+
+test('triage-boundary: 无 .git 时报 warning（仅加载扫描根规则）', (t) => {
+  const cwd = makeTmp(t, 'arkts-triage-nogit-');
+  const tree = makeTmp(t, 'arkts-triage-tree-');
+  const put = (rel: string, content: string): void => {
+    const abs = join(tree, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+  };
+  put('.gitignore', 'generated/\n');
+  put('generated/Foo.kt', 'package gen\nclass Foo\n');
+  put('Keep.kt', 'package main\nobject Keep\n');
+  const res = runTriage(['--root', tree, '--json'], cwd);
+  assert.equal(res.code, 0, res.stderr);
+  const json = JSON.parse(res.stdout) as {
+    funnel: { scannedKotlinFiles: number };
+    gitignoreRoots: string[];
+    gitignoreWarnings: string[];
+  };
+  assert.equal(json.funnel.scannedKotlinFiles, 1, '扫描根 generated/ 仍生效');
+  assert.deepEqual(json.gitignoreRoots, []);
+  assert.equal(json.gitignoreWarnings.length, 1);
+  assert.match(json.gitignoreWarnings[0], /未找到 git 仓库根/);
+});
