@@ -154,7 +154,8 @@ test('transcribe-pack：任务包含文件/符号/签名/风险/API/规则/golde
   assert.ok(task.risks.some((risk: any) => risk.id === 'jni-native' && risk.symbol === 'Native' && risk.blocked === true));
   assert.ok(task.risks.some((risk: any) => risk.id === 'kotlin-coroutines' && risk.symbol === 'fetch'));
   assert.ok(task.androidApis.some((api: any) => api.api === 'android.content.SharedPreferences' && api.status === 'mapped' && api.harmony !== null));
-  assert.ok(task.androidApis.some((api: any) => api.api === 'android.util.Log' && api.status === 'unmapped'));
+  // 2026-11-22 补 android.util.Log→hilog 后同步：Log 不再算未映射，改为确定期望（mapped + hilog + measured）。
+  assert.ok(task.androidApis.some((api: any) => api.api === 'android.util.Log' && api.status === 'mapped' && api.harmony === 'hilog' && api.automation === 'measured'), 'Log 必须命中 hilog 且 automation=measured：' + JSON.stringify(task.androidApis));
 
   assert.ok(Array.isArray(task.arktsRules) && task.arktsRules.length >= 3);
   assert.ok(task.arktsRules.some((rule: any) => rule.id === 'arkts-no-any-unknown'));
@@ -247,7 +248,8 @@ test('editPlan：按符号/文件分 auto|agent|blocked，agentSlots 只覆盖�
   assert.ok(agentSymbols.includes('Store'));
   assert.ok(agentSymbols.includes('fetch'));
   assert.ok(agentSymbols.includes('Refl'));
-  assert.ok(agentSymbols.includes('imports'));
+  // 2026-11-22 补 android.util.Log→hilog 后同步：Entry.kt 的 import 全部可映射，imports 槽不再是 agent 工作。
+  assert.ok(!agentSymbols.includes('imports'), 'imports 槽应消失（Log 已映射）：' + JSON.stringify(agentSymbols));
 
   const blockedSymbols = task.editPlan.files.flatMap((file: any) => file.blocked.map((item: any) => item.symbol ?? item.file));
   assert.ok(blockedSymbols.includes('Native'));
