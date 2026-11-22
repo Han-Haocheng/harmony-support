@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { internalClosureOptions } from '../src/transcription/transcribe-pack.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = resolve(HERE, '../cli/transcribe-pack.ts');
@@ -299,6 +300,29 @@ test('确定性：同输入两次运行 JSON 与 prompt 逐字节相同', (t) =>
   assert.equal(readFileSync(join(outDir, 'transcription-task.json'), 'utf8'), firstJson);
   assert.equal(readFileSync(join(outDir, 'prompt.md'), 'utf8'), firstPrompt);
   assert.equal(second.stdout, first.stdout);
+});
+
+test('内部闭包口径：显式传 closureMode=minimal，不吃 extractClosure 的缺省值', (t) => {
+  // ① 直接断言生产调用点传入的 options 对象（root+entry 模式唯一调用点用它，不再依赖缺省值）。
+  assert.deepEqual(internalClosureOptions('/repo', 'src/A.kt'), {
+    root: '/repo', entry: 'src/A.kt', lang: 'jvm', closureMode: 'minimal',
+  }, '内部闭包必须显式传 closureMode=minimal');
+
+  // ② 行为证据：同 package 但未被引用的纯逻辑文件不得进闭包（package-complete 才会把它拖进来）。
+  const data = fixture(t);
+  writeFileSync(join(data.root, 'src/main/java/com/acme/Peer.kt'), [
+    'package com.acme',
+    '',
+    'class Peer {',
+    '    fun g(): Int = 2',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  const outDir = join(data.dir, 'out-closure-mode');
+  const task = jsonOf(run(buildArgs(data, outDir, ['--json'])));
+  assert.ok(!task.files.some((file: any) => file.path.endsWith('/Peer.kt')),
+    '默认必须是 minimal：同包未引用文件不得进闭包（package-complete 会纳入）：' + JSON.stringify(task.files.map((file: any) => file.path)));
+  assert.equal(task.summary.files, 2, 'include Entry + blocked Coupled；Peer 不得被拖进闭包');
 });
 
 test('--closure 模式：扫切片目录，产物结构与 root/entry 一致', (t) => {

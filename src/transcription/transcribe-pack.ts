@@ -1722,6 +1722,15 @@ function buildManualPoints(slots: AgentSlot[], blocked: BlockedItem[], golden: {
   return points;
 }
 
+/**
+ * 内部 root+entry 模式跑 extractClosure 时显式传的闭包口径（唯一调用点，不做隐式默认）。
+ * closureMode 必须显式 opt-in：extractClosure 的缺省值历史上从 full 收敛到 minimal 时曾把闭包
+ * 放大 40 倍，转写任务包不能依赖「当前默认是什么」。要改口径只能改这里，并让 golden 重新对账。
+ */
+export function internalClosureOptions(root: string, entry: string): { root: string; entry: string; lang: string; closureMode: 'minimal' } {
+  return { root, entry, lang: 'jvm', closureMode: 'minimal' };
+}
+
 export function buildTranscribePack(options: TranscribeOptions): BuildResult {
   if (options.lang !== 'jvm') throw new UsageError('transcribe-pack 目前只支持 --lang jvm（Kotlin/Java），实际：' + options.lang);
   const warnings: string[] = [];
@@ -1766,7 +1775,7 @@ export function buildTranscribePack(options: TranscribeOptions): BuildResult {
     entryArg = relativeTo(rootArg, entryResolved);
     if (entryArg.startsWith('..')) throw new UsageError('--entry 不在 --root 内：' + options.entry);
     const index = scanProject(rootArg, 'jvm');
-    const report = extractClosure(index, entryArg, { root: rootArg, entry: entryArg, lang: 'jvm' });
+    const report = extractClosure(index, entryArg, internalClosureOptions(rootArg, entryArg));
     const includePaths = report.files.filter((row) => row.role === 'include').map((row) => row.path).sort();
     const blockedPaths = report.files
       .filter((row) => row.role === 'coupled' || row.role === 'test')
