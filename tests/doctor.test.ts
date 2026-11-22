@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -34,6 +34,7 @@ interface ReportRecord {
   ok: boolean;
   counts: { pass: number; warn: number; fail: number };
   checks: CheckRecord[];
+  infos: Array<{ id: string; title: string; level: string; message: string }>;
   inputs: Record<string, unknown>;
   env: Record<string, unknown>;
 }
@@ -173,19 +174,40 @@ function humanLines(stdout: string): string[] {
   return stdout.split('\n').filter((line) => line.trim() !== '');
 }
 
+/** 造一个只有 devecocli 的假 PATH 目录；脚本内容由用例给（版本正常/失败/超时）。 */
+function makeDevecocliBin(t: TestHooks, script: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'doctor-devecocli-'));
+  writeFileSync(join(dir, 'devecocli'), script, 'utf8');
+  chmodSync(join(dir, 'devecocli'), 0o755);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** 组合 PATH：调用方目录在前，假 JVM 目录在后（保证 java/kotlinc 仍可用）。 */
+function withPath(bin: string): string {
+  return bin + delimiter + defaultJvmBin();
+}
+
+const SH = '#!/bin/sh';
+const EOL = String.fromCharCode(10);
+
+function scriptOf(...lines: string[]): string {
+  return [SH, ...lines, ''].join(EOL);
+}
 // ---------------------------------------------------------------------------
 // 全 PASS / JSON / 报告字段
 // ---------------------------------------------------------------------------
 
-test('假环境下全 PASS：exit 0，人类输出 ≤15 行，最终行说明环境 OK', (t) => {
+test('假环境下全 PASS：exit 0，人类输出 ≤16 行（含 INFO），最终行说明环境 OK', (t) => {
   const env = makeEnv(t);
   const res = runDoctor(fullArgs(env), env.root, { NODE_HOME: env.nodeHome });
   assert.equal(res.code, 0, res.stdout + res.stderr);
   const lines = humanLines(res.stdout);
-  assert.ok(lines.length <= 15, '人类输出应 ≤15 行，实际 ' + lines.length + ' 行');
+  assert.ok(lines.length <= 16, '人类输出应 ≤16 行（14 项检查 + 1 行 INFO + 汇总），实际 ' + lines.length + ' 行');
   assert.match(lines[lines.length - 1], /^环境: OK（PASS 14 \/ WARN 0）/);
+  assert.ok(lines.some((line) => /^INFO  未检测到 devecocli（不影响本工具；默认路径为 hvigor）$/.test(line)), '应有 devecocli INFO 行：' + lines.join(' | '));
   for (const line of lines.slice(0, -1)) {
-    assert.match(line, /^(PASS|WARN|FAIL)\s{2}/, '每项一行且以状态开头：' + line);
+    assert.match(line, /^(PASS|WARN|FAIL|INFO)\s{2}/, '每项一行且以状态开头（INFO 也是）：' + line);
   }
   assert.doesNotMatch(res.stdout, /^FAIL/m);
 });
@@ -454,6 +476,68 @@ test('JVM 工具链：java 缺失或低于 17 → FAIL、exit 1', (t) => {
   assert.equal(noneCheck.status, 'FAIL');
   assert.match(noneCheck.message, /java 不在 PATH/);
   assert.match(noneCheck.fix ?? '', /JDK/);
+});
+
+// ---------------------------------------------------------------------------
+// devecocli：只做 INFO 信息项，不进 PASS/WARN/FAIL 计数、不影响退出码
+// ---------------------------------------------------------------------------
+
+test('devecocli INFO：存在时提示版本，计数与退出码不变', (t) => {
+  const env = makeEnv(t);
+  const bin = makeDevecocliBin(t, scriptOf('echo "devecocli 1.3.12"'));
+  const res = runDoctor([...fullArgs(env), '--json'], env.root, { PATH: withPath(bin) });
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as ReportRecord;
+  assert.deepEqual(report.counts, { pass: 14, warn: 0, fail: 0 }, 'INFO 不得改变 PASS/WARN/FAIL 计数');
+  assert.equal(report.checks.some((check) => check.id === 'devecocli'), false, 'INFO 不得混进 checks[]');
+  assert.equal(report.infos.length, 1);
+  assert.equal(report.infos[0].level, 'INFO');
+  assert.equal(report.infos[0].message, 'devecocli 1.3.12（非默认构建路径；若使用请自行确认离线与账号行为）');
+  const human = runDoctor(fullArgs(env), env.root, { PATH: withPath(bin) });
+  assert.match(human.stdout, /^INFO  devecocli 1\.3\.12（非默认构建路径；若使用请自行确认离线与账号行为）$/m);
+});
+
+test('devecocli INFO：不存在时明示不影响（默认路径仍是 hvigor）', (t) => {
+  const env = makeEnv(t);
+  const res = runDoctor(fullArgs(env), env.root, { PATH: defaultJvmBin() });
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /^INFO  未检测到 devecocli（不影响本工具；默认路径为 hvigor）$/m);
+  const report = JSON.parse(runDoctor([...fullArgs(env), '--json'], env.root, { PATH: defaultJvmBin() }).stdout) as ReportRecord;
+  assert.deepEqual(report.counts, { pass: 14, warn: 0, fail: 0 });
+  assert.equal(report.infos[0].message, '未检测到 devecocli（不影响本工具；默认路径为 hvigor）');
+});
+
+test('devecocli INFO：版本不可读（退出码非 0 / 超时）只降级为 INFO，不产生 FAIL/WARN', (t) => {
+  const env = makeEnv(t);
+  const broken = makeDevecocliBin(t, scriptOf('exit 1'));
+  const res = runDoctor([...fullArgs(env), '--json'], env.root, { PATH: withPath(broken) });
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  const report = JSON.parse(res.stdout) as ReportRecord;
+  assert.deepEqual(report.counts, { pass: 14, warn: 0, fail: 0 });
+  assert.match(report.infos[0].message, /devecocli 已找到但版本不可读/);
+
+  const slow = makeDevecocliBin(t, scriptOf('/usr/bin/sleep 6'));
+  const timed = runDoctor([...fullArgs(env), '--json'], env.root, { PATH: withPath(slow) });
+  assert.equal(timed.code, 0, timed.stdout + timed.stderr);
+  const slowReport = JSON.parse(timed.stdout) as ReportRecord;
+  assert.deepEqual(slowReport.counts, { pass: 14, warn: 0, fail: 0 }, '超时不得升级为 FAIL/WARN');
+  assert.match(slowReport.infos[0].message, /devecocli 已找到但版本不可读/, '超时必须降级为 INFO：' + slowReport.infos[0].message);
+});
+
+test('devecocli INFO：不影响退出码（hvigor 缺失时两种 PATH 都是 exit 1，计数一致）', (t) => {
+  const env = makeEnv(t);
+  const bin = makeDevecocliBin(t, scriptOf('echo "devecocli 1.3.12"'));
+  const args = ['--project', env.project, '--sdk', env.sdk, '--hvigor', join(env.root, 'nope-hvigor'), '--case', env.caseDir, '--json'];
+  const without = runDoctor(args, env.root, { PATH: defaultJvmBin() });
+  const withCli = runDoctor(args, env.root, { PATH: withPath(bin) });
+  assert.equal(without.code, 1, without.stdout + without.stderr);
+  assert.equal(withCli.code, 1, withCli.stdout + withCli.stderr);
+  const a = JSON.parse(without.stdout) as ReportRecord;
+  const b = JSON.parse(withCli.stdout) as ReportRecord;
+  assert.deepEqual(a.counts, b.counts, 'devecocli 不得改变计数');
+  assert.equal(a.ok, b.ok);
+  assert.match(a.infos[0].message, /未检测到 devecocli/);
+  assert.match(b.infos[0].message, /1\.3\.12/);
 });
 
 // ---------------------------------------------------------------------------

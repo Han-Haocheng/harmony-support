@@ -26,6 +26,14 @@ interface Check {
   anchor: string;
 }
 
+/** INFO 信息项：只提示，不参与 PASS/WARN/FAIL 计数，也不影响 ok/退出码。 */
+interface InfoItem {
+  id: string;
+  title: string;
+  level: 'INFO';
+  message: string;
+}
+
 interface RawCli {
   [key: string]: string | boolean;
 }
@@ -63,9 +71,10 @@ const USAGE = [
   '  node-home     NODE_HOME（默认 /usr/bin）下是否有 node',
   '  jvm-toolchain java ≥ ' + JVM_MIN_MAJOR + ' 且 kotlinc 可用（gen-golden 依赖 kotlinc；java 不可用=FAIL，仅 kotlinc 缺失=WARN）',
   '  env-align     --sdk/--hvigor 与 OHOS_BASE_SDK_HOME/HVIGOR_HOME 是否一致',
+  '  devecocli     INFO 信息项（只探测 --version）：存在与否都只提示，不影响 PASS/WARN/FAIL 与退出码；默认路径仍是 hvigor',
   '  case-golden / case-actual   --case 下 golden.json / actual.json 是否存在（缺失只 WARN）',
   '',
-  '输出：默认每项一行 + 最终「环境: OK / 有 N 项 FAIL」（≤15 行）；--json 输出结构化报告；',
+  '输出：默认每项一行 + 1 行 devecocli INFO + 最终「环境: OK / 有 N 项 FAIL」（≤16 行）；--json 输出结构化报告；',
   '      --report 把同一份 JSON 写到文件。',
   '',
   '退出码：0 = 无 FAIL（WARN 允许）；1 = 有 FAIL；2 = 用法错误',
@@ -1205,13 +1214,42 @@ function checkCaseActual(ctx: Context): Check {
 // 输出
 // ---------------------------------------------------------------------------
 
+/**
+ * devecocli 探测：只做 INFO 信息项（不进 checks[]、不影响 PASS/WARN/FAIL 与退出码）。
+ * 本工具默认构建路径是 hvigor；devecocli 的 auth/update 可能联网或需账号，与离线承诺冲突，
+ * 所以只允许调用 --version（5s 超时），绝不自动切换驱动、也不调用 build/run/device/emulator/auth/update/skills。
+ */
+function checkDevecocli(): InfoItem {
+  const id = 'devecocli';
+  const title = 'devecocli（可选工具，非默认构建路径）';
+  const bin = findExecutable('devecocli');
+  if (bin === null) {
+    return { id, title, level: 'INFO', message: '未检测到 devecocli（不影响本工具；默认路径为 hvigor）' };
+  }
+  const text = toolVersionText(bin, ['--version']);
+  const match = text === null ? null : /[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?/.exec(text);
+  if (match === null) {
+    return {
+      id,
+      title,
+      level: 'INFO',
+      message: 'devecocli 已找到但版本不可读（不影响本工具；只探测 --version，不调用 build/auth/update）',
+    };
+  }
+  return { id, title, level: 'INFO', message: 'devecocli ' + match[0] + '（非默认构建路径；若使用请自行确认离线与账号行为）' };
+}
+
+function formatInfoLine(info: InfoItem): string {
+  return 'INFO  ' + info.message;
+}
+
 function formatLine(check: Check): string {
   const head = check.status.padEnd(4) + '  ' + check.id.padEnd(13) + '  ' + check.message;
   if (check.status === 'PASS' || check.fix === null) return head;
   return head + '  → 修法：' + check.fix + '（' + check.anchor + '）';
 }
 
-function buildReport(checks: Check[], ctx: Context) {
+function buildReport(checks: Check[], ctx: Context, infos: InfoItem[]) {
   const counts = {
     pass: checks.filter((check) => check.status === 'PASS').length,
     warn: checks.filter((check) => check.status === 'WARN').length,
@@ -1221,6 +1259,7 @@ function buildReport(checks: Check[], ctx: Context) {
     ok: counts.fail === 0,
     counts,
     checks,
+    infos,
     inputs: {
       project: ctx.project,
       sdk: ctx.sdk,
@@ -1313,13 +1352,15 @@ function main(): void {
     checks.push(checkCaseActual(ctx));
   }
 
-  const report = buildReport(checks, ctx);
+  const infos: InfoItem[] = [checkDevecocli()];
+  const report = buildReport(checks, ctx, infos);
   if (reportPath !== null) writeReport(resolve(cwd, reportPath), report);
 
   if (raw.json === true) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     const lines = checks.map((check) => formatLine(check));
+    for (const info of infos) lines.push(formatInfoLine(info));
     if (report.counts.fail > 0) {
       lines.push('环境: 有 ' + report.counts.fail + ' 项 FAIL（PASS ' + report.counts.pass +
         ' / WARN ' + report.counts.warn + '）');
