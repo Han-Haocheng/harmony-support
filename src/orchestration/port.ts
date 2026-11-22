@@ -12,7 +12,7 @@
  *         1 = 任一 FAIL 或 SKIP（SKIP 不算通过）；2 = 用法错误或栈判定无法判定输入类型；
  *         5 = 栈判定存在 external 路线（拒绝转写，交外部链路）；6 = 栈判定无任何可执行部分。
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,6 +116,8 @@ const USAGE = [
   '  --strict-diff         diff 阶段把 WARN（needs-review>0）视为 FAIL',
   '  --stack-input <dir|apk> 覆盖栈判定的输入（默认判 --src；用于判 APK 或另一工程树）',
   '  --skip-stack-gate     显式跳过栈判定闸门（仅用于调试；默认必须开启）',
+  '  --gate-mode strict|confirm 栈判定模式（默认 strict）；confirm = 2/5/6 或 0+blockers 时',
+  '                        写 <logs>/stack/decision-request.json（退出码不变，提示只走 stderr）',
   '  --no-replay           fidelity 不尝试 replay.ts 重放',
   '  --fidelity-key <name> 透传 verify-fidelity 的 --key（场景键字段；默认 scenario）',
   '  --fidelity-items <name> 透传 verify-fidelity 的 --items（逐项比较数组字段；默认 pages）',
@@ -174,6 +176,8 @@ interface Ctx {
   stackInput: string | null;
   /** --skip-stack-gate：显式跳过栈判定闸门（仅调试；默认必须开启） */
   skipStackGate: boolean;
+  /** --gate-mode：strict（默认，行为不变）| confirm（额外写 decision-request.json，退出码不变） */
+  gateMode: 'strict' | 'confirm';
   /** 栈判定得到的扫描范围（detect scope；analyze 据此收窄扫描目录，唯一真相） */
   stackScope: {
     root: string;
@@ -252,7 +256,7 @@ const VALUE_OPTS = new Set([
   'project', 'case', 'src', 'adapted', 'actual', 'sdk', 'hvigor',
   'stages', 'report', 'logs', 'mode', 'timeout', 'ets-src', 'entry', 'lang', 'adapt-src',
   'explain-max', 'device', 'signed-hap', 'bundle', 'ability', 'hdc', 'device-timeout', 'arkts-fix-out',
-  'fidelity-key', 'fidelity-items', 'fidelity-field', 'transcribe-out', 'stack-input',
+  'fidelity-key', 'fidelity-items', 'fidelity-field', 'transcribe-out', 'stack-input', 'gate-mode',
 ]);
 const BOOL_OPTS = new Set([
   'json', 'continue', 'ets', 'no-ets', 'no-replay', 'allow-residuals', 'strict-diff', 'no-explain',
@@ -1565,8 +1569,8 @@ function writeReport(reportPath: string, report: unknown): void {
 //
 // 只在入口处判定一次：import 判定器的函数（不 fork 子进程），用 0/2/5/6 决定是否
 // 允许进入阶段编排。route 非 0 时后续阶段一律不跑，退出码原样透出。
-// 判定输入由 --stack-input 显式给出：不给就没有可判对象（闸门不执行，打印说明）；
-// 给了就必须判定通过（0），2/5/6 一律拒绝。
+// 判定输入解析：--stack-input（覆盖） > --src；两者都没有 = 输入不合法 exit 2。
+// --gate-mode strict（默认）行为/退出码/产物都不变；confirm 额外写 decision-request.json。
 // ---------------------------------------------------------------------------
 
 interface StackGateOutcome {
@@ -1599,6 +1603,51 @@ function gateCandidateNames(verdict: {
     for (const candidate of moduleRoute.ambiguous.candidates) names.push(candidate.route);
   }
   return [...new Set(names)];
+}
+
+/** confirm 模式的建议动作与所需输入（映射见 Lead 2026-11-22 裁定，不写 agent 看不懂的话）。 */
+function recommendFor(
+  exitCode: number,
+  kind: string,
+  moduleRouteCount: number,
+  candidates: string[],
+  blockerCount: number,
+  decision: 'pending' | 'advisory',
+): { action: string; inputs: string[] } {
+  if (decision === 'advisory') {
+    return {
+      action: '继续执行；但需登记各 blocker 的处置（放弃/替换/手工移植）',
+      inputs: blockerCount > 0 ? ['blockers 逐模块处置（放弃/替换/手工移植）'] : [],
+    };
+  }
+  if (exitCode === EXIT_STACK_EXTERNAL) {
+    return {
+      action: '不要在 port 内硬转，按 handoff 包去对应工具链',
+      inputs: ['handoff.json 的全部 limits 已读'],
+    };
+  }
+  if (exitCode === EXIT_STACK_TERMINAL) {
+    return { action: '本次无可迁移部分，终止', inputs: [] };
+  }
+  if (kind === 'unknown') {
+    return {
+      action: '补输入：源码根或 APK 路径，或用 REA 反编译后以 --root 重跑',
+      inputs: ['--root <含 settings.gradle 或 pubspec.yaml 的目录>'],
+    };
+  }
+  if (moduleRouteCount === 0) {
+    return {
+      action: '修正 settings.gradle 的 include，或用 --include 指定模块',
+      inputs: ['settings.gradle include 非空', '--include <module>'],
+    };
+  }
+  if (candidates.length > 0) {
+    return {
+      action: '人工选定路线后以 --stack-input 指向可判定树，或按候选逐一验证',
+      inputs: candidates.slice(),
+    };
+  }
+  return { action: '补输入或人工确认判定结论后重跑', inputs: ['--root <可判定的源码树>'] };
 }
 
 async function runStackGate(ctx: Ctx): Promise<StackGateOutcome> {
@@ -1735,6 +1784,65 @@ async function runStackGate(ctx: Ctx): Promise<StackGateOutcome> {
     for (const line of lines) console.error('port: ' + line);
     console.error('port: 栈判定闸门 fail-closed：后续阶段一律不执行');
   }
+
+  // 半自动门禁（B 方案，Lead 2026-11-22）：confirm 模式写机器可读决策请求。
+  // 2/5/6（pending）与 0+blockers（advisory）才写；strict 模式完全不产生该文件（顺手清掉旧文件）。
+  const requestPath = join(stackDir, 'decision-request.json');
+  if (ctx.gateMode === 'strict') {
+    try {
+      unlinkSync(requestPath);
+    } catch {
+      // 不存在就不用删
+    }
+  } else {
+    const gateBlockers = verdict === null ? [] : verdict.blockers;
+    const advisory = pass && gateBlockers.length > 0;
+    const pending = !pass && (exitCode === EXIT_USAGE || exitCode === EXIT_STACK_EXTERNAL || exitCode === EXIT_STACK_TERMINAL);
+    if (advisory || pending) {
+      const kind = verdict === null ? 'unknown' : verdict.kind;
+      const confidence = verdict === null ? 'low' : verdict.projectRoute.confidence;
+      const projectRoute = verdict === null ? null : verdict.projectRoute.route;
+      const requiresHuman = verdict === null ? true : verdict.projectRoute.requiresHuman;
+      const blockerList = gateBlockers.map((blocker) => ({ module: blocker.module, route: blocker.route, reason: blocker.reason }));
+      const residualModules = verdict === null ? [] : verdict.residual.modules.slice();
+      const decision: 'pending' | 'advisory' = advisory ? 'advisory' : 'pending';
+      const mapped = recommendFor(
+        exitCode,
+        kind,
+        verdict === null ? 0 : verdict.moduleRoutes.length,
+        candidates,
+        blockerList.length,
+        decision,
+      );
+      const request = {
+        schema: 1,
+        createdAt: new Date().toISOString(),
+        decision,
+        exitCode,
+        input: { root: rootAbs, inputSource },
+        verdict: { kind, confidence, projectRoute, requiresHuman, candidates, blockers: blockerList, residual: residualModules },
+        recommendedAction: mapped.action,
+        requiredInputs: mapped.inputs,
+        handoffPath: handoffRel,
+      };
+      const writeError = gateWrite(requestPath, JSON.stringify(request, null, 2) + '\n');
+      if (writeError !== null) {
+        const line = '无法写入决策请求 ' + relPath(ctx, requestPath) + '：' + writeError + '（按 exit 1 处理）';
+        console.error('port: ' + line);
+        lines.push(line);
+        summary.decisionRequest = relPath(ctx, requestPath);
+        summary.decisionRequestError = writeError;
+        return { enabled: true, skipped: false, exitCode: EXIT_FAIL, pass: false, lines, summary };
+      }
+      summary.decisionRequest = relPath(ctx, requestPath);
+      summary.decision = decision;
+      if (advisory) {
+        console.error('port: 提示：有 ' + gateBlockers.length + ' 个阻塞模块，见 ' + relPath(ctx, requestPath));
+      } else {
+        console.error('port: 需要决策：' + mapped.action + '（见 ' + relPath(ctx, requestPath) + '）');
+      }
+    }
+  }
   return { enabled: true, skipped: false, exitCode, pass, lines, summary };
 }
 
@@ -1837,6 +1945,15 @@ async function main(): Promise<void> {
     lang = langRaw;
   }
 
+  let gateMode: 'strict' | 'confirm' = 'strict';
+  const gateModeRaw = optional(raw, 'gate-mode');
+  if (gateModeRaw !== null) {
+    if (gateModeRaw !== 'strict' && gateModeRaw !== 'confirm') {
+      failUsage('--gate-mode 只能是 strict 或 confirm：' + gateModeRaw);
+    }
+    gateMode = gateModeRaw;
+  }
+
   const sdk = optional(raw, 'sdk') ?? process.env.OHOS_BASE_SDK_HOME ?? '';
   const hvigor = optional(raw, 'hvigor') ?? process.env.HVIGOR_HOME ?? '';
   const sdkAbs = sdk === '' ? '' : resolve(cwd, sdk);
@@ -1879,6 +1996,7 @@ async function main(): Promise<void> {
     strictDiff: raw['strict-diff'] === true,
     stackInput: optional(raw, 'stack-input'),
     skipStackGate: raw['skip-stack-gate'] === true,
+    gateMode,
     stackScope: null,
     replayOut: join(logsDir, 'fidelity-replay.json'),
     adaptReport: join(logsDir, 'adapt-report.json'),

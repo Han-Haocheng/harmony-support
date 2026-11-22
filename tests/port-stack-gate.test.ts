@@ -208,3 +208,161 @@ test('--skip-stack-gate：闸门被跳过且日志可见（同一 flutter 输入
   const report = readJson(join(dir, 'out', 'port-report.json'));
   assert.equal('stackGate' in report, false, '闸门未执行时报告不写 stackGate 字段');
 });
+
+// ---------------------------------------------------------------------------
+// --gate-mode confirm（B 方案）：2/5/6 写决策请求（退出码不变）；0+blockers 写 advisory
+// ---------------------------------------------------------------------------
+
+const detectFixtures = join(repoRoot, 'tests', 'fixtures', 'detect-stack');
+
+function decisionPath(dir: string): string {
+  return join(dir, 'out', 'logs', 'stack', 'decision-request.json');
+}
+
+function readDecision(dir: string): Record<string, unknown> {
+  return readJson(decisionPath(dir));
+}
+
+function blockersOf(request: Record<string, unknown>): Array<{ module: string; route: string; reason: string }> {
+  const verdict = request.verdict as Record<string, unknown>;
+  const blockers = verdict.blockers;
+  assert.ok(Array.isArray(blockers), 'decision-request.verdict.blockers 必须是数组');
+  return blockers as Array<{ module: string; route: string; reason: string }>;
+}
+
+test('confirm + 判不了（空目录）→ exit 2、decision=pending，提示只走 stderr', (t) => {
+  const dir = makeTmp(t);
+  const empty = join(dir, 'empty-input');
+  mkdirSync(empty);
+  const res = runPort(['--src', empty, '--stages', 'analyze', '--gate-mode', 'confirm'], dir);
+
+  assert.equal(res.code, 2, res.stdout + res.stderr);
+  assert.equal(existsSync(decisionPath(dir)), true, 'confirm 模式必须写决策请求');
+  const request = readDecision(dir);
+  assert.equal(request.schema, 1);
+  assert.equal(request.decision, 'pending');
+  assert.equal(request.exitCode, 2);
+  assert.match(String(request.createdAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  const input = request.input as Record<string, unknown>;
+  assert.equal(input.inputSource, '--src');
+  assert.equal(typeof input.root, 'string');
+  const verdict = request.verdict as Record<string, unknown>;
+  assert.equal(verdict.kind, 'unknown');
+  assert.equal(verdict.projectRoute, null);
+  assert.equal(verdict.confidence, 'low');
+  assert.equal(verdict.requiresHuman, true);
+  assert.deepEqual(verdict.candidates, []);
+  assert.deepEqual(blockersOf(request), []);
+  assert.deepEqual(verdict.residual, []);
+  assert.ok(Array.isArray(request.requiredInputs));
+  assert.ok((request.requiredInputs as unknown[]).length > 0, 'unknown 输入必须给 requiredInputs');
+  assert.equal(request.handoffPath, null);
+  assert.match(String(request.recommendedAction), /补输入/);
+  assert.match(res.stderr, /需要决策：.*（见 out\/logs\/stack\/decision-request\.json）/);
+  assert.doesNotMatch(res.stdout, /需要决策/, '提示不能污染 stdout');
+});
+
+test('confirm + external（cordova 夹具）→ exit 5，handoffPath 非空且文件存在', (t) => {
+  const dir = makeTmp(t);
+  const res = runPort([
+    '--src', join(detectFixtures, 'cordova-app'),
+    '--stages', 'adapt',
+    '--gate-mode', 'confirm',
+  ], dir);
+
+  assert.equal(res.code, 5, res.stdout + res.stderr);
+  const request = readDecision(dir);
+  assert.equal(request.decision, 'pending');
+  assert.equal(request.exitCode, 5);
+  assert.equal(request.handoffPath, 'out/logs/stack/handoff.json');
+  assert.equal(existsSync(join(dir, String(request.handoffPath))), true, 'handoff 文件必须真实存在');
+  assert.deepEqual(request.requiredInputs, ['handoff.json 的全部 limits 已读']);
+  assert.match(String(request.recommendedAction), /不要在 port 内硬转/);
+  const verdict = request.verdict as Record<string, unknown>;
+  assert.equal(verdict.projectRoute, 'recompile-cordova');
+  assert.match(res.stderr, /需要决策：不要在 port 内硬转/);
+  assert.equal(existsSync(join(dir, 'out', 'logs', 'adapt.log')), false, '仍不进入转写阶段');
+});
+
+test('confirm + 全部不可迁移（plain.apk）→ exit 6，requiredInputs 为空数组', (t) => {
+  const dir = makeTmp(t);
+  const res = runPort([
+    '--stack-input', join(detectFixtures, 'apk', 'plain.apk'),
+    '--stages', 'analyze',
+    '--gate-mode', 'confirm',
+  ], dir);
+
+  assert.equal(res.code, 6, res.stdout + res.stderr);
+  const request = readDecision(dir);
+  assert.equal(request.decision, 'pending');
+  assert.equal(request.exitCode, 6);
+  assert.deepEqual(request.requiredInputs, []);
+  assert.equal(request.handoffPath, null);
+  const verdict = request.verdict as Record<string, unknown>;
+  assert.equal(verdict.kind, 'apk');
+  const blockers = blockersOf(request);
+  assert.ok(blockers.length > 0);
+  assert.deepEqual(Object.keys(blockers[0]).sort(), ['module', 'reason', 'route']);
+  assert.match(res.stderr, /需要决策：本次无可迁移部分，终止/);
+});
+
+test('confirm + 0 但有 blockers（android-scope）→ decision=advisory，阶段照常执行', (t) => {
+  const dir = makeTmp(t);
+  const res = runPort([
+    '--src', join(fixtures, 'android-scope'),
+    '--stages', 'analyze',
+    '--gate-mode', 'confirm',
+  ], dir);
+
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stderr, /提示：有 1 个阻塞模块，见 out\/logs\/stack\/decision-request\.json/);
+  const request = readDecision(dir);
+  assert.equal(request.decision, 'advisory');
+  assert.equal(request.exitCode, 0);
+  assert.match(String(request.recommendedAction), /继续执行/);
+  assert.deepEqual(blockersOf(request).map((blocker) => blocker.module), ['baselineprofile']);
+  // 不阻断：阶段照常执行
+  assert.equal(existsSync(join(dir, 'out', 'logs', 'analyze.log')), true, 'advisory 不得阻断阶段');
+  const report = readJson(join(dir, 'out', 'port-report.json'));
+  assert.equal((report.stages as Array<Record<string, unknown>>)[0].name, 'analyze');
+});
+
+test('confirm + 0 且无 blockers（android 夹具）→ 不产生 decision-request.json', (t) => {
+  const dir = makeTmp(t);
+  const res = runPort([
+    '--src', join(fixtures, 'android'),
+    '--stages', 'analyze',
+    '--gate-mode', 'confirm',
+  ], dir);
+
+  assert.equal(res.code, 0, res.stdout + res.stderr);
+  assert.equal(existsSync(decisionPath(dir)), false, '无 blockers 的 0 判定不写决策请求');
+  assert.doesNotMatch(res.stderr, /需要决策|提示：有/);
+});
+
+test('strict（默认）+ 判不了 → exit 2 且不产生 decision-request.json', (t) => {
+  const dir = makeTmp(t);
+  const empty = join(dir, 'empty-input');
+  mkdirSync(empty);
+  // 先用 confirm 留一份旧决策请求，再切 strict：strict 不得保留/产生该文件
+  const seeded = runPort(['--src', empty, '--stages', 'analyze', '--gate-mode', 'confirm'], dir);
+  assert.equal(seeded.code, 2, seeded.stdout + seeded.stderr);
+  assert.equal(existsSync(decisionPath(dir)), true);
+  const res = runPort(['--src', empty, '--stages', 'analyze'], dir);
+  assert.equal(res.code, 2, res.stdout + res.stderr);
+  assert.equal(existsSync(decisionPath(dir)), false, 'strict 模式严禁产生/保留决策请求');
+  assert.doesNotMatch(res.stderr, /需要决策|提示：有/);
+
+  // 显式 --gate-mode strict 与默认等价
+  const explicit = makeTmp(t);
+  const empty2 = join(explicit, 'empty-input');
+  mkdirSync(empty2);
+  const res2 = runPort(['--src', empty2, '--stages', 'analyze', '--gate-mode', 'strict'], explicit);
+  assert.equal(res2.code, 2, res2.stdout + res2.stderr);
+  assert.equal(existsSync(decisionPath(explicit)), false);
+
+  // 非法取值仍是用法错误 exit 2
+  const bad = runPort(['--src', empty, '--gate-mode', 'auto'], dir);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /--gate-mode 只能是 strict 或 confirm/);
+});
