@@ -369,6 +369,66 @@
     "KeyboardOptions": 3
   },
   "stubLinesPerComponent": 4,
+  "candidateTargets": [
+    {
+      "android": "Icon",
+      "status": "unmapped",
+      "candidateTargets": [
+        {
+          "target": "SymbolGlyph",
+          "reason": "系统符号图标组件，对应 Compose Icon 的矢量/系统图标用法",
+          "source": "HomeTrans(MIT)"
+        },
+        {
+          "target": "Image",
+          "reason": "位图/资源图标回落选项（SymbolGlyph 不支持的图标时）",
+          "source": "HomeTrans(MIT)"
+        }
+      ]
+    },
+    {
+      "android": "AppAlertDialog",
+      "status": "unmapped",
+      "candidateTargets": [
+        {
+          "target": "AlertDialog",
+          "reason": "对应 Compose AlertDialog；ArkUI AlertDialog 是系统弹窗，需 UIContext 调用，不是容器节点",
+          "source": "HomeTrans(MIT)"
+        }
+      ]
+    },
+    {
+      "android": "AppCircularProgressIndicator",
+      "status": "unmapped",
+      "candidateTargets": [
+        {
+          "target": "Progress(ProgressType.Ring)",
+          "reason": "环形进度用 Progress({ type: ProgressType.Ring })，非线性 ProgressType.Linear",
+          "source": "HomeTrans(MIT)"
+        }
+      ]
+    },
+    {
+      "android": "AppTabRow",
+      "status": "unmapped",
+      "candidateTargets": [
+        {
+          "target": "Tabs / TabContent",
+          "reason": "顶部 Tab 行对应 Tabs + 多个 TabContent，栏位用 barPosition 调整；切换语义需人工接",
+          "source": "HomeTrans(MIT)"
+        }
+      ]
+    },
+    {
+      "android": "AppModalBottomSheet",
+      "status": "mapped-approximate",
+      "ours": "Column",
+      "theirs": "Sheet",
+      "conflict": "我们现有 components[AppModalBottomSheet]='Column'（模板 app-modal-sheet，confidence 0.65，只生成 Column 近似）；HomeTrans(MIT) 记 Sheet。技术理由：ArkUI Sheet 不是普通组件，必须用 .bindSheet(isShow, builder) 挂在宿主节点上，不能作为布局容器直接替换 Column；故不改现有 target，仅登记冲突待评估。",
+      "candidateTargets": [],
+      "source": "HomeTrans(MIT)"
+    }
+  ],
   "manualRules": [
     "复合组件模板只生成近似结构，需人工补齐",
     "Sheet/Dialog/动画/手势/滚动行为/平台 API 不生成",
