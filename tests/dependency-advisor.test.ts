@@ -797,6 +797,8 @@ test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明�
     assert.ok(room.versions.includes('2.8.5'));
     const gson = findScanned(worklist, 'com.google.code.gson');
     assert.equal(gson.status, 'none');
+    // 2026-11-23：嵌套副本 cases/*/stubs/gson 的 package 声明曾把 legado 真实 gson import 全吞掉（usageFiles 归 0）；
+    // 修复（stubs/ 不参与 own-package 判定）后实测 2863，此下界重新有效。
     assert.ok(gson.usageFiles >= 10);
     const okhttp = findScanned(worklist, 'com.squareup.okhttp3');
     assert.equal(okhttp.status, 'partial', 'CPF 表有 @ohos/httpclient（非 drop-in）→ partial 而不是 none');
@@ -971,4 +973,23 @@ test('dependency-advisor：CPF 表超过 90 天 → stale=true 且告警，不�
   assert.ok((worklist.cpf.ageDays ?? 0) >= 120);
   assert.ok(worklist.warnings.some((warning) => warning.startsWith('cpf-table-stale')), '陈旧必须留可诊断告警：' + JSON.stringify(worklist.warnings));
   assert.equal(find(worklist, 'com.squareup.okhttp3').status, 'partial', '陈旧也要照常给候选');
+});
+
+test('stub 包声明不得吞掉真实第三方 import（stubs/ 不参与 own-package 判定）', () => {
+  // 2026-11-23 回归：legado 树内嵌套副本的 cases/*/stubs/gson 声明了 `package com.google.gson`，
+  // 旧实现把全树 package 声明都当「项目自身包」，导致 8103 行真实 gson import 被当内部 import 丢掉（usage=0）。
+  const root = fixture({
+    'app/src/main/java/io/demo/UseGson.kt': 'package io.demo\n\nimport com.google.gson.Gson\n\nclass UseGson { val g = Gson() }\n',
+    'stubs/gson/Gson.kt': 'package com.google.gson\n\nclass Gson\n',
+  });
+  const out = join(tmpdir(), 'dep-advisor-stub-' + process.pid);
+  cleanup(out);
+  try {
+    const worklist = worklistOf(run(['--root', root, '--out', out, '--json']));
+    const gson = find(worklist, 'com.google.code.gson');
+    assert.ok(gson.usage.importLines >= 1, 'stub 的 package 声明不得把真实 import 当内部 import 丢掉');
+    assert.ok(gson.usage.files >= 1);
+  } finally {
+    cleanup(root, out);
+  }
 });

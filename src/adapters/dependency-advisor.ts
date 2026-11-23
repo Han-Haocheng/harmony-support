@@ -967,6 +967,11 @@ function isOwnImport(fqn: string, ownPackages: string[]): boolean {
   return false;
 }
 
+/** 桩/替身源码目录：用来复制第三方包的 package 名以便编译，不代表项目自身包。 */
+function isStubSourcePath(rel: string): boolean {
+  return rel.split('/').some((segment) => segment === 'stubs' || segment === 'stub');
+}
+
 function scanImports(root: string, files: string[]): { imports: SourceImport[]; filesScanned: number; ownPackages: number } {
   const texts = new Map<string, string[]>();
   const ownPackages = new Set<string>();
@@ -975,9 +980,12 @@ function scanImports(root: string, files: string[]): { imports: SourceImport[]; 
     if (text === null) continue;
     const lines = text.split('\n');
     texts.set(path, lines);
+    const stub = isStubSourcePath(relOf(root, path));
     for (const line of lines) {
       const match = /^\s*package\s+([A-Za-z_][\w.]*)\s*;?/.exec(line);
-      if (match !== null) ownPackages.add(match[1]);
+      // 桩文件里的 package 声明是「冒充第三方包」，不能当成项目自身包，
+      // 否则真实第三方 import（如 com.google.gson.*）会被 isOwnImport 整片丢掉。
+      if (match !== null && !stub) ownPackages.add(match[1]);
     }
   }
   const own = Array.from(ownPackages).sort();
