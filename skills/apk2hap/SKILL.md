@@ -31,7 +31,7 @@ description: apk2hap 用于源码树到鸿蒙 ArkTS 的 HAP 迁移编排：输�
 ## 硬规则
 1. 无 golden 不采信；golden 失效（sha 变）先重产再转写。
 2. fail-closed：SKIP 与 FAIL 同罪；不写「已知失败」、不手改日志。
-3. **15% 门线**：按**代码行**计（`autoConvertiblePct` / `totalLoc`），分母必须经 scope 收敛（`port --stages analyze` 或 `analyze-coupling --scoped`），冲突**以 port 为准**并记差异；既定口径三条见 [references/decision-rules.md](references/decision-rules.md)。
+3. 自动转写准入按**切片级 ROI**（`autoLines ≥ setupCost` 且 `closureFiles ≤ 20`；工程级 `verdict=low` 不等于停），口径见 [references/decision-rules.md](references/decision-rules.md)。
 4. 映射命中 ≠ 自动完成：`kind`/`automation` 只分 mapped/manual；`manual-only` / `architecture` 留人工槽；`blocked` 只来自闭包 blocked 文件/槽。
 5. 层间只通过磁盘产物交接（闭包、任务包、golden、报告、HAP）；缺产物就是没完成；一个模块、一个层次、一个写域。
 6. 回退必须带产物路径 + 门禁原始输出；不自行挑更好看的数字，不改 golden 迁就差异。

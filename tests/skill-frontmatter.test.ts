@@ -138,6 +138,24 @@ test('13 decision-rules 用既定口径措辞且不再自称原文', () => {
   assert.ok(!text.includes('原文'));
 });
 
+test('24 decision-rules 采用切片级 ROI 准入', () => {
+  const text = readFileSync(decisionPath, 'utf8');
+  for (const token of ['setupCost', 'autoLines', 'closureFiles ≤ 20', '系数']) {
+    assert.ok(text.includes(token), 'decision-rules.md 缺少 ' + token);
+  }
+  assert.ok(text.includes('切片级 ROI'), '缺少新节标题');
+  assert.ok(readFileSync(operationsPath, 'utf8').includes('autoLines < setupCost'), 'operations.md 未同步 ROI 判据');
+});
+
+test('25 两版 SKILL 不再有工程级绝对停判', () => {
+  for (const path of [zhPath, enPath]) {
+    const text = readFileSync(path, 'utf8');
+    assert.ok(!text.includes('<15% 停'), path + ' 仍有 <15% 停');
+    assert.ok(!text.includes('15% 不做自动转换'), path + ' 仍有 15% 不做自动转换');
+    assert.ok(!/15%\s*gate[^\n]*\bstop\b/i.test(text), path + ' 仍有 15% gate stop 表述');
+  }
+});
+
 test('14 layers 使用 ## 人工点且不再要求 ### 处置', () => {
   const text = readFileSync(layersPath, 'utf8');
   assert.ok(text.includes('## 人工点'));

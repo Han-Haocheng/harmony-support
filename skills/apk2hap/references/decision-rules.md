@@ -2,8 +2,16 @@
 
 适用范围：判断「能不能自动转、要不要继续、门禁是否通过」时先读本文件；命令参数见 [commands.md](commands.md)，分层契约见 [docs/modules.md](../../docs/modules.md)。
 
-## 15% 门线（单位与输入范围）
-以下三条为本项目裁决口径，术语不可改写（既定口径）。
+## 自动转写准入（切片级 ROI）
+15% 的本意是「别为省一点力气去搭整套管道」，但**工程级平均百分比**会掩盖分布：legado 工程级 13.1%，而 modules/book 66.1%、app 10.8%，一刀切会连 66% 的模块一起否掉；门线粒度也对不上——analyze scope 级的 `autoConvertiblePct` 被用来决定「某个切片做不做」；且启动成本随切片缩小（S 档实测 9 文件/1,892 行与 2 文件/239 行的闭包都能跑到 fidelity 100%）。因此改为切片级准入：
+1. **工程级 `verdict=low` 不再等于停止**：它只表示工程整体机械化低，必须逐切片评估；工程级百分比只作背景值，不作停止条件。
+2. **候选来源**：`triage-boundary --closure-size`（按 `closureLoc` 升序），不用「模块机械化率」排序。
+3. **ROI 判据**（逐切片）：`autoLines` = 闭包内 `kind∈{symbol,method}` 且 `automation∈{measured,inferred}` 的 import/调用行数（UI/Compose 文件不计入，它们本来就要重写）；`setupCost = harnessLines + 20 × stubCount + 15 × manualPointCount`；准入 `autoLines ≥ setupCost`，且 `closureFiles ≤ 20`。
+4. **硬限制**（任一不满足即不自动转）：闭包内 `blockedFiles > 0`；闭包含 JNI/反射/原生依赖；UI 文件占闭包 > 50%。
+5. **系数是初值**：`20`（每个 stub 折算行）与 `15`（每个 manualPoint 折算行）是估计值，第一次实跑后必须校准并把校准记录写在本节；未校准时报报告标注「系数未校准」。
+
+## 覆盖率数字的计量口径
+以下三条为本项目裁决口径，术语不可改写（既定口径）；只描述覆盖率怎么算，不再承担准入门槛。
 - **单位是代码行**：门线比 `autoConvertiblePct`，分母是 `totalLoc`（参与统计的总行数），不是文件数；文件级与行级会得出相反结论，禁止用文件比例替代。
 - **输入必须收敛**：分母必须是 detect-stack scope 收敛后的结果，即 `port --stages analyze` 或 `analyze-coupling --scoped`（同源，内部把 `scope.modules` / `scope.excluded` 落到 `--include` / `--exclude`）；未带 scope 的独立 `analyze-coupling` 不作为门线依据。
 - **冲突以 port 为准**：两个命令跨门线给出相反结论时，以 `port` 的闸门口径为准（已内置 scope 与 fail-closed），并把差异记进报告，不自行挑更好看的数字。

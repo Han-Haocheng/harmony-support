@@ -47,7 +47,7 @@
 ## 必须人介入的点（给产物名与位置）
 | 介入点 | 产物名与位置 | 判定 |
 |---|---|---|
-| 模块做不做 | 分诊报告的 `verdict` | <15% 停 |
+| 切片做不做 | `triage --closure-size` 的 ROI | `autoLines < setupCost` 或 `closureFiles > 20` 则人工 |
 | 场景设计 / harness | `cases/<case>/harness/`、`<out>/Main.kt` | `gen-golden` exit 0 两次一致 |
 | 语义转写 | `out/transcription/transcription-task.json` 的 `agentSlots` | fidelity 100%，`blocked` 未动 |
 | 边界 stub | `--manual-extractions` JSON | golden 可编译 |

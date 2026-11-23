@@ -26,7 +26,7 @@ A short skill for source-tree to HAP execution: judge the stack first, then foll
 ## Hard rules
 1. No golden, no trust; regenerate a stale golden (sha changed) before transcription.
 2. Gates are fail-closed: SKIP and FAIL are equally unacceptable; never record a "known failure" or hand-edit logs.
-3. **15% gate** counts **code lines** (`autoConvertiblePct` / `totalLoc`); the denominator must be scope-converged (`port --stages analyze` or `analyze-coupling --scoped`), and on conflict **port wins** with the discrepancy recorded; the three settled clauses are in [references/decision-rules.md](references/decision-rules.md).
+3. Automatic-transcription admission uses **slice-level ROI** (`autoLines >= setupCost` and `closureFiles <= 20`; a project-level `verdict=low` is not a stop); the rules are in [references/decision-rules.md](references/decision-rules.md).
 4. A mapping hit is not automatic completion: `kind`/`automation` only separate mapped/manual; `manual-only` / `architecture` keep a human slot; `blocked` comes only from blocked closure files/slots.
 5. Layers hand off through on-disk artifacts (closure, task pack, golden, report, HAP); a missing artifact means the work is not done; one module, one layer, one write scope.
 6. Every rollback carries the artifact path plus raw gate output; never pick the prettier number or edit the golden to fit a diff.
@@ -39,6 +39,6 @@ A short skill for source-tree to HAP execution: judge the stack first, then foll
 
 ## Where the details live
 - Layer contracts and the full command set: [docs/modules.md](../../docs/modules.md) and [docs/workflow.md](../../docs/workflow.md) only (parameters via each CLI `--help`); the body does not expand L1–L6.
-- Decision rules (three settled 15% clauses, exit codes, 0 != no blockers, mappings, golden): [references/decision-rules.md](references/decision-rules.md).
+- Decision rules (three settled measurement clauses, slice ROI, exit codes, 0 != no blockers, mappings, golden): [references/decision-rules.md](references/decision-rules.md).
 - Layer entry/exit/rollback: [references/layers.md](references/layers.md); common commands and artifacts: [references/commands.md](references/commands.md); failure handling, human intervention, case checklist: [references/operations.md](references/operations.md).
 - Terms: `residual` (verdict whitelist module) != `residuals` (adapt leftover files).
