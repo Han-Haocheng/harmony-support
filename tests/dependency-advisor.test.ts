@@ -10,8 +10,18 @@ import { fileURLToPath } from 'node:url';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'cli', 'dependency-advisor.ts');
 const LEGADO = '/mnt/d/Project/legado-with-MD3';
-/** legado 树上允许归为 manual 的依赖集合（GMS/Firebase + KMP/CMP/原生 import + CMP 模块自身）。树变了必须先核对再改这里。 */
+/**
+ * legado 树上允许归为 manual 的依赖集合（GMS/Firebase + KMP/CMP/原生 import + CMP 模块自身）。树变了必须先核对再改这里。
+ *
+ * 2026-11-23 新增 `com.google.android.gms`：归因不是映射扩表（rules/api-mapping.md 114→131 与 android-equivalence.json
+ * 里都没有 gms 条目），而是 legado 工作树漂移——`legado/tools/arkts-port/tests/fixtures/detect-stack/gitignore-detect/generated/Gen.kt`
+ * （legado 自己 `.gitignore:40` 忽略的「本仓库副本」，2026-11-22 21:33 由 detect-stack 测试生成）出现
+ * `import com.google.android.gms.common.GooglePlayServicesUtil`。该 import 命中内置映射表的 `com.google.android.gms`
+ * （manual + blocked，证据「OHPM 无 GMS 等价包」）；归类本身正确：GMS 是闭源 Google 服务，HarmonyOS 侧无 drop-in 等价，
+ * 需按 manualAction 找 HMS Core/系统 API，找不到就移除该功能。
+ */
 const LEGADO_MANUAL_IDS = [
+  'com.google.android.gms',
   'com.google.firebase',
   'import:cnames.structs',
   'import:kotlinx.atomicfu',
