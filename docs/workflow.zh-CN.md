@@ -90,7 +90,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 | # | 介入点 | 输入产物 | 期望产出 | 验证方式 |
 |---|---|---|---|---|
-| 1 | 模块 Go/No-Go | `analyze` 的 metrics | 继续，或停手改为人工移植 | `verdict` 不是 `low`；低于阈值就停 |
+| 1 | 模块 Go/No-Go | `analyze` 的 metrics | 继续，或停手改为人工移植 | `verdict` 为 `low` 不等于停；准入按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`），口径见 `skills/apk2hap/references/decision-rules.md`；工程级覆盖率只作背景分布，不是停止条件 |
 | 2 | golden harness 与场景 | `gen-golden` exit 4 复制出的 `<out>/Main.kt` 或 `<out>/harness.mjs` 骨架 | 覆盖空/满/超长/多段的场景 | `gen-golden` 连续两次 exit 0 且输出一致 |
 | 3 | 重放适配器 | `cases/<case>/replay.ts` | stdout 上的确定性 JSON | `verify-fidelity` 在 actual 来源为 `replay.ts` 时 100% |
 | 4 | 语义转写 | `out/transcription/transcription-task.json` 的 `editPlan.agentSlots` | 每个 `agent` 槽的 TypeScript；`blocked` 槽不动 | 保真度 100%；没有转写 `blocked` 符号 |
@@ -142,7 +142,7 @@ node cli/analyze-coupling.ts --list-langs
 node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 ```
 
-**MANUAL #1：** `verdict` 为 `low` 时停掉自动路线，改人工移植。
+**MANUAL #1：** `verdict` 为 `low` 不等于停整个工程；按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`；`setupCost = harnessLines + 20×stubCount + 15×manualPointCount`）决定哪些切片转写、哪些留人工，口径见 `skills/apk2hap/references/decision-rules.md`；工程级覆盖率（如 legado 13.1% low）是背景分布，不是停止条件。
 
 ```bash
 # 3. 抽闭包与上下文包

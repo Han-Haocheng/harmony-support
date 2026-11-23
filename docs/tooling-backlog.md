@@ -57,7 +57,7 @@
 |---|---|---|---|---|---|---|---|
 | D1 | 列出支持语言 | CLI | ✅ | analyze-coupling --list-langs | — | 5 种语言与状态 | <0.2k |
 | D2 | 算覆盖率/模块排序 | CLI | ✅ | analyze-coupling --root --lang [--json] [--top] | 源码根 | legado 2108 文件/404,343 行/13.1% | 省 5k+ |
-| D3 | 判断值不值得做 | agent | 🟡 | 工具给 verdict，人定 | D2 | 覆盖率 <15% 停 | 判断不可量化 |
+| D3 | 判断值不值得做 | agent | 🟡 | 工具给 verdict，人定 | D2 | 切片级 ROI 准入（`autoLines ≥ setupCost`、`closureFiles ≤ 20`；工程 `verdict=low` 不停） | 判断不可量化 |
 | D4 | 选模块/纯逻辑候选 | agent | 🟡 | largestPureFiles 排序 | D2 | 候选人工确认 | 0.5-1k |
 | C1 | 抽依赖闭包 | CLI | ✅ | extract-closure | 源码 + entry | 21 上游文件全 include；耦合文件 boundary；内部符号无 unresolved | 省 2.5-6 万/模块 |
 | C2 | 删/抽挡路依赖 | agent | ❌ | 工具只报 boundary | C1 | 闭包可独立编译 | 0（只缩范围） |

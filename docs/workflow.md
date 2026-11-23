@@ -90,7 +90,7 @@ Mechanical steps are CLI calls. Of the eleven intervention points below, nine ca
 
 | # | Point | Input artifact | Expected output | Verification |
 |---|---|---|---|---|
-| 1 | Module go/no-go | `analyze` metrics | Proceed, or stop and port by hand | `verdict` is not `low`; below the threshold the agent stops |
+| 1 | Module go/no-go | `analyze` metrics | Proceed, or stop and port by hand | `verdict=low` does not stop the project; admission is per-slice ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`) — see `skills/apk2hap/references/decision-rules.md`; project-level coverage is background distribution, not a stop condition |
 | 2 | Golden harness and scenarios | `<out>/Main.kt` or `<out>/harness.mjs` scaffold from `gen-golden` exit 4 | Scenarios covering empty, full, long, and multi-segment input | `gen-golden` exits 0 twice with identical output |
 | 3 | Replay adapter | `cases/<case>/replay.ts` | Deterministic JSON on stdout | `verify-fidelity` 100% with the `replay.ts` actual source |
 | 4 | Semantic transcription | `out/transcription/transcription-task.json`, `editPlan.agentSlots` | TypeScript for each `agent` slot; `blocked` slots untouched | Fidelity 100%; no `blocked` symbol transcribed |
@@ -142,7 +142,7 @@ node cli/analyze-coupling.ts --list-langs
 node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 ```
 
-**MANUAL #1:** if `verdict` is `low`, stop the automated path and port by hand.
+**MANUAL #1:** `verdict=low` does not stop the whole project; decide per slice by ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`; `setupCost = harnessLines + 20×stubCount + 15×manualPointCount`) which slices are transcribed and which stay manual — see `skills/apk2hap/references/decision-rules.md`. Project-level coverage (e.g. legado 13.1% low) is background, not a stop condition.
 
 ```bash
 # 3. Closure and context pack
