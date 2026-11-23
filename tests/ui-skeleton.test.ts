@@ -593,10 +593,13 @@ test('真实三页 smoke：About/List/Form 输出非空、指标合理、未映�
       unmapped: 'RoundDropdownMenu',
     },
   ];
+  let ran = 0;
   for (const page of pages) {
     if (!existsSync(page.path)) {
+      t.diagnostic('跳过缺失的 Legado UI 文件：' + page.path);
       continue;
     }
+    ran++;
     const out = join(makeTmp(t), 'out');
     const res = runTool(['--src', page.path, '--out', out, '--json']);
     assert.equal(res.code, 0, page.label + ' 应成功：' + res.stderr);
@@ -612,4 +615,5 @@ test('真实三页 smoke：About/List/Form 输出非空、指标合理、未映�
       ' nodes (' + report.coverage.pct + '%), lines ' + report.sourceLines + '→' + report.generatedLines +
       ', unmapped=' + report.unmapped.join(','));
   }
+  if (ran === 0) t.skip('三个 Legado UI 文件都不存在（需要 /mnt/d/Project/legado-with-MD3），本用例跳过');
 });

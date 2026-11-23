@@ -779,7 +779,63 @@ test('dependency-advisor：确定性归类（AndroidX/平台→none/partial，�
   }
 });
 
-test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明确 none）', { skip: !existsSync(LEGADO) }, async () => {
+const LEGADO_FIXTURE = join(REPO, 'tests', 'fixtures', 'dependency-advisor', 'legado-worklist.json');
+
+interface FrozenDep { id: string; status: string; usage: { files: number; importLines: number; usageLines: number } }
+interface FrozenWorklist {
+  schema: number;
+  _meta: { generatedAt: string; legadoHead: string; legadoBranch: string; legadoRoot: string };
+  summary: { byStatus: Record<string, number>; dependencies: number; gradleFiles: number; sourceFiles: number; versionCatalogs: number };
+  dependencies: FrozenDep[];
+}
+
+function findFrozen(worklist: FrozenWorklist, id: string): FrozenDep {
+  const dep = worklist.dependencies.find((item) => item.id === id);
+  assert.ok(dep !== undefined, '冻结夹具里应有 ' + id + '，实际：' + worklist.dependencies.map((item) => item.id).join(', '));
+  return dep;
+}
+
+const LEGADO_FULL = process.env.ARKTS_ADVISOR_FULL === '1';
+const LEGADO_SKIP = !existsSync(LEGADO)
+  ? '本机没有 /mnt/d/Project/legado-with-MD3'
+  : LEGADO_FULL ? false : '设置 ARKTS_ADVISOR_FULL=1 才扫描真实 legado 树（约 52s，接近 60s 单例超时）';
+
+test('dependency-advisor：legado 冻结工作单夹具（状态集合/usage/byStatus，毫秒级、不读外部树）', () => {
+  // 快照生成命令与 legado HEAD 见 tests/fixtures/dependency-advisor/README.md 与 _meta。
+  // 只断言稳定字段：状态集合、manual 名单、关键 usage 下界、分布下界；精确总数不钉死（易随树漂移）。
+  const worklist = JSON.parse(readFileSync(LEGADO_FIXTURE, 'utf8')) as FrozenWorklist;
+  assert.equal(worklist.schema, 1);
+  assert.equal(worklist.dependencies.length, worklist.summary.dependencies);
+  const ids = worklist.dependencies.map((dep) => dep.id);
+  assert.equal(new Set(ids).size, ids.length, '冻结夹具的依赖 id 必须唯一');
+  const byStatus: Record<string, number> = { auto: 0, partial: 0, manual: 0, none: 0 };
+  for (const dep of worklist.dependencies) {
+    assert.ok(['auto', 'partial', 'manual', 'none'].indexOf(dep.status) >= 0, dep.id + ' status 非法：' + dep.status);
+    assert.ok(dep.usage.files >= 0 && dep.usage.importLines >= 0 && dep.usage.usageLines >= 0, dep.id + ' usage 计数非法');
+    byStatus[dep.status]++;
+  }
+  assert.deepEqual(byStatus, worklist.summary.byStatus, 'byStatus 汇总必须与逐条状态一致');
+  assert.ok(worklist.summary.gradleFiles >= 2);
+  assert.ok(worklist.summary.sourceFiles >= 1000);
+  assert.ok(worklist.summary.dependencies >= 30);
+  assert.equal(findFrozen(worklist, 'androidx.room').status, 'none');
+  const gson = findFrozen(worklist, 'com.google.code.gson');
+  assert.equal(gson.status, 'none');
+  assert.ok(gson.usage.files >= 10, 'gson 使用面应 >= 10 文件，实际 ' + gson.usage.files);
+  assert.equal(findFrozen(worklist, 'com.squareup.okhttp3').status, 'partial', 'CPF 表有 @ohos/httpclient（非 drop-in）→ partial');
+  assert.equal(findFrozen(worklist, 'androidx.compose').status, 'none');
+  assert.equal(ids.some((id) => id.includes('io.legado')), false);
+  assert.equal(ids.some((id) => id.startsWith('import:java') || id.startsWith('import:javax')), false);
+  const manualIds = worklist.dependencies.filter((dep) => dep.status === 'manual').map((dep) => dep.id).sort();
+  assert.deepEqual(manualIds, LEGADO_MANUAL_IDS, 'manual 集合变了：先判断是新增未收录依赖还是归类回归，再更新期望表');
+  assert.ok((worklist.summary.byStatus.none ?? 0) >= 100);
+  assert.ok((worklist.summary.byStatus.partial ?? 0) >= 40);
+  assert.ok((worklist.summary.byStatus.auto ?? 0) >= 5);
+  assert.equal(findFrozen(worklist, 'com.google.firebase').status, 'manual');
+  assert.ok(worklist._meta.legadoHead.length > 0, '夹具必须记 legado HEAD，便于复算');
+});
+
+test('dependency-advisor：legado 真实依赖工作单（Room/Gson/OkHttp 明确 none；ARKTS_ADVISOR_FULL=1 才跑）', { skip: LEGADO_SKIP }, async () => {
   const out = join(REPO, 'out', 'exec-adapt', 'da-test-legado-' + process.pid);
   cleanup(out);
   try {

@@ -967,9 +967,12 @@ function isOwnImport(fqn: string, ownPackages: string[]): boolean {
   return false;
 }
 
-/** 桩/替身源码目录：用来复制第三方包的 package 名以便编译，不代表项目自身包。 */
+/**
+ * 桩/替身源码目录：用来复制第三方包的 package 名以便编译，不代表项目自身包。
+ * 覆盖 stubs / stub / _shared-stubs / xxx-stubs 这类命名（legado 嵌套副本会新增变体）。
+ */
 function isStubSourcePath(rel: string): boolean {
-  return rel.split('/').some((segment) => segment === 'stubs' || segment === 'stub');
+  return rel.split('/').some((segment) => /(^|[-_])stubs?$/.test(segment.toLowerCase()));
 }
 
 function scanImports(root: string, files: string[]): { imports: SourceImport[]; filesScanned: number; ownPackages: number } {
