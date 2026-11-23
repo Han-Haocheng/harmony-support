@@ -147,6 +147,32 @@ test('24 decision-rules 采用切片级 ROI 准入', () => {
   assert.ok(readFileSync(operationsPath, 'utf8').includes('autoLines < setupCost'), 'operations.md 未同步 ROI 判据');
 });
 
+test('26 子代理切片流水线骨架完整且被两版 SKILL 引用', () => {
+  const file = join(skillDir, 'references', 'slice-pipeline.md');
+  const text = readFileSync(file, 'utf8');
+  const marks = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+  for (const mark of marks) assert.ok(text.includes(mark), '缺少步骤 ' + mark);
+  for (const word of ['停止条件', '证据清单', '适用与不适用', '派工单模板']) {
+    assert.ok(text.includes(word), '缺少节 ' + word);
+  }
+  assert.ok(text.includes('| 步 | 命令 | 判据 | 回退 |'), '十步表必须是四列');
+  const rows = linesOf(file).filter((row) => /^\| [①-⑩]/.test(row));
+  assert.equal(rows.length, 10, '十步表应有 10 行，实际 ' + rows.length);
+  assert.ok(text.includes('--closure-mode minimal') && text.includes('closureFiles ≤ 20'));
+  for (const path of [zhPath, enPath]) {
+    assert.ok(readFileSync(path, 'utf8').includes('references/slice-pipeline.md'), path + ' 未链接 slice-pipeline.md');
+  }
+});
+
+test('27 收口必须落 closure.json（progress 配对）', () => {
+  const file = join(skillDir, 'references', 'slice-pipeline.md');
+  const text = readFileSync(file, 'utf8');
+  for (const token of ['closure.json', 'closureSha256', 'unpaired', '案例目录只放']) {
+    assert.ok(text.includes(token), 'slice-pipeline.md 缺少 ' + token);
+  }
+  assert.ok(/⑩[^\n]*closure\.json/.test(text), '第 ⑩ 步必须要求复制 closure.json');
+});
+
 test('25 两版 SKILL 不再有工程级绝对停判', () => {
   for (const path of [zhPath, enPath]) {
     const text = readFileSync(path, 'utf8');

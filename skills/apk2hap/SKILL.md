@@ -46,4 +46,5 @@ description: apk2hap 用于源码树到鸿蒙 ArkTS 的 HAP 迁移编排：输�
 - 分层契约与命令全集：只经 [docs/modules.md](../../docs/modules.md) 与 [docs/workflow.md](../../docs/workflow.md)（参数以各 CLI `--help` 为准），正文不展开 L1–L6。
 - 判定细则（门线三条既定口径、退出码、0≠无阻塞、映射、golden）：[references/decision-rules.md](references/decision-rules.md)。
 - 逐层判据：[references/layers.md](references/layers.md)；常用命令与产物：[references/commands.md](references/commands.md)；失败处置、人介入点、案例落盘清单：[references/operations.md](references/operations.md)。
+- 子代理切片流水线（内联派工单 + 十步表）：[references/slice-pipeline.md](references/slice-pipeline.md)。
 - 术语：`residual`（判定白名单模块）≠ `residuals`（adapt 残留文件）。
