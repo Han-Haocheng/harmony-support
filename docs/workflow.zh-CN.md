@@ -218,6 +218,8 @@ node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --ada
   --device <ip:port> --signed-hap out/signed/app-signed.hap --bundle <bundleName> --ability EntryAbility
 ```
 
+**进度汇总（L6c）：** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` 只 join 已有的 analyze / pack / case / fidelity 产物，不重新扫源码。结构覆盖与等价覆盖（fidelity）并排输出；缺 golden / 闭包 sha 声明的案例判 `unpaired`（sha 不一致判 `stale`），不计入统计。
+
 只关心可重复的编译侧时用 `--stages lint,reach,build`。顺序固定，子集不能重排顺序（`src/orchestration/port.ts:306`）。
 
 ## 7. 常见失败与处置

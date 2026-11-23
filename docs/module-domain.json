@@ -319,13 +319,15 @@
         "src/reporting/",
         "cli/ai-touch.ts",
         "cli/docs-metrics.ts",
-        "cli/explain-errors.ts"
+        "cli/explain-errors.ts",
+        "cli/progress.ts"
       ],
       "shared": [],
       "tests": [
         "tests/ai-touch.test.ts",
         "tests/docs-metrics.test.ts",
-        "tests/explain-errors.test.ts"
+        "tests/explain-errors.test.ts",
+        "tests/progress.test.ts"
       ],
       "sections": {}
     },

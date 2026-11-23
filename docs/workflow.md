@@ -218,6 +218,8 @@ node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --ada
   --device <ip:port> --signed-hap out/signed/app-signed.hap --bundle <bundleName> --ability EntryAbility
 ```
 
+**Progress rollup (L6c):** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` joins existing analyze/pack/case/fidelity artifacts only — it never rescans source. Structural coverage and fidelity are shown side by side, and a case without a golden/closure sha declaration is reported `unpaired` (mismatched sha → `stale`), never counted.
+
 When only the compilation side is repeatable, use `--stages lint,reach,build`. The order never changes and a subset cannot reorder it (`src/orchestration/port.ts:306`).
 
 ## 7. Common failures and remediation

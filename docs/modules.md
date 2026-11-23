@@ -107,7 +107,7 @@
 - L6b：diff-gate 把行级差异分为 type-only / import-path / needs-review，exit 3 默认只告警、不是语义证明；lint-arkts 与 reachability-probe 统计 ERROR + WARN 级 arkts-*。
 - L6b 的可达性教训：legado 入口可达 7 模块 135 个错误，全 22 模块 178 个（177 硬 + 1 WARN），多出的 42 个（= 177 硬错误 − 135）落在入口不可达文件里（docs/architecture.md:89-92）。
 - check.ts 是「正常 build + 全图 probe + 未编译清单」的合成命令；它不复制 build/probe 逻辑，只做聚合（check.ts:6-9）。
-- L6c：explain-errors 把 hvigor 日志变成规则 + file:line:col + 修复锚点；docs-metrics 从 case 真值重算规范数字并用 --check 扫文档矛盾（8 组规则，docs-metrics.ts:531）；ai-touch 只读四类报告算 AI 介入面；case.ts 聚合 case.json 声明的阶段。
+- L6c：explain-errors 把 hvigor 日志变成规则 + file:line:col + 修复锚点；docs-metrics 从 case 真值重算规范数字并用 --check 扫文档矛盾（8 组规则，docs-metrics.ts:531）；ai-touch 只读四类报告算 AI 介入面；case.ts 聚合 case.json 声明的阶段；进度汇总用 `progress` join analyze / pack / case / fidelity 产物（缺 sha 声明的案例判 `unpaired`，sha 不一致判 `stale`，均不进统计）。
 - 不负责：L6b 不证明等价，L6a 不证明编译；两者都过也不等于产品正确。
 - 缺口：diff-gate 是词法分级；lint/reach 依赖 hvigor 日志格式；F32 标记 52 处但合成场景未触发（docs/architecture.md:163）。
 
