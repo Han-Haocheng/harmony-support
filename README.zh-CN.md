@@ -33,7 +33,7 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 
 ## 提供什么
 
-- **零依赖的确定性 CLI。** 23 个入口（21 个 `apk2hap/cli/*.ts` + 2 个脚本）、20 个 npm 脚本，Node >= 22 直接运行 TypeScript，无构建步骤、无运行时依赖。
+- **零依赖的确定性 CLI。** 23 个入口（21 个 `apk2hap-cli/cli/*.ts` + 2 个脚本）、20 个 npm 脚本，Node >= 22 直接运行 TypeScript，无构建步骤、无运行时依赖。
 - **没有 golden 就没有结论。** `gen-golden` 跑原实现两次，逐字节一致才写基准；`verify-fidelity` 要求 100% 项与场景一致。
 - **两段式转换。** 先把 Kotlin/Java 或 JS/TS 表示为可运行的 TypeScript，再适配 ArkTS；可执行的中间层是行为比对的前提。
 - **fail-closed 门禁。** WARN 级 `arkts-*` 计入错误；缺失保真场景判 FAIL；适配残留默认 FAIL；lint 每次干净构建，避免缓存造成假通过。
@@ -107,11 +107,11 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 
 | 案例 | 范围 | 证据 |
 |---|---|---|
-| [`apk2hap/cases/legado`](apk2hap/cases/legado/README.md) | JVM（Kotlin）分页算法，上游为 GPL-3.0 Android 工程；源码外部。 | 闭包 22 文件 / 2,898 行；TS 22 文件 / 4,925 行；ArkTS 22 文件 / 5,597 行；保真 62/62 页（100%）；178 条 → 8 条残留（4 个人工点）→ 0；未签名 HAP 可构建。 |
-| [`apk2hap/cases/js-ts`](apk2hap/cases/js-ts/README.md) | JS/TS 机制验证，9 行函数；源码外部。 | G1-G4 PASS；golden 297 B；2 组输入 / 7 项；逐项一致（7/7，100%）；1 条预期 ArkTS 错误经 2 行类型抽取修复。 |
-| [`apk2hap/cases/js-ts-yoga`](apk2hap/cases/js-ts-yoga/README.md) | 3,303 行 MIT yoga-layout TypeScript 移植；源码外部。 | G1-G4 PASS；golden 1,662 B；4 组输入 / 44 项；逐项一致（44/44，100%）；ArkTS 在 47 模块探针上 136 → 0。 |
+| [`apk2hap-cli/cases/legado`](apk2hap-cli/cases/legado/README.md) | JVM（Kotlin）分页算法，上游为 GPL-3.0 Android 工程；源码外部。 | 闭包 22 文件 / 2,898 行；TS 22 文件 / 4,925 行；ArkTS 22 文件 / 5,597 行；保真 62/62 页（100%）；178 条 → 8 条残留（4 个人工点）→ 0；未签名 HAP 可构建。 |
+| [`apk2hap-cli/cases/js-ts`](apk2hap-cli/cases/js-ts/README.md) | JS/TS 机制验证，9 行函数；源码外部。 | G1-G4 PASS；golden 297 B；2 组输入 / 7 项；逐项一致（7/7，100%）；1 条预期 ArkTS 错误经 2 行类型抽取修复。 |
+| [`apk2hap-cli/cases/js-ts-yoga`](apk2hap-cli/cases/js-ts-yoga/README.md) | 3,303 行 MIT yoga-layout TypeScript 移植；源码外部。 | G1-G4 PASS；golden 1,662 B；4 组输入 / 44 项；逐项一致（44/44，100%）；ArkTS 在 47 模块探针上 136 → 0。 |
 
-[apk2hap/cases/](apk2hap/cases/) 下的案例 README 均为中文；上表是同一证据的中文概要。
+[apk2hap-cli/cases/](apk2hap-cli/cases/) 下的案例 README 均为中文；上表是同一证据的中文概要。
 
 ## 文档
 
@@ -121,19 +121,19 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 | [docs/architecture.zh-CN.md](docs/architecture.zh-CN.md) | 阶段模型、两段式设计、fail-closed 规则、确定性与边界。 |
 | [docs/tools.zh-CN.md](docs/tools.zh-CN.md) | 完整工具表、参数、退出码、MCP、npm 脚本。 |
 | [docs/cases.zh-CN.md](docs/cases.zh-CN.md) | 案例证据、复跑命令与许可边界。 |
-| [apk2hap/adapters/README.md](apk2hap/adapters/README.md) | 语言适配器契约与支持语言。 |
-| [apk2hap/rules/arkts-restrictions.md](apk2hap/rules/arkts-restrictions.md) | ArkTS 限制与 codemod 规则。 |
-| [apk2hap/skills/apk2hap/SKILL.md](apk2hap/skills/apk2hap/SKILL.md) | 给 agent 的固定操作流程。 |
+| [apk2hap-cli/adapters/README.md](apk2hap-cli/adapters/README.md) | 语言适配器契约与支持语言。 |
+| [apk2hap-cli/rules/arkts-restrictions.md](apk2hap-cli/rules/arkts-restrictions.md) | ArkTS 限制与 codemod 规则。 |
+| [apk2hap-cli/skills/apk2hap/SKILL.md](apk2hap-cli/skills/apk2hap/SKILL.md) | 给 agent 的固定操作流程。 |
 
 ## 状态与边界
 
 - 需要 Node >= 22（已在 26.13.0 验证）；CLI 无运行时依赖。
-- 23 个入口（21 个 `apk2hap/cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试跑 `npm test`（条目数随套件变化，不在此写死），其中 2 项为环境跳过（缺设备/SDK）；`docs-metrics --check` 报 0 不一致。
-- JVM legado 跑通全链；JS/TS 有机制案例（`apk2hap/cases/js-ts`）与 3.3k 行规模化案例（`apk2hap/cases/js-ts-yoga`）；Dart、C/C++、Swift 只有适配器契约，未跑通真实模块；C/C++ 仅建议纯算法库。
+- 23 个入口（21 个 `apk2hap-cli/cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试跑 `npm test`（条目数随套件变化，不在此写死），其中 2 项为环境跳过（缺设备/SDK）；`docs-metrics --check` 报 0 不一致。
+- JVM legado 跑通全链；JS/TS 有机制案例（`apk2hap-cli/cases/js-ts`）与 3.3k 行规模化案例（`apk2hap-cli/cases/js-ts-yoga`）；Dart、C/C++、Swift 只有适配器契约，未跑通真实模块；C/C++ 仅建议纯算法库。
 - 只处理能产出可运行 golden 的模块；UI 层走整页模板替换：9 个实测模式（覆盖 96.1% 页面）按先组件后模板的顺序落地。`ui-skeleton` 只对单个 Compose `.kt` 出结构骨架与 `manualPoints`，不承诺整页生成，也不承诺布局、手势与渲染等价。
 - ArkTS 侧只做编译门禁；语义等价在 TypeScript 侧证明。真机阶段验证安装、启动与界面，不验证渲染等价。
 - `build-hap` 默认产出未签名 HAP；真机安装的签名在外部完成，使用 Huawei AGC debug profile。
-- 真机证据：CMM-AL10、HarmonyOS 7、API 26；已签名 HAP 已安装、启动，并通过 `apk2hap/cli/device-test.ts` 验证 UI 与设置页。
+- 真机证据：CMM-AL10、HarmonyOS 7、API 26；已签名 HAP 已安装、启动，并通过 `apk2hap-cli/cli/device-test.ts` 验证 UI 与设置页。
 
 ## 许可证
 

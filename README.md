@@ -31,7 +31,7 @@ From the root, `npm test --workspaces --if-present` runs all three. `archlinux-i
 
 ## What you get
 
-- **Zero-dependency deterministic CLIs.** 23 entrypoints (21 `apk2hap/cli/*.ts` + 2 scripts) and 20 npm scripts run directly on Node >= 22, with no build step and no runtime dependencies.
+- **Zero-dependency deterministic CLIs.** 23 entrypoints (21 `apk2hap-cli/cli/*.ts` + 2 scripts) and 20 npm scripts run directly on Node >= 22, with no build step and no runtime dependencies.
 - **A golden baseline or no result.** `gen-golden` runs the original twice and writes a baseline only when both runs are byte-identical; `verify-fidelity` requires 100% item and scenario equality.
 - **Two-phase conversion.** Kotlin/Java or JS/TS is first represented as runnable TypeScript, then adapted to ArkTS. The executable intermediate layer is what makes behavioral comparison possible.
 - **Fail-closed gates.** WARN-level `arkts-*` diagnostics count as errors, missing fidelity scenarios fail, adaptation residuals fail unless explicitly waived, and lint rebuilds cleanly to avoid cache-driven false passes.
@@ -104,11 +104,11 @@ Upstream triage of the legado project covered 2,108 files / 404,343 lines; 13.1%
 
 | Case | Scope | Evidence |
 |---|---|---|
-| [`apk2hap/cases/legado`](apk2hap/cases/legado/README.md) | JVM (Kotlin) pagination algorithm from a GPL-3.0 Android project; source external. | 22 modules / 2,898 lines in closure; 22 TS files / 4,925 lines; 22 ArkTS files / 5,597 lines; fidelity 62/62 pages (100%); 178 errors → 8 residual (4 manual sites) → 0; unsigned HAP builds. |
-| [`apk2hap/cases/js-ts`](apk2hap/cases/js-ts/README.md) | JS/TS mechanism check on a 9-line function; source external. | G1-G4 PASS; golden 297 B; 2 scenarios / 7 items; 100% fidelity (7/7); 1 expected ArkTS error fixed by a 2-line type extraction. |
-| [`apk2hap/cases/js-ts-yoga`](apk2hap/cases/js-ts-yoga/README.md) | 3,303-line MIT yoga-layout TypeScript port; source external. | G1-G4 PASS; golden 1,662 B; 4 scenarios / 44 items; 100% fidelity (44/44); ArkTS 136 → 0 errors on a 47-module probe. |
+| [`apk2hap-cli/cases/legado`](apk2hap-cli/cases/legado/README.md) | JVM (Kotlin) pagination algorithm from a GPL-3.0 Android project; source external. | 22 modules / 2,898 lines in closure; 22 TS files / 4,925 lines; 22 ArkTS files / 5,597 lines; fidelity 62/62 pages (100%); 178 errors → 8 residual (4 manual sites) → 0; unsigned HAP builds. |
+| [`apk2hap-cli/cases/js-ts`](apk2hap-cli/cases/js-ts/README.md) | JS/TS mechanism check on a 9-line function; source external. | G1-G4 PASS; golden 297 B; 2 scenarios / 7 items; 100% fidelity (7/7); 1 expected ArkTS error fixed by a 2-line type extraction. |
+| [`apk2hap-cli/cases/js-ts-yoga`](apk2hap-cli/cases/js-ts-yoga/README.md) | 3,303-line MIT yoga-layout TypeScript port; source external. | G1-G4 PASS; golden 1,662 B; 4 scenarios / 44 items; 100% fidelity (44/44); ArkTS 136 → 0 errors on a 47-module probe. |
 
-The case READMEs under [apk2hap/cases/](apk2hap/cases/) are Chinese-only; the table above is the English summary of the same evidence.
+The case READMEs under [apk2hap-cli/cases/](apk2hap-cli/cases/) are Chinese-only; the table above is the English summary of the same evidence.
 
 ## Documentation
 
@@ -118,19 +118,19 @@ The case READMEs under [apk2hap/cases/](apk2hap/cases/) are Chinese-only; the ta
 | [docs/architecture.md](docs/architecture.md) | Stage model, two-phase design, fail-closed rules, determinism, limits. |
 | [docs/tools.md](docs/tools.md) | Full tool table, flags, exit codes, MCP, npm scripts. |
 | [docs/cases.md](docs/cases.md) | Case evidence, commands, and licensing boundaries. |
-| [apk2hap/adapters/README.en.md](apk2hap/adapters/README.en.md) | Language adapter contract and supported languages. |
-| [apk2hap/rules/arkts-restrictions.en.md](apk2hap/rules/arkts-restrictions.en.md) | ArkTS restrictions and the codemod's rule set. |
-| [apk2hap/skills/apk2hap/SKILL.en.md](apk2hap/skills/apk2hap/SKILL.en.md) | Fixed operating procedure for agents. |
+| [apk2hap-cli/adapters/README.en.md](apk2hap-cli/adapters/README.en.md) | Language adapter contract and supported languages. |
+| [apk2hap-cli/rules/arkts-restrictions.en.md](apk2hap-cli/rules/arkts-restrictions.en.md) | ArkTS restrictions and the codemod's rule set. |
+| [apk2hap-cli/skills/apk2hap/SKILL.en.md](apk2hap-cli/skills/apk2hap/SKILL.en.md) | Fixed operating procedure for agents. |
 
 ## Status and boundaries
 
 - Node >= 22 is required (validated on 26.13.0); the CLIs have no runtime dependencies.
-- 23 entrypoints (21 `apk2hap/cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: run `npm test` (the count changes with the suite and is not pinned here); 2 environment skips (missing device/SDK). `docs-metrics --check` reports 0 mismatches.
-- The JVM legado case exercises the full chain end to end. JS/TS is validated at mechanism scale (`apk2hap/cases/js-ts`) and at 3.3k-line scale (`apk2hap/cases/js-ts-yoga`). Dart, C/C++, and Swift have adapter contracts but no end-to-end module validation; C/C++ is restricted to pure algorithm libraries.
+- 23 entrypoints (21 `apk2hap-cli/cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: run `npm test` (the count changes with the suite and is not pinned here); 2 environment skips (missing device/SDK). `docs-metrics --check` reports 0 mismatches.
+- The JVM legado case exercises the full chain end to end. JS/TS is validated at mechanism scale (`apk2hap-cli/cases/js-ts`) and at 3.3k-line scale (`apk2hap-cli/cases/js-ts-yoga`). Dart, C/C++, and Swift have adapter contracts but no end-to-end module validation; C/C++ is restricted to pure algorithm libraries.
 - Only modules that can produce a runnable golden baseline are in scope. UI is replaced page-by-page: 9 measured patterns (covering 96.1% of pages) are applied component-first, template-second. `ui-skeleton` only emits a structural skeleton plus `manualPoints` for one Compose `.kt`; whole-page generation and layout/gesture/rendering equivalence are not claimed.
 - ArkTS behavior is compile-gated on the ArkTS side; semantic equivalence is proven on the TypeScript side. The device stage verifies installation, launch, and screens on a real device, not rendering equivalence.
 - `build-hap` produces an unsigned HAP unless the project has its own signing configuration. Signing for device installation is external and uses a Huawei AGC debug profile.
-- Device evidence: CMM-AL10, HarmonyOS 7, API 26; a signed HAP was installed, launched, and its UI and settings screens were verified through `apk2hap/cli/device-test.ts`.
+- Device evidence: CMM-AL10, HarmonyOS 7, API 26; a signed HAP was installed, launched, and its UI and settings screens were verified through `apk2hap-cli/cli/device-test.ts`.
 
 ## License
 
