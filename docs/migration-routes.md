@@ -46,7 +46,7 @@
 
 > 例子（legado）：`modules:rhino` 带 Rhino 动态脚本，落 `cannot-recover`；app、modules:book 仍可迁移 → 整体退出码 **0**，`verdict.blockers` 含 rhino 并打印，**不是 6**。这是"部分可执行 + 部分 blocked"的标准形态。
 
-> 现有工具口径：[tools.md](tools.md):35（adapt 0/1/2/3）、`apk2hap/src/orchestration/port.ts:89`（port 0/1/2）。
+> 现有工具口径：[tools.md](tools.md):35（adapt 0/1/2/3）、`apk2hap-cli/src/orchestration/port.ts:89`（port 0/1/2）。
 
 ## 4. 路线总表
 
@@ -89,10 +89,10 @@
 |---:|---|---|
 | 1 | route id / 定义 | **source-translate**：把源码逻辑转成本项目 TS，再经 `adapt-arkts` 到 ArkTS；机械部分确定性改写，其余按白名单做语义转写。不迁移 UI 等价。 |
 | 2 | 适用技术栈与 UI 范式 | Android JVM（Kotlin/Java）、JS/TS 生态的纯逻辑与数据层；UI 范式不限，因为 UI 不在本路线。 |
-| 3 | 检测判据（源码 / APK） | 源码：`apk2hap/src/main/java` 或 `apk2hap/src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.9 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
-| 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[apk2hap/skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md)）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
-| 5 | 交接方式 | null（本工具执行）：`node cli/port.ts`（L2–L6 九阶段）、`apk2hap/cli/adapt-arkts.ts`、`apk2hap/cli/transcribe-pack.ts`。 |
-| 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`apk2hap/src/arkts/reachability-probe.ts:17`）。 |
+| 3 | 检测判据（源码 / APK） | 源码：`apk2hap-cli/src/main/java` 或 `apk2hap-cli/src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.9 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
+| 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[apk2hap-cli/skills/apk2hap-cli/SKILL.md](../skills/apk2hap-cli/SKILL.md)）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
+| 5 | 交接方式 | null（本工具执行）：`node cli/port.ts`（L2–L6 九阶段）、`apk2hap-cli/cli/adapt-arkts.ts`、`apk2hap-cli/cli/transcribe-pack.ts`。 |
+| 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`apk2hap-cli/src/arkts/reachability-probe.ts:17`）。 |
 | 7 | 能力边界 limits | ① 不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（[manual-reduction](manual-reduction.md):153）；② 不保证跨文件类型语义自动闭合（[positioning](positioning.md):61），靠 residual 人工；③ 只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（[js-ts-candidates](js-ts-candidates.md):151）；④ N 类（Rhino/JNI/Cronet/libarchive）不进本路线（[manual-reduction](manual-reduction.md) §1：65 文件 / 10,263 行 / 2.54%）；⑤ 可机械化率按行 3.7%（A 类 588/15,798 行，100 槽）、需语义 80.3%（12,680/15,798 行）：**分母是闭包内 agent 可写行（15,798 行）**，本轮实测，脚本在 `out/verify/`（未入库）；与 manual-reduction §1 的 A 类 6.82%（分母全仓 404,343 行）不可直接比较。 |
 | 8 | 证据级别 / verificationDepth | self；verificationDepth：repo-read（读本仓文档/代码，未跑真实样本） |
 | 9 | 最后核实日期 + 依据链接 | 2026-11-21；[docs/workflow.md](workflow.md):93,107–108、[docs/tools.md](tools.md):35、[docs/manual-reduction.md](manual-reduction.md)、[docs/positioning.md](positioning.md):61、[docs/js-ts-candidates.md](js-ts-candidates.md):151。 |
@@ -104,7 +104,7 @@
 |---:|---|---|
 | 1 | route id / 定义 | **kmp-logic-reuse**：KMP 共享 Kotlin 逻辑继续复用，UI 用 ArkTS/ArkUI 重写；Kotlin 编成 ohos target 库，经 C ABI + N-API + JSON 暴露给 ArkTS。 |
 | 2 | 适用技术栈与 UI 范式 | Kotlin Multiplatform 共享业务逻辑（commonMain）；原 UI 可为 Compose、SwiftUI 或 Android View，均不复用。 |
-| 3 | 检测判据（源码 / APK） | 源码：`build.gradle(.kts)` 含 `kotlin("multiplatform")` 或 `org.jetbrains.kotlin.multiplatform`；存在 `apk2hap/src/commonMain`、`apk2hap/src/androidMain`、`apk2hap/src/iosMain`；`gradle/libs.versions.toml` 有 Kotlin 版本；共享模块无 CMP UI 依赖。APK：dex 含 `kotlin/jvm/internal/*`、zip 内 `META-INF/*.kotlin_module`；**通常没有专属 .so**；契约直接记「APK 不可判」（KMP 元数据不在 APK 内），必须看源码。 |
+| 3 | 检测判据（源码 / APK） | 源码：`build.gradle(.kts)` 含 `kotlin("multiplatform")` 或 `org.jetbrains.kotlin.multiplatform`；存在 `apk2hap-cli/src/commonMain`、`apk2hap-cli/src/androidMain`、`apk2hap-cli/src/iosMain`；`gradle/libs.versions.toml` 有 Kotlin 版本；共享模块无 CMP UI 依赖。APK：dex 含 `kotlin/jvm/internal/*`、zip 内 `META-INF/*.kotlin_module`；**通常没有专属 .so**；契约直接记「APK 不可判」（KMP 元数据不在 APK 内），必须看源码。 |
 | 4 | 前置条件 | CPF-KMP-CMP 已发布 2.2.21-1.0.0 / 1.9.2-1.0.0（[gitcode.com/CPF-KMP-CMP](https://gitcode.com/CPF-KMP-CMP)）；`kotlin { }` 注册 `ohosArm64()` / `ohosX64()`；需源码（Gradle 工程）与 JDK（版本门槛未核实）。 |
 | 5 | 交接方式 | 外部：[gitcode.com/CPF-KMP-CMP](https://gitcode.com/CPF-KMP-CMP)；交付 target 声明 `ohosArm64()`/`ohosX64()` 与具体 Gradle task（task 名未核实，以仓库 usage 为准）。交接包：共享模块清单 + target 声明 + 版本矩阵。 |
 | 6 | 验收方式 | `ohosArm64` 与 `ohosX64` 两个产物都能加载；ArkTS 经 C ABI + N-API + JSON 调到的结果与 Kotlin 侧 golden/单测一致；ArkTS 侧 0 编译错误。 |
@@ -224,7 +224,7 @@
 |---:|---|---|
 | 1 | route id / 定义 | **cannot-recover**：判定没有源码级迁移路径，输出不可恢复结论与证据，不转写、不产半成品。 |
 | 2 | 适用技术栈与 UI 范式 | 任意；典型是加固/壳、纯 native、闭源 SDK、许可禁止、只有 APK。 |
-| 3 | 检测判据（源码 / APK） | 源码：`kind≠unknown` 且无任何路线可匹配 ⇒ `cannot-recover`；缺描述符不是判据（无描述符 = `kind=unknown` → exit 2）。只有 `AAR`/`JAR` 二进制、没有 `commonMain`/`apk2hap/src/main` 源同样按「无路线可匹配」处理。APK：无 flutter/RN/web 指纹；无 `classes.dex`（纯 native）或 `lib/*/lib*.so` 为主；`assets/` 或 `lib/` 含加固特征（`libjiagu*.so`、`libDexHelper.so`、`libshell*.so` 等，特征清单未核实）。 |
+| 3 | 检测判据（源码 / APK） | 源码：`kind≠unknown` 且无任何路线可匹配 ⇒ `cannot-recover`；缺描述符不是判据（无描述符 = `kind=unknown` → exit 2）。只有 `AAR`/`JAR` 二进制、没有 `commonMain`/`apk2hap-cli/src/main` 源同样按「无路线可匹配」处理。APK：无 flutter/RN/web 指纹；无 `classes.dex`（纯 native）或 `lib/*/lib*.so` 为主；`assets/` 或 `lib/` 含加固特征（`libjiagu*.so`、`libDexHelper.so`、`libshell*.so` 等，特征清单未核实）。 |
 | 4 | 前置条件 | 只需 APK/产物清单与许可结论；不需要工具链。 |
 | 5 | 交接方式 | null（terminal，不产交接包）；只有**全体模块均不可迁移且无 external** 时整体才是 6。若项目仍有可迁移模块，整体为 0，本模块写进 `verdict.blockers` 并打印。 |
 | 6 | 验收方式 | 报告给出可复核证据（zip 路径、许可条款、加固特征），且没有产出转写代码；人工确认结论。 |
@@ -295,8 +295,8 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | [docs/contracts/](contracts/)（migration-route / stack-verdict / gate-exit-codes / handoff-pack / translation-policy） | self | 路由字段、verdict 形状、退出码、交接包 | 读原文（同批 v1，2026-11-21） |
 | [docs/workflow.md](workflow.md):93,107–108 | self | source-translate 的验收与残留口径 | 读原文 |
 | [docs/tools.md](tools.md):35 | self | adapt-arkts 退出码 0/1/2/3 | 读原文 |
-| [apk2hap/src/orchestration/port.ts](../src/orchestration/port.ts):89 | self | port 退出码 0/1/2 | 读原文 |
-| [apk2hap/skills/apk2hap/SKILL.md](../skills/apk2hap/SKILL.md) | self | gen-golden exit 4 = 缺 harness（读原文，不带行号） | 读原文 |
+| [apk2hap-cli/src/orchestration/port.ts](../src/orchestration/port.ts):89 | self | port 退出码 0/1/2 | 读原文 |
+| [apk2hap-cli/skills/apk2hap-cli/SKILL.md](../skills/apk2hap-cli/SKILL.md) | self | gen-golden exit 4 = 缺 harness（读原文，不带行号） | 读原文 |
 | [docs/manual-reduction.md](manual-reduction.md) | self | N 类规模、UI 不自动转写 | 读原文 |
 | [docs/positioning.md](positioning.md):45,61 | self | fail-closed、跨文件类型不保证 | 读原文 |
 | [docs/js-ts-candidates.md](js-ts-candidates.md):151 | self | legado web 95.4% 建不出 golden | 读原文 |

@@ -24,7 +24,7 @@ The root README only lists entry points; the complete documentation lives here. 
 
 | 文档 / Doc | English | 中文 | 讲什么 / What it covers |
 |---|---|---|---|
-| case runner 契约 / Case runner contract | — | [case-runner.md](case-runner.md) | `apk2hap/cli/case.ts` 的清单、双模式与退出码契约。 / Manifest, dual modes, and exit codes for `apk2hap/cli/case.ts`. |
+| case runner 契约 / Case runner contract | — | [case-runner.md](case-runner.md) | `apk2hap-cli/cli/case.ts` 的清单、双模式与退出码契约。 / Manifest, dual modes, and exit codes for `apk2hap-cli/cli/case.ts`. |
 | 语言适配器可行性 / Language adapter study | — | [language-adapters.md](language-adapters.md) | Dart / C-C++ 适配器可行性与 Go/No-Go。 / Feasibility and go/no-go for Dart and C/C++. |
 | js-ts 候选分析 / JS-TS candidates | — | [js-ts-candidates.md](js-ts-candidates.md) | legado web 模块的候选与工具缺口。 / Candidates and tooling gaps in the legado web modules. |
 | js-ts 规模化候选 / JS-TS scale candidates | — | [js-ts-scale-candidates.md](js-ts-scale-candidates.md) | 规模化候选筛选与 yoga-layout 选型。 / Scale-candidate scan and the yoga-layout selection. |
@@ -48,7 +48,7 @@ The root README only lists entry points; the complete documentation lives here. 
 | 踩坑清单 / Pitfalls | [pitfalls.en.md](../rules/pitfalls.en.md) | [pitfalls.md](../rules/pitfalls.md) | 构建工具链与类型检查的坑。 / Build-toolchain and type-checking pitfalls. |
 | 转换占比规则 / Conversion-share rules | — | [conversion-share.json](../rules/conversion-share.json) | 四类转换占比的规则、v1.1 conservative/broad profile 与版本。 / Rules, v1.1 conservative/broad profiles, and version for the four conversion shares. |
 | UI 映射规则 / UI mapping rules | — | [ui-mapping.json](../rules/ui-mapping.json) | UI 骨架白名单、safe/excluded 规则与 version 5 / sha256。 / UI skeleton allowlist, safe/excluded rules, and version 5 / sha256. |
-| Agent 流程 / Agent workflow | [SKILL.en.md](../skills/apk2hap/SKILL.en.md) | [SKILL.md](../skills/apk2hap/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
+| Agent 流程 / Agent workflow | [SKILL.en.md](../skills/apk2hap-cli/SKILL.en.md) | [SKILL.md](../skills/apk2hap-cli/SKILL.md) | 给 agent 的固定操作流程与 token 纪律。 / Fixed agent procedure and token discipline. |
 
 ## 案例与交接 / Cases and handoff
 
@@ -72,4 +72,4 @@ The root README only lists entry points; the complete documentation lives here. 
 
 - English README: [README.md](../README.md) · 中文说明: [README.zh-CN.md](../README.zh-CN.md)
 - 工具与 npm 脚本 / Tools and npm scripts: [tools.md](tools.md) · [tools.zh-CN.md](tools.zh-CN.md)
-- 案例 / Cases: [apk2hap/cases/](../cases/) · 规则 / Rules: [apk2hap/rules/](../rules/) · 模板 / Templates: [apk2hap/templates/](../templates/) · 适配器 / Adapters: [apk2hap/adapters/](../adapters/)
+- 案例 / Cases: [apk2hap-cli/cases/](../cases/) · 规则 / Rules: [apk2hap-cli/rules/](../rules/) · 模板 / Templates: [apk2hap-cli/templates/](../templates/) · 适配器 / Adapters: [apk2hap-cli/adapters/](../adapters/)

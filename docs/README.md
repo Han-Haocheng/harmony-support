@@ -1,11 +1,11 @@
 # 文档索引 / Documentation index
 
-> **路径约定**：本文档代码路径均相对 `apk2hap/`，实际运行需先 `cd apk2hap`。
+> **路径约定**：本文档代码路径均相对 `apk2hap-cli/`，实际运行需先 `cd apk2hap`。
 > 仓库级文件（`README.md`、`HANDOFF.md`、`LICENSE`、`THIRD_PARTY_LICENSES`）与 `docs/` 在项目根；
-> 代码、规则、案例、测试在 `apk2hap/`。代码块里的命令示例保持原样，按上面的 `cd` 前提执行。
+> 代码、规则、案例、测试在 `apk2hap-cli/`。代码块里的命令示例保持原样，按上面的 `cd` 前提执行。
 
 本仓（harmony-support）自 2026-11-26 起把 git 元数据、文档与仓库级公共文件提到项目根，
-根仓 = 原 apk2hap 仓（100+ 提交不断），`apk2hap/` 只保留代码、规则、测试与案例。
+根仓 = 原 apk2hap 仓（100+ 提交不断），`apk2hap-cli/` 只保留代码、规则、测试与案例。
 本文档是根级文档的总入口；apk2hap 原有的中英双语细分索引保留在 [index-apk2hap.md](index-apk2hap.md)。
 
 ## 1 五条能力线
@@ -47,7 +47,7 @@
 
 | 项目 | 类型 | 位置 | 远端 | 本地 HEAD | 测试 |
 |---|---|---|---|---|---|
-| 本仓（原 apk2hap） | 主项目 | 根（代码在 `apk2hap/`） | `git@github.com:Han-Haocheng/apk2hap.git` | `893ded6`（114 提交，main） | 根下 `cd apk2hap && npm test`（= `node --test tests/`，47 个测试文件） |
+| 本仓（原 apk2hap） | 主项目 | 根（代码在 `apk2hap-cli/`） | `git@github.com:Han-Haocheng/apk2hap.git` | `893ded6`（114 提交，main） | 根下 `cd apk2hap && npm test`（= `node --test tests/`，47 个测试文件） |
 | deveco-linux-support | 外部项目 | `archlinux-install/`（忽略，待迁出） | 四个 AUR 仓 | clt-url `cf90fe0` / clt `51aac34` / sdk `627b7c0` / studio `41b0fe1` | 不在此登记 |
 
 登记细则（跨子项目改动顺序、新增子项目的两处更新）见 [../AGENTS.md](../AGENTS.md) 与

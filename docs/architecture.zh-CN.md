@@ -56,7 +56,7 @@ apk2hap 把 Android 源码模块迁移到 HarmonyOS（ArkTS 是当前语言适�
 | 8 | `build` | 对 `--project` 运行 `build-hap` | `BUILD SUCCESSFUL` | 没有 SDK 或 hvigor 时为 `SKIP` |
 | 9 | `device` | `device-test` | 请求的步骤成功；除非提供签名 HAP，否则只做检查 | 仅按需启用：没有 `--device` 时该阶段不出现 |
 
-对 `fidelity`，actual 数据按以下顺序选取：`--actual`，然后通过 `apk2hap/cases/<case>/replay.ts` 重放，最后是 `<case>/actual.json`。`lint` 或 `reach` 失败后，`port` 会自动运行 `explain-errors`，并在阶段摘要中加入精简诊断。该诊断不改变门禁结果。
+对 `fidelity`，actual 数据按以下顺序选取：`--actual`，然后通过 `apk2hap-cli/cases/<case>/replay.ts` 重放，最后是 `<case>/actual.json`。`lint` 或 `reach` 失败后，`port` 会自动运行 `explain-errors`，并在阶段摘要中加入精简诊断。该诊断不改变门禁结果。
 
 ## 4. 失败关闭契约
 
@@ -130,7 +130,7 @@ legado case 测量了这一差距：
 
 ## 8. 语言适配器边界
 
-阶段机与语言无关。语言差异放在 `apk2hap/adapters/` 与 `apk2hap/adapters/languages.json` 中，它们提供三个钩子：
+阶段机与语言无关。语言差异放在 `apk2hap-cli/adapters/` 与 `apk2hap-cli/adapters/languages.json` 中，它们提供三个钩子：
 
 1. 用于归类平台绑定文件的耦合模式；
 2. golden runner（编译器与运行时调用）；
@@ -146,14 +146,14 @@ legado case 测量了这一差距：
 
 | 路径 | 作用 |
 |---|---|
-| `apk2hap/cli/` | 供人类、CI 与 MCP 共用的确定性入口 |
-| `apk2hap/adapters/` | 语言契约与耦合规则 |
-| `apk2hap/rules/` | ArkTS 限制、陷阱、API 映射、conversion-share 与 UI 映射规则 |
-| `apk2hap/skills/apk2hap/` | 给 agent 的固定操作流程 |
-| `apk2hap/cases/` | 可复现的 harness、golden、actual 与 case 脚本 |
-| `apk2hap/scripts/` | 外部证据暂存与端到端验收 |
-| `apk2hap/templates/` | 各语言的 harness 脚手架 |
-| `apk2hap/tests/` | CLI 与门禁的 Node 测试套件 |
+| `apk2hap-cli/cli/` | 供人类、CI 与 MCP 共用的确定性入口 |
+| `apk2hap-cli/adapters/` | 语言契约与耦合规则 |
+| `apk2hap-cli/rules/` | ArkTS 限制、陷阱、API 映射、conversion-share 与 UI 映射规则 |
+| `apk2hap-cli/skills/apk2hap-cli/` | 给 agent 的固定操作流程 |
+| `apk2hap-cli/cases/` | 可复现的 harness、golden、actual 与 case 脚本 |
+| `apk2hap-cli/scripts/` | 外部证据暂存与端到端验收 |
+| `apk2hap-cli/templates/` | 各语言的 harness 脚手架 |
+| `apk2hap-cli/tests/` | CLI 与门禁的 Node 测试套件 |
 | `docs/` | 架构、工具参考、case 证据与内部分析 |
 
 ## 10. 局限与有效性威胁

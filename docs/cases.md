@@ -13,7 +13,7 @@ All commands run from the repository root with Node >= 22. The placeholders are:
 | `<refs>` | External evidence root containing the staged case sources | `ARKTS_PORT_CASE_REFS` |
 | `<sdk>` | OpenHarmony SDK root | `OHOS_BASE_SDK_HOME` |
 | `<hvigor>` | hvigor `node_modules` directory | `HVIGOR_HOME` |
-| `<case>` | Case directory under `apk2hap/cases/` | — |
+| `<case>` | Case directory under `apk2hap-cli/cases/` | — |
 | `<device>:<port>` | Device address for the optional device stage | — |
 
 Run artifacts go to `out/` and are ignored. Upstream sources are never copied into the repository.
@@ -28,7 +28,7 @@ Run artifacts go to `out/` and are ignored. Upstream sources are never copied in
 
 The table reports measured results for the committed harnesses. It is not a coverage estimate for the upstream projects.
 
-## 3. `apk2hap/cases/legado` — JVM full chain
+## 3. `apk2hap-cli/cases/legado` — JVM full chain
 
 ### Scope and sources
 
@@ -79,7 +79,7 @@ Without `--sdk`/`--hvigor`, `acceptance.mjs` skips the ArkTS stage and still exi
 - 52 `F32:` floating-point markers are present in the transcript, but none of the synthetic scenarios exercised them. Real font metrics remain an unverified risk.
 - The ArkTS side is validated by compilation and build only. Rendering and interaction equivalence are not claimed.
 
-## 4. `apk2hap/cases/js-ts` — mechanism check
+## 4. `apk2hap-cli/cases/js-ts` — mechanism check
 
 ### Scope and sources
 
@@ -119,11 +119,11 @@ The runner reads the upstream source through `ARKTS_PORT_CASE_REFS` and the SDK/
 - The optional `souce.ts` extension was not implemented. It would require manual import normalization and a small `@vueuse/shared` shim.
 - No UI, device, or performance claims are made.
 
-## 5. `apk2hap/cases/js-ts-yoga` — 3.3k-line scale
+## 5. `apk2hap-cli/cases/js-ts-yoga` — 3.3k-line scale
 
 ### Scope and sources
 
-The case migrates `apk2hap/src/native-ts/yoga-layout/`, a pure TypeScript port of Meta's yoga flexbox engine (MIT). The source is external and is not committed; the case commits the stage/run scripts, harness, golden, and actual output.
+The case migrates `apk2hap-cli/src/native-ts/yoga-layout/`, a pure TypeScript port of Meta's yoga flexbox engine (MIT). The source is external and is not committed; the case commits the stage/run scripts, harness, golden, and actual output.
 
 | Item | Measured value |
 |---|---|
@@ -167,7 +167,7 @@ The runner is idempotent: staging rewrites exactly one import specifier (`./enum
 
 ## 6. Device evidence
 
-A signed HAP (Huawei AGC debug profile) was installed, launched, and inspected through `apk2hap/cli/device-test.ts` on:
+A signed HAP (Huawei AGC debug profile) was installed, launched, and inspected through `apk2hap-cli/cli/device-test.ts` on:
 
 | Item | Value |
 |---|---|
@@ -191,7 +191,7 @@ The tool never bypasses signing. An unsigned HAP fails with error 9568320; stale
 
 ## 7. Reproducibility and licensing
 
-- **External evidence is staged, not vendored.** `stage-case.mjs` copies the legado TypeScript baseline, verifies sha256, and writes a deterministic provenance file. `apk2hap/cases/js-ts-yoga/stage.mjs` does the same for the two yoga files after one import rewrite.
+- **External evidence is staged, not vendored.** `stage-case.mjs` copies the legado TypeScript baseline, verifies sha256, and writes a deterministic provenance file. `apk2hap-cli/cases/js-ts-yoga/stage.mjs` does the same for the two yoga files after one import rewrite.
 - **Only case artifacts are committed.** Harnesses, golden/actual JSON, case runners, and case-local fixes are in the repository. Third-party source, `out/`, and parity projects are not.
 - **Licenses stay with the sources.** The legado transcript is GPL-derived; the yoga source is MIT. Neither is committed, and neither license is relicensed by this repository. The repository itself is MIT-licensed; see [LICENSE](../LICENSE) and [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES).
 - **Case results are scoped.** Fidelity numbers apply to the committed scenarios only. Coverage, UI behavior, and rendering equivalence are explicitly out of scope.

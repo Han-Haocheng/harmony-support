@@ -1,5 +1,5 @@
-# 根仓 = apk2hap：代码在 apk2hap/，文档与仓库级公共文件在根
-# 逐条对应原 apk2hap/.gitignore（原件留 .migration/apk2hap-gitignore-original），路径已改写
+# 根仓 = harmony-support（npm workspace 根）：包在 apk2hap-cli/，文档与仓库级公共文件在根
+# 逐条对应原 apk2hap/.gitignore（原件留 .migration/apk2hap-gitignore-original），路径已随目录改名改写
 
 # 依赖与产物
 node_modules/
@@ -12,25 +12,25 @@ out/
 .dsh-ops/
 
 # 例外：detect-stack 的共享策略夹具需要一个 out/ 目录来断言 deny-segment:out
-!/apk2hap/tests/fixtures/detect-stack/policy-skip/out/
+!/apk2hap-cli/tests/fixtures/detect-stack/policy-skip/out/
 
 # project-flow 台账（本地流程数据，不入库、不同步）
-/apk2hap/.agents/
-/apk2hap/.agents-backups/
+/apk2hap-cli/.agents/
+/apk2hap-cli/.agents-backups/
 
 # 并行工作树（git worktree 建在本地，各卡一树，不入库）
-/apk2hap/.worktrees/
+/apk2hap-cli/.worktrees/
 
 # 本地 AI 工具配置，不入库
-/apk2hap/.claude/
+/apk2hap-cli/.claude/
 
 # cases 的外部证据（GPL 派生的 TS 转写产物，不入库）
 # 用 node scripts/stage-case.mjs --refs <外部 .refs> 一键复制 + sha256 校验
-/apk2hap/cases/*/ts/
-/apk2hap/cases/legado/ts/
+/apk2hap-cli/cases/*/ts/
+/apk2hap-cli/cases/legado/ts/
 
 # prepare.mjs 生成物（运行时重建，不入库）
-/apk2hap/cases/*/src/store-only/
+/apk2hap-cli/cases/*/src/store-only/
 
 # 本地交接草稿，不入库（按 2026-11-11 起的既定口径）
 /docs/handoff-2026-11-11.md

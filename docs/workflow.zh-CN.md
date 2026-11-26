@@ -9,14 +9,14 @@
 | 前置 | 由谁校验 | 说明 |
 |---|---|---|
 | Node >= 22 | `package.json` 的 `engines` | CLI 依赖 Node 类型擦除，无构建步骤 |
-| OpenHarmony SDK，含 `<sdk>/26.0.0/ets` | `port` 阶段前置、`build-hap` | `apk2hap/src/orchestration/port.ts:578`（版本常量在 `49`）、`apk2hap/src/build/build-hap.ts:143` |
-| hvigor node_modules，含 `@ohos/hvigor/bin/hvigor.js` | `port` 阶段前置 | `apk2hap/src/orchestration/port.ts:51` |
+| OpenHarmony SDK，含 `<sdk>/26.0.0/ets` | `port` 阶段前置、`build-hap` | `apk2hap-cli/src/orchestration/port.ts:578`（版本常量在 `49`）、`apk2hap-cli/src/build/build-hap.ts:143` |
+| hvigor node_modules，含 `@ohos/hvigor/bin/hvigor.js` | `port` 阶段前置 | `apk2hap-cli/src/orchestration/port.ts:51` |
 | 鸿蒙工程骨架（`--project`）与入口页 | `reach` 阶段前置 | 默认 `entry/src/main/ets/pages/Index.ets` |
 | JDK 17+ 的 `java` 与 `hap-sign-tool.jar` | `sign-hap` | jar 默认在 `<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar` |
 | AGC 调试签名材料：`.p7b` profile、`.p12` keystore、`.cer` 证书、密钥别名、keystore 与密钥密码 | `sign-hap` | 工具不创建、不绕过这些材料 |
 | 设备可被 `hdc` 发现 | `device-test --check` | 先 `hdc tconn <ip:port>` |
 
-环境导出一次即可。`port` 会把 `OHOS_BASE_SDK_HOME`、`NODE_PATH`（= hvigor 目录）与 `NODE_HOME` 透传给每个子进程（`apk2hap/src/orchestration/port.ts:421`），所以显式 `--sdk`/`--hvigor` 才是可移植写法。
+环境导出一次即可。`port` 会把 `OHOS_BASE_SDK_HOME`、`NODE_PATH`（= hvigor 目录）与 `NODE_HOME` 透传给每个子进程（`apk2hap-cli/src/orchestration/port.ts:421`），所以显式 `--sdk`/`--hvigor` 才是可移植写法。
 
 ```bash
 export OHOS_BASE_SDK_HOME="<sdk>"          # 必须含 26.0.0/ets
@@ -26,39 +26,39 @@ export HDC="<sdk>/26.0.0/toolchains/hdc"
 export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 ```
 
-`port` 钉死了 SDK 版本串：目录里没有 `26.0.0/ets` 时 `lint`/`reach`/`build` 会是 `SKIP`（`apk2hap/src/orchestration/port.ts:578`），而不是失败。
+`port` 钉死了 SDK 版本串：目录里没有 `26.0.0/ets` 时 `lint`/`reach`/`build` 会是 `SKIP`（`apk2hap-cli/src/orchestration/port.ts:578`），而不是失败。
 
 ## 2. 全景：prepare 链与 port 九阶段
 
 `port` 只编排 CLI 入口，不实现转换。它的第一个阶段是 `analyze-coupling`，其余阶段调更靠后的工具。prepare 链在 `port` **之外**：没有任何 `port` 参数能产出闭包、上下文包或 golden。
 
-**一切都从栈判定开始。** 跑任何阶段前，`port` 先在进程内判定输入栈（`apk2hap/src/inventory/detect-stack.ts`，由 `apk2hap/src/orchestration/port.ts:1811` 调用）。判定输入：给了 `--stack-input <dir|apk>` 就用它，否则用 `--src`；两者都没有时，闸门本身即用法错误。只有闸门退出 0（本工具执行转写）才进入九阶段。退出 2（判不出输入类型）、5（存在 external 路线：拒绝转写并写出交接包）与 6（全部不可迁移）都会在阶段 1 之前中止，因此不跑任何阶段、也不产生阶段日志。产物在 `<logs>/stack/`（`input.json`、`verdict.json`，退出 5 时另有 `handoff.json`），外加 `<logs>/stack-gate.log` 与 `<logs>/stack-gate.json`；报告新增可选 `stackGate` 字段。契约：`docs/contracts/stack-input.md`、`stack-verdict.md`、`handoff-pack.md`、`gate-exit-codes.md`。`STAGE_ORDER` 与 `--stages` 语义未变，`--skip-stack-gate` 仅调试用。
+**一切都从栈判定开始。** 跑任何阶段前，`port` 先在进程内判定输入栈（`apk2hap-cli/src/inventory/detect-stack.ts`，由 `apk2hap-cli/src/orchestration/port.ts:1811` 调用）。判定输入：给了 `--stack-input <dir|apk>` 就用它，否则用 `--src`；两者都没有时，闸门本身即用法错误。只有闸门退出 0（本工具执行转写）才进入九阶段。退出 2（判不出输入类型）、5（存在 external 路线：拒绝转写并写出交接包）与 6（全部不可迁移）都会在阶段 1 之前中止，因此不跑任何阶段、也不产生阶段日志。产物在 `<logs>/stack/`（`input.json`、`verdict.json`，退出 5 时另有 `handoff.json`），外加 `<logs>/stack-gate.log` 与 `<logs>/stack-gate.json`；报告新增可选 `stackGate` 字段。契约：`docs/contracts/stack-input.md`、`stack-verdict.md`、`handoff-pack.md`、`gate-exit-codes.md`。`STAGE_ORDER` 与 `--stages` 语义未变，`--skip-stack-gate` 仅调试用。
 
 | prepare 步骤 | 入口 | 输入 | 输出 |
 |---|---|---|---|
-| 分诊 | `apk2hap/cli/analyze-coupling.ts` | Android 源码根 | 可自动转写占比、结论 |
-| 边界分诊 | `apk2hap/cli/triage-boundary.ts` | Kotlin 源码根 | 边界拆分候选、漏斗计数 |
-| 转换占比 | `apk2hap/cli/assess-conversion.ts` | 源码根 | automated / semi / manual / non-convertible 四类占比 |
-| 闭包 | `apk2hap/cli/extract-closure.ts` | `--root`、`--entry`、`--closure-mode`（默认 `minimal`） | 可编译闭包、`coupled` 边界 |
-| 上下文包 | `apk2hap/cli/pack-context.ts` | 闭包目录 | Markdown 包：文件清单、签名索引、`F32:` 标记 |
-| 基准 | `apk2hap/cli/gen-golden.ts` | 闭包 / harness | `golden.json`（两次运行一致；JVM 契约：`[{scenario, pages:[{text}]}]` JSON 数组） |
+| 分诊 | `apk2hap-cli/cli/analyze-coupling.ts` | Android 源码根 | 可自动转写占比、结论 |
+| 边界分诊 | `apk2hap-cli/cli/triage-boundary.ts` | Kotlin 源码根 | 边界拆分候选、漏斗计数 |
+| 转换占比 | `apk2hap-cli/cli/assess-conversion.ts` | 源码根 | automated / semi / manual / non-convertible 四类占比 |
+| 闭包 | `apk2hap-cli/cli/extract-closure.ts` | `--root`、`--entry`、`--closure-mode`（默认 `minimal`） | 可编译闭包、`coupled` 边界 |
+| 上下文包 | `apk2hap-cli/cli/pack-context.ts` | 闭包目录 | Markdown 包：文件清单、签名索引、`F32:` 标记 |
+| 基准 | `apk2hap-cli/cli/gen-golden.ts` | 闭包 / harness | `golden.json`（两次运行一致；JVM 契约：`[{scenario, pages:[{text}]}]` JSON 数组） |
 
 代码里可核对的边界规则：
 
-- `STAGE_ORDER` 为 `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device`（`apk2hap/src/orchestration/port.ts:22`）。`STAGE_TOOL` 是完整的九项映射：`analyze`→`analyze-coupling`、`adapt`→`adapt-arkts`、`autofix`→`arkts-fix`、`diff`→`diff-gate`、`fidelity`→`verify-fidelity`、`lint`→`lint-arkts`、`reach`→`reachability-probe`、`build`→`build-hap`、`device`→`device-test`（`apk2hap/src/orchestration/port.ts:36-46`）。其中只有一项属于 prepare 链（`analyze-coupling`）；`extract-closure`、`pack-context`、`gen-golden` 等都不在映射内。
-- `extract-closure`、`pack-context`、`triage-boundary`、`assess-conversion`、`gen-golden` 不会在 `port` 内运行。`fidelity` 阶段只有在 `apk2hap/cases/<case>/golden.json` 已存在时才可能通过，否则阶段为 `SKIP`（`apk2hap/src/orchestration/port.ts:554`）。
-- 唯一例外是可选开关：给 `--transcribe-pack` 时，`port` 会在第一个非 `analyze` 阶段之前运行 `transcribe-pack`——默认序列里就是 `analyze` 与 `adapt` 之间；若只选 `analyze`，则在循环结束后执行（`apk2hap/src/orchestration/port.ts:1630-1638`）。它仍不抽闭包，而是把 `--src`/`--adapt-src` 当作闭包目录复用。
+- `STAGE_ORDER` 为 `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device`（`apk2hap-cli/src/orchestration/port.ts:22`）。`STAGE_TOOL` 是完整的九项映射：`analyze`→`analyze-coupling`、`adapt`→`adapt-arkts`、`autofix`→`arkts-fix`、`diff`→`diff-gate`、`fidelity`→`verify-fidelity`、`lint`→`lint-arkts`、`reach`→`reachability-probe`、`build`→`build-hap`、`device`→`device-test`（`apk2hap-cli/src/orchestration/port.ts:36-46`）。其中只有一项属于 prepare 链（`analyze-coupling`）；`extract-closure`、`pack-context`、`gen-golden` 等都不在映射内。
+- `extract-closure`、`pack-context`、`triage-boundary`、`assess-conversion`、`gen-golden` 不会在 `port` 内运行。`fidelity` 阶段只有在 `apk2hap-cli/cases/<case>/golden.json` 已存在时才可能通过，否则阶段为 `SKIP`（`apk2hap-cli/src/orchestration/port.ts:554`）。
+- 唯一例外是可选开关：给 `--transcribe-pack` 时，`port` 会在第一个非 `analyze` 阶段之前运行 `transcribe-pack`——默认序列里就是 `analyze` 与 `adapt` 之间；若只选 `analyze`，则在循环结束后执行（`apk2hap-cli/src/orchestration/port.ts:1630-1638`）。它仍不抽闭包，而是把 `--src`/`--adapt-src` 当作闭包目录复用。
 - JVM golden 契约强制：`golden.json` 必须是 `[{scenario, pages:[{text}]}]` 的 JSON 数组；不符时 `gen-golden` exit 1 并打印期望形状与最小示例（`goldenContract{expected,example,error}`）。`--allow-text` 是逃生口（写 `golden.txt`、`goldenFormat: text`），js-ts 分支拒绝该 flag。
 - 阶段之间只通过**磁盘产物**交接，不传内存对象。
 
 | 产物 | 生产者 | 消费者 |
 |---|---|---|
-| `out/port-report.json` | `port`（`apk2hap/src/orchestration/port.ts:1646`；`writeReport` 在 `1454`） | agent、CI、复核者 |
-| `out/logs/<stage>.log` | `port` 每阶段一份（`apk2hap/src/orchestration/port.ts:1308`） | 错误定位、`explain-errors` |
-| `out/logs/adapt-report.json` | `adapt-arkts` 的 `--report`（`apk2hap/src/orchestration/port.ts:1604`） | `port` 摘要、残留裁决 |
-| `out/logs/fidelity-replay.json` | `port` 重放 `apk2hap/cases/<case>/replay.ts`（`apk2hap/src/orchestration/port.ts:1603`） | `verify-fidelity --actual` |
-| `out/logs/autofix-report.json` | `arkts-fix` 的 `--report`（`apk2hap/src/orchestration/port.ts:1609`） | `port` 摘要、fixed 目录取舍 |
-| `out/logs/device-test.log`、`out/logs/device.jpeg` | `device-test`（`apk2hap/src/orchestration/port.ts:1150`） | 真机证据 |
+| `out/port-report.json` | `port`（`apk2hap-cli/src/orchestration/port.ts:1646`；`writeReport` 在 `1454`） | agent、CI、复核者 |
+| `out/logs/<stage>.log` | `port` 每阶段一份（`apk2hap-cli/src/orchestration/port.ts:1308`） | 错误定位、`explain-errors` |
+| `out/logs/adapt-report.json` | `adapt-arkts` 的 `--report`（`apk2hap-cli/src/orchestration/port.ts:1604`） | `port` 摘要、残留裁决 |
+| `out/logs/fidelity-replay.json` | `port` 重放 `apk2hap-cli/cases/<case>/replay.ts`（`apk2hap-cli/src/orchestration/port.ts:1603`） | `verify-fidelity --actual` |
+| `out/logs/autofix-report.json` | `arkts-fix` 的 `--report`（`apk2hap-cli/src/orchestration/port.ts:1609`） | `port` 摘要、fixed 目录取舍 |
+| `out/logs/device-test.log`、`out/logs/device.jpeg` | `device-test`（`apk2hap-cli/src/orchestration/port.ts:1150`） | 真机证据 |
 
 ## 3. 阶段表
 
@@ -80,8 +80,8 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 整表通用规则：
 
-- `FAIL` 会停止运行，后续阶段进入 `remaining`，除非给了 `--continue`（`apk2hap/src/orchestration/port.ts:1636`）。
-- `SKIP` 不算通过。`report.pass` 要求无 `FAIL`、无 `SKIP`，且至少有一个 `PASS`/`WARN`（`apk2hap/src/orchestration/port.ts:1381`）；此时 `port` 退出 1，只有 `SKIP` 的运行为 `INCOMPLETE`。
+- `FAIL` 会停止运行，后续阶段进入 `remaining`，除非给了 `--continue`（`apk2hap-cli/src/orchestration/port.ts:1636`）。
+- `SKIP` 不算通过。`report.pass` 要求无 `FAIL`、无 `SKIP`，且至少有一个 `PASS`/`WARN`（`apk2hap-cli/src/orchestration/port.ts:1381`）；此时 `port` 退出 1，只有 `SKIP` 的运行为 `INCOMPLETE`。
 - `WARN` 只来自 `diff` 的 exit 3，不阻断，也不改变 `pass`。
 
 ## 4. 人工 / agent 介入点
@@ -90,9 +90,9 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 | # | 介入点 | 输入产物 | 期望产出 | 验证方式 |
 |---|---|---|---|---|
-| 1 | 模块 Go/No-Go | `analyze` 的 metrics | 继续，或停手改为人工移植 | `verdict` 为 `low` 不等于停；准入按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`），口径见 `apk2hap/skills/apk2hap/references/decision-rules.md`；工程级覆盖率只作背景分布，不是停止条件 |
+| 1 | 模块 Go/No-Go | `analyze` 的 metrics | 继续，或停手改为人工移植 | `verdict` 为 `low` 不等于停；准入按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`），口径见 `apk2hap-cli/skills/apk2hap-cli/references/decision-rules.md`；工程级覆盖率只作背景分布，不是停止条件 |
 | 2 | golden harness 与场景 | `gen-golden` exit 4 复制出的 `<out>/Main.kt` 或 `<out>/harness.mjs` 骨架 | 覆盖空/满/超长/多段的场景 | `gen-golden` 连续两次 exit 0 且输出一致 |
-| 3 | 重放适配器 | `apk2hap/cases/<case>/replay.ts` | stdout 上的确定性 JSON | `verify-fidelity` 在 actual 来源为 `replay.ts` 时 100% |
+| 3 | 重放适配器 | `apk2hap-cli/cases/<case>/replay.ts` | stdout 上的确定性 JSON | `verify-fidelity` 在 actual 来源为 `replay.ts` 时 100% |
 | 4 | 语义转写 | `out/transcription/transcription-task.json` 的 `editPlan.agentSlots` | 每个 `agent` 槽的 TypeScript；`blocked` 槽不动 | 保真度 100%；没有转写 `blocked` 符号 |
 | 5 | boundary 打桩 | `coupled` 文件与边界符号 | `--manual-extractions` JSON（`boundarySymbols`、`stubs`、`replacements`） | `gen-golden` 能编译并写出 golden；未解析引用会 fail-closed |
 | 6 | 残留裁决 | `out/logs/adapt-report.json` 的 `residuals` | 手工修掉，或有理由的 `--allow-residuals` | 重跑 `adapt`；残留为 0，或例外已记录 |
@@ -115,12 +115,12 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 | `diff-gate` | 改动只落在类型层 | 无 `needs-review` | exit 3：可能改到运行时代码，或有文件增删 | 逐块复核；仅在能证明运行时未变时保留 `WARN` |
 | `lint-arkts` | 入口可达编译 | 0 ERROR 且 0 WARN 级 `arkts-*` | exit 1：规则或编译违规 | 用 `explain-errors` 处理日志，按给出的 `file:line` 修完重跑（会清缓存） |
 | `reachability-probe` | 全量模块编译 | 同一计数口径 | exit 1：未被 import 的文件也有错 | 修掉普通构建看不到的那批错误 |
-| `build-hap` | HAP 打包 | `BUILD SUCCESSFUL` | exit 1：编译或打包错误 | 读构建日志尾部；工具链问题查 `apk2hap/rules/pitfalls.md` |
+| `build-hap` | HAP 打包 | `BUILD SUCCESSFUL` | exit 1：编译或打包错误 | 读构建日志尾部；工具链问题查 `apk2hap-cli/rules/pitfalls.md` |
 | `port` | 全序列 | 无 `FAIL` 且无 `SKIP` | 任一 `FAIL`/`SKIP` 退出 1；用法错误或栈判定判不出输入 2；存在 external 路线 5（已写交接包）；全部不可迁移 6 | 读 `out/port-report.json`：先修第一个 `FAIL`，或为每个 `SKIP` 补前置 |
 | `sign-hap` | 本地签名 | exit 0 | exit 2 缺材料或 jar；exit 1 签名失败 | 补齐被点名的输入；不要用自签证书替代设备 profile |
 | `device-test` | 安装、启动、截图 | 所有请求步骤成功 | exit 1 设备或安装失败；2 缺 `hdc` | 按 §7 的安装错误码处理；无签名 HAP 时 check-only 只证明连通性 |
 
-两条最容易搞错的计数口径：`lint-arkts` 与 `reachability-probe` 统计的是 ERROR **加上** WARN 级 `arkts-*`（`apk2hap/src/arkts/lint-arkts.ts:304`、`:308`）；`--strict`（`diff-gate` 自己的）与 `--strict-diff`（`port` 的）是两个不同参数。`port` 从不传 `--strict`，它自己判定 exit 3（`apk2hap/src/orchestration/port.ts:735`）。
+两条最容易搞错的计数口径：`lint-arkts` 与 `reachability-probe` 统计的是 ERROR **加上** WARN 级 `arkts-*`（`apk2hap-cli/src/arkts/lint-arkts.ts:304`、`:308`）；`--strict`（`diff-gate` 自己的）与 `--strict-diff`（`port` 的）是两个不同参数。`port` 从不传 `--strict`，它自己判定 exit 3（`apk2hap-cli/src/orchestration/port.ts:735`）。
 
 ## 6. 完整 runbook：从零到可安装 HAP
 
@@ -142,7 +142,7 @@ node cli/analyze-coupling.ts --list-langs
 node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 ```
 
-**MANUAL #1：** `verdict` 为 `low` 不等于停整个工程；按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`；`setupCost = harnessLines + 20×stubCount + 15×manualPointCount`）决定哪些切片转写、哪些留人工，口径见 `apk2hap/skills/apk2hap/references/decision-rules.md`；工程级覆盖率（如 legado 13.1% low）是背景分布，不是停止条件。
+**MANUAL #1：** `verdict` 为 `low` 不等于停整个工程；按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`；`setupCost = harnessLines + 20×stubCount + 15×manualPointCount`）决定哪些切片转写、哪些留人工，口径见 `apk2hap-cli/skills/apk2hap-cli/references/decision-rules.md`；工程级覆盖率（如 legado 13.1% low）是背景分布，不是停止条件。
 
 ```bash
 # 3. 抽闭包与上下文包
@@ -220,7 +220,7 @@ node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --ada
 
 **进度汇总（L6c）：** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` 只 join 已有的 analyze / pack / case / fidelity 产物，不重新扫源码。结构覆盖与等价覆盖（fidelity）并排输出；缺 golden / 闭包 sha 声明的案例判 `unpaired`（sha 不一致判 `stale`），不计入统计。
 
-只关心可重复的编译侧时用 `--stages lint,reach,build`。顺序固定，子集不能重排顺序（`apk2hap/src/orchestration/port.ts:306`）。
+只关心可重复的编译侧时用 `--stages lint,reach,build`。顺序固定，子集不能重排顺序（`apk2hap-cli/src/orchestration/port.ts:306`）。
 
 ## 7. 常见失败与处置
 
@@ -253,12 +253,12 @@ node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --ada
 |---|---|
 | 阶段模型、两段式设计、fail-closed 不变量、可达性理由、限制 | [architecture.zh-CN.md](architecture.zh-CN.md) |
 | 每个入口的参数与退出码 | [tools.zh-CN.md](tools.zh-CN.md) |
-| 案例证据、数字、许可边界 | [cases.zh-CN.md](cases.zh-CN.md)、`apk2hap/cases/*/README.md` |
-| `apk2hap/cli/case.ts` 清单与双模式契约 | [case-runner.md](case-runner.md) |
-| 各语言适配器状态与坑 | [language-adapters.md](language-adapters.md)、`apk2hap/adapters/*.md` |
-| 构建工具链与类型检查的坑 | `apk2hap/rules/pitfalls.md` |
-| ArkTS 限制与 codemod 覆盖范围 | `apk2hap/rules/arkts-restrictions.md` |
-| agent 操作流程与 token 纪律 | `apk2hap/skills/apk2hap/SKILL.md` |
+| 案例证据、数字、许可边界 | [cases.zh-CN.md](cases.zh-CN.md)、`apk2hap-cli/cases/*/README.md` |
+| `apk2hap-cli/cli/case.ts` 清单与双模式契约 | [case-runner.md](case-runner.md) |
+| 各语言适配器状态与坑 | [language-adapters.md](language-adapters.md)、`apk2hap-cli/adapters/*.md` |
+| 构建工具链与类型检查的坑 | `apk2hap-cli/rules/pitfalls.md` |
+| ArkTS 限制与 codemod 覆盖范围 | `apk2hap-cli/rules/arkts-restrictions.md` |
+| agent 操作流程与 token 纪律 | `apk2hap-cli/skills/apk2hap-cli/SKILL.md` |
 
 本文件独有：把 prepare 与 port 的边界写成规则、产物交接表、介入点表、门禁「失败后下一步」一列、runbook，以及从未签名 HAP 到安装运行的完整签名链。
 

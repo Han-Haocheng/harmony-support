@@ -4,7 +4,7 @@
 
 > 只分析，不写实现。审计日期：2026-11-10。目标：把「manual 78.13%」拆成可行动子类，量化四条杠杆，给保守/进取两档下降区间与 Top 2；不修改代码/README/公开 docs/GitHub。
 > 口径：strict conservative，分母 404,343 行（输入：legado 全仓，2,108 文件）；M=315,932 行（78.13%），其中 UI 221,647（M 的 70.2%）、非 UI 94,285（29.8%）。
-> 方法：权威总数取 apk2hap/rules/conversion-share.json conservative.reference（独立严格口径转录）；本地按 conservative 规则重跑一次分类（M=314,199，-1,733 行/-0.55% vs 参考），再用文件级/文本级分类拆子类，并按 315,932/221,647/94,285 校准行数。校准后子类行数误差估计 ±5-8%；文件数为本地分类原始值，仅作规模参考。
+> 方法：权威总数取 apk2hap-cli/rules/conversion-share.json conservative.reference（独立严格口径转录）；本地按 conservative 规则重跑一次分类（M=314,199，-1,733 行/-0.55% vs 参考），再用文件级/文本级分类拆子类，并按 315,932/221,647/94,285 校准行数。校准后子类行数误差估计 ±5-8%；文件数为本地分类原始值，仅作规模参考。
 
 ## 0. 结论
 
@@ -157,12 +157,12 @@
 
 ## 7. 数据与复跑
 
-- 权威参考：apk2hap/rules/conversion-share.json → conservative.reference（A 385/27,577、S 423/50,571、M 1,235/315,932、N 65/10,263）。
+- 权威参考：apk2hap-cli/rules/conversion-share.json → conservative.reference（A 385/27,577、S 423/50,571、M 1,235/315,932、N 65/10,263）。
 - 本地重跑证据（scratch，不入库）：out/manual-reduction/conservative-report.json（M=314,199，-0.55%）、classified-dump.json（1,265 个 M 文件的分类标签）；子类行数按 315,932/221,647/94,285 校准。
 - UI 统计：docs/ui-headroom.md（419 Compose 文件/131,839 行；骨架 18.9%/4.8% 等）。
 - 边界试点：out/boundary-pilot/REPORT.md + numbers.json（2 文件 +1,670 行；A 4,339 B/18 字段；B 13/13 状态+事件）。
-- 分诊：apk2hap/cli/triage-boundary.ts（task-58；生产源集 834→71→35→5）。
-- 复跑命令（只读）：node apk2hap/cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json --top 8；node apk2hap/cases/js-ts-yoga/run.mjs --stage all；node -e 读取 rules.conversion-share.json 的 conservative.reference。
+- 分诊：apk2hap-cli/cli/triage-boundary.ts（task-58；生产源集 834→71→35→5）。
+- 复跑命令（只读）：node apk2hap-cli/cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3/app/src/main --json --top 8；node apk2hap-cli/cases/js-ts-yoga/run.mjs --stage all；node -e 读取 rules.conversion-share.json 的 conservative.reference。
 - 说明：仓库当前 out/conversion-share 已被清理，assess-conversion 在本地有 options 传递问题（不影响本报告的参考值；子类用本地临时重跑）。
 
 ## 8. 风险与边界

@@ -9,8 +9,8 @@
 ## 0. 结论（TL;DR）
 
 - **GO**：3 个候选都有确定性输入输出、可用 Node harness，规模是 js-ts 机制案例（139 行）的 **4-30 倍**；其中 2 个需把闭包副本里的 `.js` import 改成 `.ts`（1 处 / 4 处），1 个可直接跑。
-- **落地状态**：**Top1 yoga-layout 已实现为 `apk2hap/cases/js-ts-yoga`**（G1-G4 PASS；G3 由 `arkts-fix.mjs` 从 136 ERROR 修到 0 ERROR / 0 WARN；`node cases/js-ts-yoga/run.mjs --stage all` 可复跑）——选择路径已被 3.3k 行真实模块验证。剩余推荐顺序：parse-keypress（下一个规模化候选，4,108 行）→ aur-sync（最快、已有 43 条离线测试）。
-- **工具面已就绪**：`extract-closure` / `pack-context` / `gen-golden` 的 js-ts 分支**已提交并可用**（提交 `cddb296`；实现位于 `apk2hap/src/closure/extract-closure.ts:249`、`apk2hap/src/closure/pack-context.ts:37`、`apk2hap/src/golden/gen-golden.ts:33`，`apk2hap/cli/` 下只是**薄 wrapper**——核能力请看 `apk2hap/src/`，只 grep `apk2hap/cli/` 会得到 0 命中而误判「能力不存在」）。2026-11-21 实测：`--help` 列出 js-ts；`node cli/extract-closure.ts --lang js-ts --root . --entry cli/extract-closure.ts --json` 与 `node cli/pack-context.ts --lang js-ts --closure cases/js-ts/lib --out <dir> --json` 均 exit 0，输出 `"lang": "js-ts"`。
+- **落地状态**：**Top1 yoga-layout 已实现为 `apk2hap-cli/cases/js-ts-yoga`**（G1-G4 PASS；G3 由 `arkts-fix.mjs` 从 136 ERROR 修到 0 ERROR / 0 WARN；`node cases/js-ts-yoga/run.mjs --stage all` 可复跑）——选择路径已被 3.3k 行真实模块验证。剩余推荐顺序：parse-keypress（下一个规模化候选，4,108 行）→ aur-sync（最快、已有 43 条离线测试）。
+- **工具面已就绪**：`extract-closure` / `pack-context` / `gen-golden` 的 js-ts 分支**已提交并可用**（提交 `cddb296`；实现位于 `apk2hap-cli/src/closure/extract-closure.ts:249`、`apk2hap-cli/src/closure/pack-context.ts:37`、`apk2hap-cli/src/golden/gen-golden.ts:33`，`apk2hap-cli/cli/` 下只是**薄 wrapper**——核能力请看 `apk2hap-cli/src/`，只 grep `apk2hap-cli/cli/` 会得到 0 命中而误判「能力不存在」）。2026-11-21 实测：`--help` 列出 js-ts；`node cli/extract-closure.ts --lang js-ts --root . --entry cli/extract-closure.ts --json` 与 `node cli/pack-context.ts --lang js-ts --closure cases/js-ts/lib --out <dir> --json` 均 exit 0，输出 `"lang": "js-ts"`。
 - **许可**：dsh-TUI 与 project-flow 为 MIT；aur-sync **未声明 LICENSE**（入库/上游化前必须确认）；lx-music 的 `fft.js` 来自 indutny/fft.js（MIT 头）。
 - legado `modules/web` 仍是 **no-go 于规模化**（task-23：139 行纯逻辑、4.6%）；本文件给出替代。
 
@@ -30,7 +30,7 @@ done | sort -rn
 
 | 项目 | 文件 | 行数（analyze 口径） | 耦合 | 可自动 | 判定 |
 |---|---|---|---|---|---|
-| dsh-TUI | 6,271 | 748,091 | 92 文件 / 55,430 行 | 611,365 行 / **81.7%** | **Top 1/2**（纯模块在 apk2hap/src/ink、apk2hap/src/native-ts） |
+| dsh-TUI | 6,271 | 748,091 | 92 文件 / 55,430 行 | 611,365 行 / **81.7%** | **Top 1/2**（纯模块在 apk2hap-cli/src/ink、apk2hap-cli/src/native-ts） |
 | aur-sync | 16 | 4,456 | 2 / 1,352 | 3,104 行 / **69.7%** | **Top 3**（PKGBUILD/版本逻辑） |
 | project-flow | 43 | 29,097 | 2 / 6,611 | 22,486 行 / **77.3%** | 备选（fs/状态机重，纯函数子集需筛选） |
 | lx-music-desktop | 549 | 54,118 | 111 / 15,731 | 35,394 行 / 65.4% | 淘汰（Electron/DOM 为主；仅 `fft.js` 500 行纯） |
@@ -42,9 +42,9 @@ done | sort -rn
 
 ## 2. Top 3 候选
 
-### 2.1 #1 dsh-TUI `apk2hap/src/native-ts/yoga-layout/`（最大、最纯；✅ 已实现）
+### 2.1 #1 dsh-TUI `apk2hap-cli/src/native-ts/yoga-layout/`（最大、最纯；✅ 已实现）
 
-**实现状态（2026-11-10）**：已落地为 `apk2hap/cases/js-ts-yoga`——`node cases/js-ts-yoga/run.mjs --stage all` 实测 **G1-G4 PASS**（4 场景/44 items、保真 100%、diff 0 needs-review）；G3 由 `arkts-fix.mjs` 把 adapt 产物从 **136 ERROR 修到 0 ERROR / 0 WARN**（probe exit 0；`--no-fix`/`--g3-record` 可复现 136 基线）。数字与命令见 `apk2hap/cases/js-ts-yoga/README.md`。
+**实现状态（2026-11-10）**：已落地为 `apk2hap-cli/cases/js-ts-yoga`——`node cases/js-ts-yoga/run.mjs --stage all` 实测 **G1-G4 PASS**（4 场景/44 items、保真 100%、diff 0 needs-review）；G3 由 `arkts-fix.mjs` 把 adapt 产物从 **136 ERROR 修到 0 ERROR / 0 WARN**（probe exit 0；`--no-fix`/`--g3-record` 可复现 136 基线）。数字与命令见 `apk2hap-cli/cases/js-ts-yoga/README.md`。
 
 - 路径：`/mnt/d/Project/dsh-TUI/src/native-ts/yoga-layout/index.ts` + `enums.ts`。
 - LOC：3,104 + 199 = **3,303**（closure 实测 2 文件 / 3,303）。
@@ -61,11 +61,11 @@ done | sort -rn
   ```
   实测：`totals {"files":2,"loc":3303,"include":2,"coupled":0}`，`unresolved: []`。
 - 实测证据：复制 2 文件 + 把 `'./enums.js'` 改成 `'./enums.ts'` 后，Node 26 跑通：root 100×50、child 40×20，**两次输出逐字节一致**；`pack-context --lang js-ts` → **7,443 B / 1,959 token**（源 104,779 B，-92.9%，签名 203）。
-- 风险/许可：1 处 import 扩展名需重写（`extract-closure --out` 原样保留 `.js` 说明符，实测）；是 Meta yoga 的 **TS 移植**（上游 MIT），golden 锁「当前移植行为」，不证明与上游 C++ 逐值一致；ArkTS 限制已实测：adapt residual 19 → `arkts-fix.mjs` → probe **0/0**（详见 `apk2hap/cases/js-ts-yoga/README.md` §5）。
+- 风险/许可：1 处 import 扩展名需重写（`extract-closure --out` 原样保留 `.js` 说明符，实测）；是 Meta yoga 的 **TS 移植**（上游 MIT），golden 锁「当前移植行为」，不证明与上游 C++ 逐值一致；ArkTS 限制已实测：adapt residual 19 → `arkts-fix.mjs` → probe **0/0**（详见 `apk2hap-cli/cases/js-ts-yoga/README.md` §5）。
 
-### 2.2 #2 dsh-TUI `apk2hap/src/ink/parse-keypress.ts`（终端输入解析器）
+### 2.2 #2 dsh-TUI `apk2hap-cli/src/ink/parse-keypress.ts`（终端输入解析器）
 
-- 路径：`apk2hap/src/ink/parse-keypress.ts` + `termio/{ansi,csi,tokenize}.ts`。
+- 路径：`apk2hap-cli/src/ink/parse-keypress.ts` + `termio/{ansi,csi,tokenize}.ts`。
 - LOC：3,217 + 87 + 444 + 360 = **4,108**（closure 实测 4 文件 / 4,108）。
 - 导出：`parseMultipleKeypresses`、`INITIAL_STATE`、`nonAlphanumericKeys`、`KeyParseState`、`ParsedKey`/`ParsedResponse` 等。
 - 依赖：`node:buffer`、`node:url` + 本地 termio 三文件；无 DOM / 框架。
@@ -87,7 +87,7 @@ done | sort -rn
 - LOC：306 + 274 = **580**（closure 实测 2 文件 / 580；工程 16 文件 / 4,456，auto 69.7%）。
 - 导出：`parsePkgbuild`、`Pkgbuild`、`literalVersionWarnings`；`compareVersions`、`normalizeTag`、`isVcsPkgver`、`vcsShaFromPkgver`、`EXIT`/`ToolError` 等。
 - 依赖：Node 内置（`child_process/crypto/fs/os/path`）；模块加载不联网。
-- 确定性：**是**；项目自带离线测试 `apk2hap/tests/unit.mjs`（PKGBUILD 偏移编辑 + 版本排序）**43/43 PASS**（实测）。
+- 确定性：**是**；项目自带离线测试 `apk2hap-cli/tests/unit.mjs`（PKGBUILD 偏移编辑 + 版本排序）**43/43 PASS**（实测）。
 - harness 形状：
   - 输入：`[{ "scenario": "pkgbuild", "text": "pkgname=demo\npkgver=1.2.3-1\n...", "versionPairs": [["1.2.3","1.2.4"], ["1.10","1.9"]] }]`
   - 输出：解析字段（`pkgname/pkgver/pkgrel/arch…`）、`roundTripEqual`、比较结果 `-1/0/1`、`literalVersionWarnings` 数量；全部标量。
@@ -138,7 +138,7 @@ done | sort -rn
 
 1. **parse-keypress**：下一个规模化候选（4,108 行、4 处重写）；覆盖终端协议输入，场景丰富。
 2. **aur-sync**：最快出结果（无 import 重写、43/43 现有测试、580 行）；用于快速扩展第二个模块。
-3. **yoga-layout**：✅ 已完成，实现为 `apk2hap/cases/js-ts-yoga`（3,303 行、1 处重写；G1-G4 PASS、G3 136→0）。
+3. **yoga-layout**：✅ 已完成，实现为 `apk2hap-cli/cases/js-ts-yoga`（3,303 行、1 处重写；G1-G4 PASS、G3 136→0）。
 
 **No-Go 条件（明确）**：
 
@@ -182,10 +182,10 @@ node --input-type=module -e "const m=await import('file://<closure>/parse-keypre
 | 源字节 / 压缩率 | 104,779 B / -92.9% | 163,305 B / -96.9% | 18,899 B / -87.6% |
 | 两次运行一致 | ✅ 实测 | ✅ 实测 | ✅（既有测试 43/43） |
 | import 重写数 | 1 | 4 | 0 |
-| 现有测试 | 无（本项目） | 无（本项目） | `apk2hap/tests/unit.mjs` 43/43 PASS |
+| 现有测试 | 无（本项目） | 无（本项目） | `apk2hap-cli/tests/unit.mjs` 43/43 PASS |
 | 许可 | dsh-TUI MIT | dsh-TUI MIT | 未声明 |
 | 框架/DOM 依赖 | 无 | 无 | 无（Node 内置） |
-| 实现状态 | ✅ `apk2hap/cases/js-ts-yoga`（G1-G4 PASS；G3 136→0） | 未实现 | 未实现 |
+| 实现状态 | ✅ `apk2hap-cli/cases/js-ts-yoga`（G1-G4 PASS；G3 136→0） | 未实现 | 未实现 |
 
 > 数字口径：LOC 为 `wc -l` 物理行；analyze-coupling 的 LOC 每文件 +1（§1 表）。token 按 3.8 B/token 估算，±20%，非账单。
 
@@ -195,5 +195,5 @@ node --input-type=module -e "const m=await import('file://<closure>/parse-keypre
 - **1-4 处 import 重写**是闭包副本预处理，必须写进案例 README（可复跑）；长期应固化到工具（`--rewrite-relative-ext`）。
 - **aur-sync 无 LICENSE**：对外分发/入库其代码或派生 fixture 前需确认；建议 harness 用合成 PKGBUILD（不复制真实上游内容）。
 - **未读整棵项目**：只读候选闭包与 package/README；project-flow 等备选未做完整纯函数筛选。
-- **工具状态**：上述 js-ts 分支已在 HEAD 提交（实现锚点同上：`apk2hap/src/closure/extract-closure.ts:249`、`apk2hap/src/closure/pack-context.ts:37`、`apk2hap/src/golden/gen-golden.ts:33`），工作区无未提交改动；`apk2hap/cli/` 只是薄 wrapper，复跑前看 `--help` 即可确认。
+- **工具状态**：上述 js-ts 分支已在 HEAD 提交（实现锚点同上：`apk2hap-cli/src/closure/extract-closure.ts:249`、`apk2hap-cli/src/closure/pack-context.ts:37`、`apk2hap-cli/src/golden/gen-golden.ts:33`），工作区无未提交改动；`apk2hap-cli/cli/` 只是薄 wrapper，复跑前看 `--help` 即可确认。
 - **不做**：本文件不实现 harness、不改 cli、不声称 ArkTS 迁移已通过（那是下一阶段案例的任务）。

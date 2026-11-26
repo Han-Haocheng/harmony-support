@@ -2,23 +2,23 @@
 
 [文档索引](README.md)
 
-> 只分析，不写实现。审计日期：2026-11-10。范围：`apk2hap/cases/legado`、`apk2hap/cases/js-ts`、`apk2hap/cases/js-ts-yoga` 与本地候选源码；不修改 README/公开 docs/GitHub。
-> 方法：复跑 `analyze-coupling`、`reachability-probe` 报告、既有 `apk2hap/cases/*` 证据；对本机 3 个案例的 315 条 ArkTS 违规做规则归一；对 legado 1,524 个 coupled 文件做 API token 频次与行级统计（内联 Node 分析，未落脚本）。
-> **修订（2026-11-10，task-54）**：按 task-51 的 `apk2hap/cli/arkts-fix.ts` 实测修正 Top 1——yoga **136→12**（-91.2%，22 处变换）、legado **0 命中**；原「legado 人工点 4→0-2」不成立。
+> 只分析，不写实现。审计日期：2026-11-10。范围：`apk2hap-cli/cases/legado`、`apk2hap-cli/cases/js-ts`、`apk2hap-cli/cases/js-ts-yoga` 与本地候选源码；不修改 README/公开 docs/GitHub。
+> 方法：复跑 `analyze-coupling`、`reachability-probe` 报告、既有 `apk2hap-cli/cases/*` 证据；对本机 3 个案例的 315 条 ArkTS 违规做规则归一；对 legado 1,524 个 coupled 文件做 API token 频次与行级统计（内联 Node 分析，未落脚本）。
+> **修订（2026-11-10，task-54）**：按 task-51 的 `apk2hap-cli/cli/arkts-fix.ts` 实测修正 Top 1——yoga **136→12**（-91.2%，22 处变换）、legado **0 命中**；原「legado 人工点 4→0-2」不成立。
 > **修订（2026-11-10，task-59）**：补 task-52 边界拆分实测——2 文件 **+1,670 行**（22→27 文件，2,898→4,568 行，**+57.6%**）；**低 API ≠ 可拆**，改为分诊漏斗 **834→71→35→5**；原 4 个示例均不适合（§2.4）。
 > **修订（2026-11-10，task-62）**：口径差已查清——67 = “ViewModel ” 注释误判 4 文件，32 = /ui/ 路径误排 3 文件；正确值 **71/35**；triage-boundary 已实现（§2.4）。
 
 ## 0. 结论
 
 1. **口径澄清**：`autoConvertiblePct` 是**平台解耦行占比（分诊上限）**，不是自动转换率，也不是可达/可移植率。legado 的 13.1% 对应 52,839 行「未被 `platformPatterns` 命中」的源码；实际 port 只做了 22 模块 / 2,898 行 / 4 个人工点（约为该上限的 5.5%）。
-2. **ArkTS 自动修复（Top 1，按 task-51 实测修正）**：通用工具 `apk2hap/cli/arkts-fix.ts` 只覆盖两类高置信模式（as-const-object→enum、object-type-alias→interface）；实测 **yoga 136→12（-91.2%，22 处变换）**、**legado 0 命中**（adapt-arkts 已覆盖 as-const/enum/type alias 两类模式）。因此**对 legado 的增量是 0，不会把 4 个人工点降到 0-2**。Top 1 的价值在「adapt-arkts 未覆盖的 TS 输入（yoga 类）」；剩 **12 条需案例专用层**：内联对象类型→具名 interface 5、带方法字面量→类 6、unknown 1。
+2. **ArkTS 自动修复（Top 1，按 task-51 实测修正）**：通用工具 `apk2hap-cli/cli/arkts-fix.ts` 只覆盖两类高置信模式（as-const-object→enum、object-type-alias→interface）；实测 **yoga 136→12（-91.2%，22 处变换）**、**legado 0 命中**（adapt-arkts 已覆盖 as-const/enum/type alias 两类模式）。因此**对 legado 的增量是 0，不会把 4 个人工点降到 0-2**。Top 1 的价值在「adapt-arkts 未覆盖的 TS 输入（yoga 类）」；剩 **12 条需案例专用层**：内联对象类型→具名 interface 5、带方法字面量→类 6、unknown 1。
 3. **边界拆分（Top 2，task-52 试点完成）**：2 个低 API 文件实测 **+1,670 行**可入口 TS（22→27 文件，2,898→4,568 行，**+57.6%**），Kotlin 真值 golden 逐字段一致。但**「低 API」不是拆分判据**：候选漏斗 **834→71→35→5**（67 = “ViewModel ” 注释误判 4 文件，32 = /ui/ 路径误排 3 文件；已由 triage-boundary 查清）；原 4 个示例（AnalyzeRule/AiToolRepository/ReadBook/MangaReaderViewModel）**均不可拆**。可拆判据是「只被协程打成 coupled + 依赖面窄 + 非 UI」；分诊器已实现，下一步只对 **top 8** 人工转写，预计再 **+2.5k-4k 行**。Compose（13,053 次命中，741 个 UI 文件）仍不适合 shim。
 4. **不建议**把「测试→harness」做成通用能力（路径 b）：只有 aur-sync 有 43/43 的纯逻辑断言（可派生），dsh-TUI 只有 CLI 级测试（30 个 `test()`），yoga/legato 没有上游测试；通用收益低。
 5. **Top 2**：① **ArkTS 自动修复（已实现，opt-in 接 port）**——yoga 类 136→12、legado 0；剩余 12 条需案例专用层；② **边界拆分（试点完成，+1,670 行/+57.6%）**——**分诊器已实现（task-58，triage-boundary）**；下一步只对 **top 8** 人工转写，真值 harness 模板 **task-60 进行中**；**不做自动转写器**。二者都不需要「改 pattern 让百分比好看」。
 
 ## 1. 口径澄清：13.1% 是什么，不是什么
 
-`apk2hap/cli/analyze-coupling.ts` 的实际逻辑（源码 `apk2hap/cli/analyze-coupling.ts` 约 200-250 行）：
+`apk2hap-cli/cli/analyze-coupling.ts` 的实际逻辑（源码 `apk2hap-cli/cli/analyze-coupling.ts` 约 200-250 行）：
 
 ```text
 coupled(file) = 文件文本命中该语言的 platformPatterns（jvm 仅一条正则：^s*imports+(android.|androidx.|com.google.android.|dagger.|kotlinx.coroutines)）
@@ -35,8 +35,8 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 |---|---|---|
 | legado 全仓 triage | 2,108 文件 / 404,343 行；coupled 1,524 / 351,504；**auto 52,839 = 13.1% [low]** | 实际 port：**22 模块 / 2,898 行**（closure），**4 个人工点**；约为 auto 上限的 **5.5%**、全仓的 **0.72%** |
 | legado `modules/web` triage | 34 文件 / 3,057 行；auto 212 行 = **6.9%** | 这是 legado 的 Web 子目录，**不是** yoga 所在仓库；不能用它预测 yoga |
-| dsh-TUI 全仓 triage | 6,271 文件 / 748,091 行；coupled 92 / 55,430；**auto 611,365 = 81.7% [high]** | 实际 yoga 只选了 `apk2hap/src/native-ts/yoga-layout` 的 **2 文件 / 3,303 行**（在 dsh-TUI 里是极小子集）；81.7% 说明该指标**不能**当作「可迁移量」 |
-| yoga 实际案例 | 2 文件 / 3,303 行；136 ERROR → 0/0 | 案例脚本 `apk2hap/cases/js-ts-yoga/arkts-fix.mjs`（13 类变换）修到 0/0；**通用工具 `apk2hap/cli/arkts-fix.ts` 只能到 12**（见 §2.1） |
+| dsh-TUI 全仓 triage | 6,271 文件 / 748,091 行；coupled 92 / 55,430；**auto 611,365 = 81.7% [high]** | 实际 yoga 只选了 `apk2hap-cli/src/native-ts/yoga-layout` 的 **2 文件 / 3,303 行**（在 dsh-TUI 里是极小子集）；81.7% 说明该指标**不能**当作「可迁移量」 |
+| yoga 实际案例 | 2 文件 / 3,303 行；136 ERROR → 0/0 | 案例脚本 `apk2hap-cli/cases/js-ts-yoga/arkts-fix.mjs`（13 类变换）修到 0/0；**通用工具 `apk2hap-cli/cli/arkts-fix.ts` 只能到 12**（见 §2.1） |
 
 **四个必须写进口径的限制**：
 
@@ -64,9 +64,9 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 | `arkts-no-any-unknown` | 1 | 1 | 0 | **2** | 0.6% |
 | `arkts-no-globalthis`（WARN） | 1 | 0 | 0 | **1** | 0.3% |
 
-> 数据源：legado `.refs/arkts-adapt-errors-with-full-reachability.json`（178 条，逐条 `code`）；yoga `out/js-ts-yoga/reach-baseline.json`；js-ts `apk2hap/cases/js-ts/README.md` G3。
+> 数据源：legado `.refs/arkts-adapt-errors-with-full-reachability.json`（178 条，逐条 `code`）；yoga `out/js-ts-yoga/reach-baseline.json`；js-ts `apk2hap-cli/cases/js-ts/README.md` G3。
 
-**yoga 的 13 类修复（`apk2hap/cases/js-ts-yoga/arkts-fix.mjs`，29 个变换实例）**：
+**yoga 的 13 类修复（`apk2hap-cli/cases/js-ts-yoga/arkts-fix.mjs`，29 个变换实例）**：
 
 | 变换 | 实例数 | 可泛化性 | 说明 |
 |---|---|---|---|
@@ -81,20 +81,20 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 
 **legado 的现状**：adapt-arkts 机械完成 43 Options + 41 Patch + 9 as-const + 9 改名（22 文件），残 **9 条**（obj-literals-as-types 6、aliases-by-index 1、any-unknown 1、globalThis WARN 1）→ 4 个人工点修到 0。
 
-**task-51 实测：通用工具 `apk2hap/cli/arkts-fix.ts`（opt-in，不进 adapt-arkts）**：
+**task-51 实测：通用工具 `apk2hap-cli/cli/arkts-fix.ts`（opt-in，不进 adapt-arkts）**：
 
 | 输入 | 规则命中 | 结果 | 说明 |
 |---|---|---|---|
 | yoga（`out/js-ts-yoga/adapt`） | `as-const-object-to-enum` **16** + `object-type-alias-to-interface` **6** = **22 处变换**（2 文件） | **136 → 12 ERROR（-91.2%）** | 修后 probe：47 模块 / 12 ERROR / 0 WARN；规则 `untyped-obj-literals` 6、`obj-literals-as-types` 5、`any-unknown` 1；报告 `out/accept/arkts-fix-yoga.json`、probe `out/arkts-fix/yoga-probe.json` |
 | legado（`out/accept/adapt-ets`） | **0**（rules 为空，22 文件全部 `changed:false`） | **0 命中** | adapt-arkts 已覆盖 as-const/enum/type alias 两类模式；报告 `out/accept/arkts-fix-legado.json` |
 
-**剩余 12 条（yoga）的归属**：内联对象类型→具名 interface **5**、带方法字面量→类 **6**、unknown **1**。这三类都需要案例语义（字段名/方法体/具体类型），**不属于通用工具**，应保留在案例专用层（如 `apk2hap/cases/js-ts-yoga/arkts-fix.mjs` 或人工）。
+**剩余 12 条（yoga）的归属**：内联对象类型→具名 interface **5**、带方法字面量→类 **6**、unknown **1**。这三类都需要案例语义（字段名/方法体/具体类型），**不属于通用工具**，应保留在案例专用层（如 `apk2hap-cli/cases/js-ts-yoga/arkts-fix.mjs` 或人工）。
 
 **收益/工作量修正（替代原 4→0-2 预期）**：
 
 - **收益范围**：通用工具只对「adapt-arkts 未覆盖、且含 as-const-object / object-type-alias 模式的 TS 输入」有效——yoga 类 **136→12（-91.2%）**；legado **增量 0**（0 命中）。**不要**把它当作 legado 4 个人工点的解药。
 - **是否接 port（opt-in）判断**：**建议 opt-in、默认关**。理由：legado 0 命中证明对已由 adapt-arkts 处理的输入是 no-op；只有 adapt 后仍残留 `as-const-unpaired`/`inline-object-type` 类问题时才启用。接入前 `--dry-run` + 规则计数（命中 0 直接跳过），修后必须重跑 probe 对比；剩余 12 条仍走案例层。
-- **工作量**：工具已在 task-51 实现（`apk2hap/cli/arkts-fix.ts`）；opt-in 接入 port + 3 案例回归约 **0.5-1 人天**（不是原估 3-6 人天）；剩余 12 条的案例专用层另计。
+- **工作量**：工具已在 task-51 实现（`apk2hap-cli/cli/arkts-fix.ts`）；opt-in 接入 port + 3 案例回归约 **0.5-1 人天**（不是原估 3-6 人天）；剩余 12 条的案例专用层另计。
 - **风险**：与 adapt-arkts 覆盖面重叠（legado 0 命中）；对 0 命中的输入产生「已修复」错觉；残 12 条是语义问题，不能靠加正则硬修；不会提升 closure/fidelity，只减少 ArkTS 人工点。
 - **需要真实案例**：是——yoga 给出 136→12 与残 12 分布；task-52 试点数据待补，但与本路径无直接覆盖关系。
 
@@ -104,10 +104,10 @@ autoConvertiblePct = round(autoConvertibleLoc*1000/totalLoc)/10
 
 | 上游/模块 | 测试资产 | 与迁移模块的关系 | 可派生 harness? |
 |---|---|---|---|
-| **aur-sync** | `apk2hap/tests/unit.mjs`：**43/43 PASS**（`node tests/unit.mjs`），112 个 assert、491 行（自定义 test/testAsync runner）；另有 e2e 116 项（设备/网络 mock） | 纯函数测试：PKGBUILD 字节往返、版本比较、config、pin、pypi 选择 | **高**：断言就是 input→output，可插桩导出 JSON |
-| dsh-TUI | 6 个测试文件（4 个 CLI 级 `apk2hap/cli/test/*.test.mjs`，30 个 `test()`；另 installer/manifest）；**548 个 `apk2hap/scripts/verify-*`** 是集成脚本不是单测 | parse-keypress / yoga **没有单测** | 低：CLI spawn/边界测试，不是纯函数；verify 脚本输出不可直接当 golden |
+| **aur-sync** | `apk2hap-cli/tests/unit.mjs`：**43/43 PASS**（`node tests/unit.mjs`），112 个 assert、491 行（自定义 test/testAsync runner）；另有 e2e 116 项（设备/网络 mock） | 纯函数测试：PKGBUILD 字节往返、版本比较、config、pin、pypi 选择 | **高**：断言就是 input→output，可插桩导出 JSON |
+| dsh-TUI | 6 个测试文件（4 个 CLI 级 `apk2hap-cli/cli/test/*.test.mjs`，30 个 `test()`；另 installer/manifest）；**548 个 `apk2hap-cli/scripts/verify-*`** 是集成脚本不是单测 | parse-keypress / yoga **没有单测** | 低：CLI spawn/边界测试，不是纯函数；verify 脚本输出不可直接当 golden |
 | project-flow | 62 个测试文件 / **867 个 `test()`** / 26,690 行 | 不是当前迁移目标（TS 工作流/CLI） | 中高，但模块不在候选清单 |
-| legado | **0** 个 JVM 单测（`apk2hap/src/test` 0 文件） | 分页算法靠 replay/62 页 golden | 无 |
+| legado | **0** 个 JVM 单测（`apk2hap-cli/src/test` 0 文件） | 分页算法靠 replay/62 页 golden | 无 |
 | yoga | **0** 上游测试 | 案例 golden 自建 | 无 |
 
 **判断**：
@@ -233,8 +233,8 @@ node cli/triage-boundary.ts --root /mnt/d/Project/legado-with-MD3 --json        
 
 ## 4. 给 Lead 的「下一步做什么」
 
-1. **批准 (a) 为 opt-in（默认关）**：`apk2hap/cli/arkts-fix.ts` 已在 task-51 实现，建议接 port 时只作为 adapt 后的可选修复层；验收：yoga 136→12、legado 0 不回归、0 命中自动跳过、probe 前后对比；剩余 12 条交给案例专用层。预计 **0.5-1 人天**（不是 3-6）。
-2. **批准 (c) 下一步**：task-52 已用 2 文件验证 **+1,670 行/+57.6%** 与 Kotlin 真值 golden；**分诊器已实现（task-58，apk2hap/cli/triage-boundary.ts）**，正确漏斗 **834→71→35→5**（67/32 已查清，见 §2.4）。下一步只对 **top 8** 人工转写（8 × 0.5 人天 ≈ **4 人天**，预计再 +2.5k-4k 行）；**真值 harness 模板 task-60 进行中**；**不做自动转写器**（35 个约 17-18 人天、通用性低）。
+1. **批准 (a) 为 opt-in（默认关）**：`apk2hap-cli/cli/arkts-fix.ts` 已在 task-51 实现，建议接 port 时只作为 adapt 后的可选修复层；验收：yoga 136→12、legado 0 不回归、0 命中自动跳过、probe 前后对比；剩余 12 条交给案例专用层。预计 **0.5-1 人天**（不是 3-6）。
+2. **批准 (c) 下一步**：task-52 已用 2 文件验证 **+1,670 行/+57.6%** 与 Kotlin 真值 golden；**分诊器已实现（task-58，apk2hap-cli/cli/triage-boundary.ts）**，正确漏斗 **834→71→35→5**（67/32 已查清，见 §2.4）。下一步只对 **top 8** 人工转写（8 × 0.5 人天 ≈ **4 人天**，预计再 +2.5k-4k 行）；**真值 harness 模板 task-60 进行中**；**不做自动转写器**（35 个约 17-18 人天、通用性低）。
 3. **不启动 (b) 通用工具**；若 aur-sync 案例立项，顺手把 43 条测试改成 harness（0.5-1 天）。
 4. **口径整改**：对外只把 13.1%/6.9%/81.7% 标为「triage 上限（含日期/分母）」；KPI 用实际 closure 行数、fidelity、probe 0/0、人工点数。**不为了让百分比好看去改 `platformPatterns`**——那会把 triage 变成自欺（dsh-TUI 81.7% 已说明该指标不可当交付量）。
 
@@ -295,12 +295,12 @@ find /mnt/d/Project/legado-with-MD3 -path '*src/test*' -name '*Test.*' | wc -l  
 #           low-API(≤5,≥100行) 328/85193；零 API 268；potential lines 265,625（75.6% 上界；仅 token 统计，不是拆分判据，见 §2.4）
 ```
 
-**证据文件**：`out/js-ts-yoga/reach-baseline.json`、`out/js-ts-yoga/fix.json`、`out/accept/arkts-fix-yoga.json`、`out/accept/arkts-fix-legado.json`、`out/arkts-fix/yoga-probe.json`、`/mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-errors-with-full-reachability.json`、`apk2hap/cases/legado/README.md`、`apk2hap/cases/js-ts-yoga/README.md`、`apk2hap/cases/js-ts/README.md`。
+**证据文件**：`out/js-ts-yoga/reach-baseline.json`、`out/js-ts-yoga/fix.json`、`out/accept/arkts-fix-yoga.json`、`out/accept/arkts-fix-legado.json`、`out/arkts-fix/yoga-probe.json`、`/mnt/d/Project/legado-with-MD3/.refs/arkts-adapt-errors-with-full-reachability.json`、`apk2hap-cli/cases/legado/README.md`、`apk2hap-cli/cases/js-ts-yoga/README.md`、`apk2hap-cli/cases/js-ts/README.md`。
 
 ## 7. 风险与边界
 
 - **统计启发式**：§2.3 的 API 频次与行级潜力是 token 正则 + 行过滤，不是编译级分析；「potential lines」是上界，需 pilot 修正。
 - **跨仓库口径**：legado 13.1%（全仓）、legado web 6.9%、dsh-TUI 81.7% 不能相加/互推。
-- **人工点定义**：yoga 的 `arkts-fix.mjs` 是案例脚本（13 类变换）；通用工具 `apk2hap/cli/arkts-fix.ts` 只到 136→12，剩余 12 条仍需案例专用层。legado 的 4 个人工点是历史门禁口径，**通用工具对其增量为 0**，不能声称会降到 0-2。
+- **人工点定义**：yoga 的 `arkts-fix.mjs` 是案例脚本（13 类变换）；通用工具 `apk2hap-cli/cli/arkts-fix.ts` 只到 136→12，剩余 12 条仍需案例专用层。legado 的 4 个人工点是历史门禁口径，**通用工具对其增量为 0**，不能声称会降到 0-2。
 - **低 API 口径**：token 命中不是拆分判据；正确漏斗 **834→71→35→5**（67=“ViewModel ” 注释误判 4 文件、32=/ui/ 路径误排 3 文件，已由 triage-boundary 查清）；`--root` 用生产源集 `app/src/main`（整仓 850→73→37→7）；样本仅 2 文件，35 个候选未逐个验证。
 - **不写实现**：本文只给设计与估算；工具体积/接口以任务卡为准，不在本文件承诺代码。
