@@ -1,0 +1,42 @@
+{
+  "$schema": "urn:dsh-std:community-draft:dsh-plugin:0.15",
+  "manifestVersion": "0.15",
+  "id": "dsh-apk2hap",
+  "name": "apk2hap",
+  "version": "0.1.0",
+  "description": "把 apk2hap-cli 的工具注册成模型工具（apk2hap_*）：源码级 APK→HAP 迁移流水线的门禁、转写与真机步骤。只做协议适配，业务在 CLI 子进程。",
+  "facets": {
+    "host": {
+      "entry": "index.js",
+      "apiVersion": "v1alpha1"
+    }
+  },
+  "requires": {
+    "contracts": []
+  },
+  "permissions": [],
+  "contributes": {
+    "tools": [
+      "apk2hap_doctor",
+      "apk2hap_analyze_coupling",
+      "apk2hap_extract_closure",
+      "apk2hap_pack_context",
+      "apk2hap_gen_golden",
+      "apk2hap_verify_fidelity",
+      "apk2hap_adapt_arkts",
+      "apk2hap_diff_gate",
+      "apk2hap_explain_errors",
+      "apk2hap_lint_arkts",
+      "apk2hap_reachability_probe",
+      "apk2hap_build_hap",
+      "apk2hap_device_test",
+      "apk2hap_port",
+      "apk2hap_docs_metrics",
+      "apk2hap_stage_case",
+      "apk2hap_acceptance",
+      "apk2hap_arkts_query"
+    ]
+  },
+  "subscriptions": [],
+  "license": "MIT"
+}
