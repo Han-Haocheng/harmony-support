@@ -6,7 +6,7 @@
 
 本仓（harmony-support）自 2026-11-26 起把 git 元数据、文档与仓库级公共文件提到项目根，
 根仓 = 原 apk2hap 仓（100+ 提交不断），`apk2hap-cli/` 只保留代码、规则、测试与案例。
-本文档是根级文档的总入口；apk2hap 原有的中英双语细分索引保留在 [index-apk2hap.md](index-apk2hap.md)。
+本文档是根级文档的总入口；apk2hap-cli 的中英双语细分索引在 [index-apk2hap-cli.md](index-apk2hap-cli.md)。
 
 ## 1 五条能力线
 
@@ -41,7 +41,7 @@
 - **设计与分析（内部，中文）**：[modules.md](modules.md)、[measurements.md](measurements.md)、[review-report.md](review-report.md)、[tooling-backlog.md](tooling-backlog.md)、[language-adapters.md](language-adapters.md)、[ui-semantic-mapping.md](ui-semantic-mapping.md)、[ohpm-equivalence.md](ohpm-equivalence.md)、[js-ts-candidates.md](js-ts-candidates.md)、[js-ts-scale-candidates.md](js-ts-scale-candidates.md)、[manual-reduction.md](manual-reduction.md)、[agent-slot-reduction.md](agent-slot-reduction.md)、[ui-headroom.md](ui-headroom.md)、[automation-headroom.md](automation-headroom.md)
 
 数据文件：[module-domain.json](module-domain.json)（模块-域映射，被 `cli/docs-metrics.ts` 等读取）。
-细分的「英文 / 中文译本」对照表在 [index-apk2hap.md](index-apk2hap.md)（apk2hap 原文索引，保留）。
+细分的「英文 / 中文译本」对照表在 [index-apk2hap-cli.md](index-apk2hap-cli.md)（apk2hap-cli 细分索引；原名 index-apk2hap.md）。
 
 ## 3 子项目登记摘要
 

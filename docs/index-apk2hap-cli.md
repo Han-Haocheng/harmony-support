@@ -1,5 +1,7 @@
 # 文档索引 / Documentation index
 
+> 本文件是 **apk2hap-cli** 的细分子索引（原名 `index-apk2hap.md`，2026-11-26 随拆包改名为 `index-apk2hap-cli.md`）；根级文档总入口是 [README.md](README.md)。
+
 根 README 只列入门线索，完整文档都在这里。英文主文件无后缀；英文主文件的中文译本用 `.zh-CN.md`，中文主文件的英文译本用 `.en.md`。内部设计与审计文档只有中文，表中标「—」；中文单语范围还包括 adapters 语言细则、harness 模板、tests fixture 与案例 README。代码块与命令保持原文（英文），不翻译。
 The root README only lists entry points; the complete documentation lives here. English source files have no suffix; Chinese translations of English sources use `.zh-CN.md`, and English translations of Chinese sources use `.en.md`. Internal design and audit notes are Chinese-only and marked "—"; the same applies to the per-language adapter notes, harness templates, test fixtures, and case READMEs. Code blocks and commands stay in their source form (English) and are not translated.
 
