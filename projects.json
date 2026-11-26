@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "updated_at": "2026-11-26",
+  "note": "子项目登记的唯一机器可读真源，由 scripts/check-projects.mjs 与 docs/projects.md 对账。新增子项目必须同时改本文件与 docs/projects.md 的登记表（名字集合必须相等）。",
+  "projects": {
+    "apk2hap-cli": {
+      "name": "apk2hap-cli",
+      "role": "package",
+      "kind": "internal",
+      "path": "apk2hap-cli",
+      "tracking": "in-repo",
+      "summary": "源码级 APK→HAP 迁移流水线：bin 子命令分发器 + cli/ 命令门面 + src/ 11 域实现 + rules/adapters/templates/cases 数据资产",
+      "entry": ["bin/apk2hap.mjs", "cli/"],
+      "test": "node --test tests/",
+      "docs": ["docs/index-apk2hap-cli.md", "docs/architecture.md", "docs/tools.md"],
+      "remote": "git@github.com:Han-Haocheng/apk2hap.git",
+      "status": "active"
+    },
+    "apk2hap-plugin-kit": {
+      "name": "apk2hap-plugin-kit",
+      "role": "package",
+      "kind": "internal",
+      "path": "apk2hap-plugin-kit",
+      "tracking": "in-repo",
+      "summary": "插件适配共享层：tools-spec.json 是 18 个工具清单的唯一真源，src/ 提供 spawn 调用器、超时与退出码映射",
+      "entry": ["src/index.js", "src/spec.js", "src/run.js", "tools-spec.json"],
+      "test": "node --test tests/",
+      "docs": ["apk2hap-plugin-kit/README.md"],
+      "remote": null,
+      "status": "active"
+    },
+    "dsh-apk2hap": {
+      "name": "dsh-apk2hap",
+      "role": "package",
+      "kind": "internal",
+      "path": "dsh-apk2hap",
+      "tracking": "in-repo",
+      "summary": "DSH 插件适配层：把 apk2hap-cli 的 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包",
+      "entry": ["index.js", "dsh-plugin.json"],
+      "test": "node --test tests/",
+      "docs": ["dsh-apk2hap/README.md"],
+      "remote": null,
+      "status": "active"
+    },
+    "archlinux-install": {
+      "name": "archlinux-install",
+      "role": "external",
+      "kind": "external",
+      "path": "archlinux-install",
+      "tracking": "ignored",
+      "summary": "外部项目守着：deveco-linux-support 的 AUR 工作副本（四个 deveco 包），暂存于本目录，不属本仓",
+      "entry": [],
+      "test": null,
+      "docs": [],
+      "remote": "四个 AUR 仓（deveco-*），各自独立",
+      "status": "external"
+    }
+  }
+}
