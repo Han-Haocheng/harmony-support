@@ -17,6 +17,20 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 
 流水线让迁移的每一步都可执行、可核验：先编译并运行原实现，产出 golden 基准；再用 TypeScript 语义转写重放并逐项比对；最后适配 ArkTS，通过编译与可达性门禁后才构建 HAP。语义转写仍由人或 agent 完成，机械适配、编排与验证交给工具。
 
+## 仓库布局
+
+`harmony-support` 是 npm workspace 容器仓：根只放登记、门禁与跨包文档，每个 workspace 包自己管代码与测试。
+登记有两面——机器可读的 [`projects.json`](projects.json) 与人读的 [docs/projects.md](docs/projects.md)，
+`node scripts/check-projects.mjs` 保证两者与 git 索引一致。
+
+| 包 | 职责 | 入口 | 测试（包内执行） |
+|---|---|---|---|
+| `apk2hap-cli` | 迁移流水线：命令门面、`src/` 各域实现，以及 `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`、`cli/*.ts` | `node --test tests/` |
+| `apk2hap-plugin-kit` | 插件适配共享层：`tools-spec.json` 是工具清单唯一真源，`src/` 提供 spawn 调用器与超时/退出码映射 | `src/index.js`、`tools-spec.json` | `node --test tests/` |
+| `dsh-apk2hap` | DSH 插件适配层：把工具清单注册成 dsh-plugin，调用一律走进程边界 | `index.js`、`dsh-plugin.json` | `node --test tests/` |
+
+根上 `npm test --workspaces --if-present` 依次跑三包。`archlinux-install/` 是暂存于此的外部项目（已忽略），不属本仓。
+
 ## 提供什么
 
 - **零依赖的确定性 CLI。** 23 个入口（21 个 `apk2hap/cli/*.ts` + 2 个脚本）、20 个 npm 脚本，Node >= 22 直接运行 TypeScript，无构建步骤、无运行时依赖。

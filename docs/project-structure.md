@@ -1,9 +1,25 @@
 # apk2hap 项目结构：文件与功能层次（task-98）
 
-> 项目：**apk2hap**（原名 arkts-port；仓库工作目录仍为 arkts-port）。定位：APK→HAP 的源码级流水线，输入 Android 源码，输出 HarmonyOS 源码/工程与证据，不做 APK 反编译/二进制翻译。
+> 项目：**apk2hap**（现为 harmony-support 容器仓中的 `apk2hap-cli` workspace 包）。定位：APK→HAP 的源码级流水线，输入 Android 源码，输出 HarmonyOS 源码/工程与证据，不做 APK 反编译/二进制翻译。
 > 口径：2026-11-11 10:55。**基线** = git HEAD（项目重命名、phase1 重组前）；**当前快照** = phase1（task-99）迁移中；两者不一致之处以基线清单和本文目标树为准。
 > 依据：git HEAD 的 25 个 CLI、当前工作区、task-99 域映射、docs/positioning.md、docs/tools.md。本文只描述结构，不改代码。
 > 数字时效（2026-11-21）：本文 §1 的「25 个 CLI」「17 个 MCP 工具」等数字是 2026-11-11 **基线快照的原始数字，保持不改**；**截至 2026-11-21 的当前口径为 32 个入口（30 个 CLI + 2 个 scripts）、18 个 MCP 工具**，以 [tools.md](tools.md) 为准，勿把本文基线数字当作现状。
+
+## 0.0 仓库级结构（2026-11-26 现状）
+
+本文余下部分描述的是 **`apk2hap-cli` 包内部**的文件与功能层次。仓库级结构自 2026-11-26 拆包后是「三包 + 一个外部项目」，根只留管理面：
+
+| 层 | 路径 | 内容 |
+|---|---|---|
+| 管理面（根） | `AGENTS.md`、`projects.json`、`docs/`、`scripts/`、`package.json`、`README*.md` | 全局约定、子项目登记、跨包文档、一致性校验脚本、workspace 声明 |
+| workspace 包 | `apk2hap-cli/` | 迁移流水线（本文描述的对象） |
+| workspace 包 | `apk2hap-plugin-kit/` | 工具清单唯一真源（`tools-spec.json`）+ 子进程调用器 |
+| workspace 包 | `dsh-apk2hap/` | DSH 插件适配层（工具调用走进程边界） |
+| 外部项目 | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本，被忽略、不属本仓 |
+
+- 登记与校验：[`projects.json`](../projects.json) × [`projects.md`](projects.md) × git 索引/忽略规则，由 `node scripts/check-projects.mjs` 断言（门禁 `projects-sync`）。
+- 根上 `npm test --workspaces --if-present` 依次跑三包测试；每包的测试命令登记在 `projects.json`。
+- 本文表格里的 `apk2hap-cli/...` 前缀都相对仓库根；在包根执行命令时对应去掉该前缀。
 
 ## 0. 结论
 

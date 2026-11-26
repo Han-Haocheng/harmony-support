@@ -43,12 +43,16 @@
 数据文件：[module-domain.json](module-domain.json)（模块-域映射，被 `cli/docs-metrics.ts` 等读取）。
 细分的「英文 / 中文译本」对照表在 [index-apk2hap-cli.md](index-apk2hap-cli.md)（apk2hap-cli 细分索引；原名 index-apk2hap.md）。
 
-## 3 子项目登记摘要
+## 3 子项目登记
 
-| 项目 | 类型 | 位置 | 远端 | 本地 HEAD | 测试 |
-|---|---|---|---|---|---|
-| 本仓（原 apk2hap） | 主项目 | 根（代码在 `apk2hap-cli/`） | `git@github.com:Han-Haocheng/apk2hap.git` | `893ded6`（114 提交，main） | 根下 `cd apk2hap && npm test`（= `node --test tests/`，47 个测试文件） |
-| deveco-linux-support | 外部项目 | `archlinux-install/`（忽略，待迁出） | 四个 AUR 仓 | clt-url `cf90fe0` / clt `51aac34` / sdk `627b7c0` / studio `41b0fe1` | 不在此登记 |
+登记真源是机器可读的 [`../projects.json`](../projects.json) 与人读的 [projects.md](projects.md)；
+两者名字集合必须相等，由 `node scripts/check-projects.mjs`（门禁 `projects-sync`）断言。本表只是摘要，字段以登记文件为准。
 
-登记细则（跨子项目改动顺序、新增子项目的两处更新）见 [../AGENTS.md](../AGENTS.md) 与
-`.migration/container-docs/projects.md`（迁移前的容器版登记表，仅留作回退参考）。
+| 项目 | 类型 | 位置 | 职责 | 测试 |
+|---|---|---|---|---|
+| `apk2hap-cli` | workspace 包（本仓） | `apk2hap-cli/` | 迁移流水线：命令门面 + 11 域实现 + 规则/模板/案例 | `node --test tests/` |
+| `apk2hap-plugin-kit` | workspace 包（本仓） | `apk2hap-plugin-kit/` | 工具清单唯一真源 + 子进程调用器 | `node --test tests/` |
+| `dsh-apk2hap` | workspace 包（本仓） | `dsh-apk2hap/` | DSH 插件适配层（18 个工具走进程边界） | `node --test tests/` |
+| `archlinux-install` | 外部项目（忽略） | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本，不属本仓 | 不在此登记 |
+
+新增或改名子项目的两处更新（`projects.json` + `docs/projects.md`）与三方校验规则见 [projects.md](projects.md) 与 [../AGENTS.md](../AGENTS.md)。

@@ -17,6 +17,18 @@ apk2hap is not an APK decompiler or a binary converter. The input is **source co
 
 The pipeline still makes every step executable and checkable: the original implementation is compiled and run to produce a golden baseline, a TypeScript transcript is replayed against that baseline, and the ArkTS adaptation must pass compile and reachability gates before a HAP is built. Semantic rewriting remains human or agent work; mechanical adaptation, orchestration, and verification are automated.
 
+## Repository layout
+
+`harmony-support` is an npm workspace container: the root holds the registry, the gates and the cross-package docs, while every workspace package owns its own code and tests. The registry has two faces — machine-readable [`projects.json`](projects.json) and human-readable [docs/projects.md](docs/projects.md) — and `node scripts/check-projects.mjs` keeps both in sync with the git index.
+
+| Package | Role | Entry | Test (run inside the package) |
+|---|---|---|---|
+| `apk2hap-cli` | Migration pipeline: command front ends, implementation domains under `src/`, plus `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`, `cli/*.ts` | `node --test tests/` |
+| `apk2hap-plugin-kit` | Shared plugin adapter layer: `tools-spec.json` is the single source of the tool list, `src/` provides the spawn caller plus timeout and exit-code mapping | `src/index.js`, `tools-spec.json` | `node --test tests/` |
+| `dsh-apk2hap` | DSH plugin adapter: registers that tool list as a dsh-plugin, all calls cross a process boundary | `index.js`, `dsh-plugin.json` | `node --test tests/` |
+
+From the root, `npm test --workspaces --if-present` runs all three. `archlinux-install/` is an external project kept in place and git-ignored; it is not part of this repository.
+
 ## What you get
 
 - **Zero-dependency deterministic CLIs.** 23 entrypoints (21 `apk2hap/cli/*.ts` + 2 scripts) and 20 npm scripts run directly on Node >= 22, with no build step and no runtime dependencies.
