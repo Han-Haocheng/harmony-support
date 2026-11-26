@@ -19,7 +19,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { codeRoot } from '../repo-root.ts';
 
 const SCHEMA_VERSION = 1;
 const TOOL = 'dependency-advisor';
@@ -1135,11 +1135,11 @@ function dependencyTokens(id: string): string[] {
 }
 
 function cpfPath(): string {
-  return fileURLToPath(new URL('../../rules/cpf-libraries.json', import.meta.url));
+  return join(codeRoot(), 'rules', 'cpf-libraries.json');
 }
 
 function verifiedPath(): string {
-  return fileURLToPath(new URL('../../rules/ohpm-verified.json', import.meta.url));
+  return join(codeRoot(), 'rules', 'ohpm-verified.json');
 }
 
 function normalizeOhpm(value: unknown): OhpmInfo | null {
@@ -1318,7 +1318,7 @@ function applyCpf(item: WorkItem, table: CpfTable, verified: VerifiedEntry[], wa
 
 function loadEquivalence(warnings: string[]): EquivalenceRow[] {
   try {
-    const path = fileURLToPath(new URL('../../rules/android-equivalence.json', import.meta.url));
+    const path = join(codeRoot(), 'rules', 'android-equivalence.json');
     if (!existsSync(path)) return [];
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
       mappings?: Array<Record<string, unknown>>;

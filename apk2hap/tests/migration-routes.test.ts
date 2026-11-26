@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { docRoot } from '../src/repo-root.ts';
 
 /**
  * 校验 rules/migration-routes.json 是否满足 docs/contracts/migration-route.md 的 schema 3 契约。
@@ -13,9 +14,10 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const REGISTRY = join(repoRoot, 'rules', 'migration-routes.json');
-const ROUTES_DOC = join(repoRoot, 'docs', 'migration-routes.md');
-const PACK_DOC = join(repoRoot, 'docs', 'contracts', 'handoff-pack.md');
-const CONTRACT_DOC = join(repoRoot, 'docs', 'contracts', 'migration-route.md');
+// 2026-11-26 起 docs/ 在项目根（apk2hap/ 的父级），统一从 repo-root 的 docRoot() 取
+const ROUTES_DOC = join(docRoot(), 'migration-routes.md');
+const PACK_DOC = join(docRoot(), 'contracts', 'handoff-pack.md');
+const CONTRACT_DOC = join(docRoot(), 'contracts', 'migration-route.md');
 
 const SCHEMA_VERSION = 'migration-route/3';
 const PACK_SCHEMA = 'handoff-pack/2';

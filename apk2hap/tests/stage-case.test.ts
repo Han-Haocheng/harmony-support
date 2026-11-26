@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectRoot } from '../src/repo-root.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -281,10 +282,11 @@ test('staging 不碰 case 里的 replay.ts / golden.json / actual.json', () => {
 });
 
 test('.gitignore 忽略 cases/*/ts 与 cases/legado/ts（GPL 派生代码不入库）', () => {
-  const gitignore = readFileSync(join(ROOT, '.gitignore'), 'utf8');
+  // 2026-11-26 起 .gitignore 在项目根，cases/ 规则带 apk2hap/ 前缀
+  const gitignore = readFileSync(join(projectRoot(), '.gitignore'), 'utf8');
   const lines = gitignore.split('\n').map((line) => line.trim());
-  assert.ok(lines.indexOf('cases/*/ts/') >= 0, '新 case 的默认 dest 也要被忽略：' + gitignore);
-  assert.ok(lines.indexOf('cases/legado/ts/') >= 0, gitignore);
+  assert.ok(lines.indexOf('/apk2hap/cases/*/ts/') >= 0, '新 case 的默认 dest 也要被忽略：' + gitignore);
+  assert.ok(lines.indexOf('/apk2hap/cases/legado/ts/') >= 0, gitignore);
 });
 
 after(() => {

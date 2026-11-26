@@ -68,6 +68,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve } fro
 import { findGitignoreRoot, GitignoreMatcher } from './gitignore.ts';
 import { PolicyStats, shouldSkipDir, shouldSkipFile } from './scan-policy.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { codeRoot } from '../repo-root.ts';
 
 // ---------------------------------------------------------------------------
 // §1 schema / 退出码 / 路线注册表
@@ -116,8 +117,8 @@ const REQUIRED_ROUTE_IDS: string[] = [
   'cannot-recover',
 ];
 
-/** 默认注册表位置：<repo>/rules/migration-routes.json（与规则数据同源，不手写镜像）。 */
-const DEFAULT_REGISTRY_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'rules', 'migration-routes.json');
+/** 默认注册表位置：<codeRoot>/rules/migration-routes.json（与规则数据同源，不手写镜像）。 */
+const DEFAULT_REGISTRY_PATH = join(codeRoot(), 'rules', 'migration-routes.json');
 
 interface RegistryRoute {
   id?: unknown;

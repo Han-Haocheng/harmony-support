@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { resolveProjectPath } from '../repo-root.ts';
 
 const EXIT_OK = 0;
 const EXIT_MISMATCH = 1;
@@ -815,7 +816,8 @@ function scanDocs(files: string[], cwd: string, metrics: Metrics): CheckReport {
   let claims = 0;
 
   for (const rawFile of files) {
-    const path = resolve(cwd, rawFile);
+    // 仓库级文档（README.md / HANDOFF.md …）在项目根：先按 cwd 找，找不到退到 projectRoot/docRoot
+    const path = resolveProjectPath(rawFile, cwd);
     if (!isFile(path)) failUsage('--check 文件不存在：' + rawFile);
     const text = readText(path);
     const lines = text.split('\n');
