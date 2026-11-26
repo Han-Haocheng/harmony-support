@@ -1,6 +1,6 @@
 # 文档索引 / Documentation index
 
-> **路径约定**：本文档代码路径均相对 `apk2hap-cli/`，实际运行需先 `cd apk2hap`。
+> **路径约定**：本文档代码路径均相对 `apk2hap-cli/`，实际运行需先 `cd apk2hap-cli`。
 > 仓库级文件（`README.md`、`HANDOFF.md`、`LICENSE`、`THIRD_PARTY_LICENSES`）与 `docs/` 在项目根；
 > 代码、规则、案例、测试在 `apk2hap-cli/`。代码块里的命令示例保持原样，按上面的 `cd` 前提执行。
 
@@ -32,9 +32,13 @@
 | [../AGENTS.md](../AGENTS.md) | AI 协作者约定：台账、门禁、提交流程 |
 | [../HANDOFF.md](../HANDOFF.md) | 交接说明（数字口径与状态） |
 | [../LICENSE](../LICENSE) · [../THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES) | 许可证与第三方许可 |
+| [../projects.json](../projects.json) | 子项目登记（机器可读真源） |
+| [../scripts/check-projects.mjs](../scripts/check-projects.mjs) | 子项目登记一致性校验（门禁 `projects-sync`，支持 `--json` / `--self-test`） |
+| [../package.json](../package.json) | npm workspace 声明与根脚本 |
 
 `docs/` 正文（按用途分四组）：
 
+- **登记与治理**：[projects.md](projects.md)（子项目登记表与三方真源规则）、[../AGENTS.md](../AGENTS.md)（全局约定）
 - **定位与架构**：[positioning.md](positioning.md)、[architecture.md](architecture.md) / [architecture.zh-CN.md](architecture.zh-CN.md)、[project-structure.md](project-structure.md)
 - **流程与工具**：[workflow.md](workflow.md) / [workflow.zh-CN.md](workflow.zh-CN.md)、[tools.md](tools.md) / [tools.zh-CN.md](tools.zh-CN.md)、[case-runner.md](case-runner.md)、[migration-routes.md](migration-routes.md)、[cases.md](cases.md) / [cases.zh-CN.md](cases.zh-CN.md)
 - **契约**：[contracts/](contracts/)（gate-exit-codes、handoff-pack、migration-route、stack-input、stack-verdict、translation-policy）
