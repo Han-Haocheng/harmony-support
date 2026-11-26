@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|---|
 | `apk2hap-cli` | workspace 包（内部） | `apk2hap-cli/` | 源码级 APK→HAP 迁移流水线：命令门面、11 域实现、规则/模板/案例数据 | `bin/apk2hap.mjs`、`cli/` | `node --test tests/`（在包内跑） | active |
 | `apk2hap-plugin-kit` | workspace 包（内部） | `apk2hap-plugin-kit/` | 插件适配共享层：`tools-spec.json` 是 18 个工具清单的唯一真源，`src/` 提供 spawn 调用器与退出码映射 | `src/index.js`、`tools-spec.json` | `node --test tests/`（在包内跑） | active |
-| `dsh-apk2hap` | workspace 包（内部） | `dsh-apk2hap/` | DSH 插件适配层：把上述 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包 | `index.js`、`dsh-plugin.json` | `node --test tests/`（在包内跑） | active |
+| `dsh-apk2hap` | workspace 包（内部） | `dsh-apk2hap/` | DSH 插件适配层：把上述 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包 | `index.js`、`dsh-plugin.json` | `node --test tests/`（在包内跑） | active；已就绪、未安装进宿主（用户 2026-11-26 决定暂不安装） |
 | `archlinux-install` | 外部项目（忽略） | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本（四个 deveco 包，约 32 G），暂存于此，不属本仓 | 各自 PKGBUILD | 不在此登记（属该项目自身职责） | external |
 
 统一入口：根上 `npm test --workspaces --if-present` 会依次跑三个 workspace 包的 `npm test`。
