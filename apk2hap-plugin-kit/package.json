@@ -1,0 +1,26 @@
+{
+  "name": "apk2hap-plugin-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "harmonySupportRole": "plugin-kit",
+  "description": "apk2hap 插件共用件：工具清单唯一真源（tools-spec.json）+ 规格校验 + CLI 调用（argv 直传、超时、退出码语义、输出截断）。零运行时依赖。",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./spec": "./src/spec.js",
+    "./run": "./src/run.js",
+    "./tools-spec.json": "./tools-spec.json"
+  },
+  "files": [
+    "src/",
+    "tools-spec.json",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/"
+  }
+}
