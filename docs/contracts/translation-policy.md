@@ -82,4 +82,4 @@
 5. **21 条 data-class-residual warning 未逐条定级**（docs/agent-slot-reduction.md:25）；P4 接受后仍需逐条验证 copy/componentN。
 6. **政策只覆盖 X 档**：UI/资源槽不在本表；BookHelp 闭包内 Compose/Canvas/WebView 为 0、资源文件 1（docs/agent-slot-reduction.md:45），换闭包需重算。
 7. 影响数字全部基于一份闭包（363 槽/15,798 行），不能外推到其它工程。
-8. 没有政策到 `rules/` 的机器可读映射；本任务不允许改 rules/，落地需另开卡。
+8. 没有政策到 `apk2hap/rules/` 的机器可读映射；本任务不允许改 apk2hap/rules/，落地需另开卡。

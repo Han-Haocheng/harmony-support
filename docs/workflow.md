@@ -9,14 +9,14 @@ An executable end-to-end procedure: Android sources in, signed and installed HAP
 | Requirement | Checked by | Notes |
 |---|---|---|
 | Node >= 22 | `package.json` `engines` | CLIs use Node type stripping; there is no build step |
-| OpenHarmony SDK with `<sdk>/26.0.0/ets` | `port` stage prereq, `build-hap` | `src/orchestration/port.ts:578` (version constant at `49`), `src/build/build-hap.ts:143` |
-| hvigor node_modules containing `@ohos/hvigor/bin/hvigor.js` | `port` stage prereq | `src/orchestration/port.ts:51` |
+| OpenHarmony SDK with `<sdk>/26.0.0/ets` | `port` stage prereq, `build-hap` | `apk2hap/src/orchestration/port.ts:578` (version constant at `49`), `apk2hap/src/build/build-hap.ts:143` |
+| hvigor node_modules containing `@ohos/hvigor/bin/hvigor.js` | `port` stage prereq | `apk2hap/src/orchestration/port.ts:51` |
 | HarmonyOS project skeleton (`--project`) with an entry page | `reach` stage prereq | Default `entry/src/main/ets/pages/Index.ets` |
 | JDK 17+ `java` and `hap-sign-tool.jar` | `sign-hap` | Jar default `<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar` |
 | AGC debug signing materials: `.p7b` profile, `.p12` keystore, `.cer` cert, key alias, keystore and key passwords | `sign-hap` | The tool never creates or bypasses these |
 | Device reachable by `hdc` | `device-test --check` | `hdc tconn <ip:port>` first |
 
-Export the environment once. `port` forwards `OHOS_BASE_SDK_HOME`, `NODE_PATH` (= hvigor dir), and `NODE_HOME` to every child process (`src/orchestration/port.ts:421`), so the explicit `--sdk`/`--hvigor` flags remain the portable form.
+Export the environment once. `port` forwards `OHOS_BASE_SDK_HOME`, `NODE_PATH` (= hvigor dir), and `NODE_HOME` to every child process (`apk2hap/src/orchestration/port.ts:421`), so the explicit `--sdk`/`--hvigor` flags remain the portable form.
 
 ```bash
 export OHOS_BASE_SDK_HOME="<sdk>"          # must contain 26.0.0/ets
@@ -26,39 +26,39 @@ export HDC="<sdk>/26.0.0/toolchains/hdc"
 export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 ```
 
-`port` fixes the SDK version string: a directory without `26.0.0/ets` makes `lint`/`reach`/`build` `SKIP` (`src/orchestration/port.ts:578`), not fail.
+`port` fixes the SDK version string: a directory without `26.0.0/ets` makes `lint`/`reach`/`build` `SKIP` (`apk2hap/src/orchestration/port.ts:578`), not fail.
 
 ## 2. Panorama: the prepare chain and the nine `port` stages
 
 `port` orchestrates CLI entrypoints. It does not implement conversion. Its first stage is `analyze-coupling`; the rest run later tools. The prepare chain is **outside** `port`: no `port` flag produces a closure, a context pack, or a golden file.
 
-**Everything starts with the stack gate.** Before any stage runs, `port` judges the input stack in-process (`src/inventory/detect-stack.ts`, called from `src/orchestration/port.ts:1811`). The input is `--stack-input <dir|apk>` when given, otherwise `--src`; with neither, the gate itself is a usage error. Only a gate exit of 0 (this tool executes the port) reaches the nine stages. Exit 2 (input type unjudgeable), exit 5 (an external route exists: transcription is refused and a handoff pack is written) and exit 6 (nothing migratable) abort the run before stage 1, so no stage runs and no stage log is produced. Artifacts live under `<logs>/stack/` (`input.json`, `verdict.json`, `handoff.json` on exit 5) plus `<logs>/stack-gate.log` and `<logs>/stack-gate.json`; the report gains an optional `stackGate` field. Contracts: `docs/contracts/stack-input.md`, `stack-verdict.md`, `handoff-pack.md`, `gate-exit-codes.md`. `STAGE_ORDER` and `--stages` semantics are unchanged, and `--skip-stack-gate` is debug-only.
+**Everything starts with the stack gate.** Before any stage runs, `port` judges the input stack in-process (`apk2hap/src/inventory/detect-stack.ts`, called from `apk2hap/src/orchestration/port.ts:1811`). The input is `--stack-input <dir|apk>` when given, otherwise `--src`; with neither, the gate itself is a usage error. Only a gate exit of 0 (this tool executes the port) reaches the nine stages. Exit 2 (input type unjudgeable), exit 5 (an external route exists: transcription is refused and a handoff pack is written) and exit 6 (nothing migratable) abort the run before stage 1, so no stage runs and no stage log is produced. Artifacts live under `<logs>/stack/` (`input.json`, `verdict.json`, `handoff.json` on exit 5) plus `<logs>/stack-gate.log` and `<logs>/stack-gate.json`; the report gains an optional `stackGate` field. Contracts: `docs/contracts/stack-input.md`, `stack-verdict.md`, `handoff-pack.md`, `gate-exit-codes.md`. `STAGE_ORDER` and `--stages` semantics are unchanged, and `--skip-stack-gate` is debug-only.
 
 | Prepare step | Entrypoint | Input | Output |
 |---|---|---|---|
-| Triage | `cli/analyze-coupling.ts` | Android source root | Auto-convertible share, verdict |
-| Boundary triage | `cli/triage-boundary.ts` | Kotlin source root | Boundary-split candidates, funnel |
-| Conversion share | `cli/assess-conversion.ts` | Source root | automated / semi / manual / non-convertible shares |
-| Closure | `cli/extract-closure.ts` | `--root`, `--entry`, `--closure-mode` (default `minimal`) | Compilable closure; `coupled` boundaries |
-| Context pack | `cli/pack-context.ts` | Closure dir | Markdown pack: file list, signatures, `F32:` markers |
-| Golden | `cli/gen-golden.ts` | Closure / harness | `golden.json` (two identical runs; JVM contract: JSON array `[{scenario, pages:[{text}]}]`) |
+| Triage | `apk2hap/cli/analyze-coupling.ts` | Android source root | Auto-convertible share, verdict |
+| Boundary triage | `apk2hap/cli/triage-boundary.ts` | Kotlin source root | Boundary-split candidates, funnel |
+| Conversion share | `apk2hap/cli/assess-conversion.ts` | Source root | automated / semi / manual / non-convertible shares |
+| Closure | `apk2hap/cli/extract-closure.ts` | `--root`, `--entry`, `--closure-mode` (default `minimal`) | Compilable closure; `coupled` boundaries |
+| Context pack | `apk2hap/cli/pack-context.ts` | Closure dir | Markdown pack: file list, signatures, `F32:` markers |
+| Golden | `apk2hap/cli/gen-golden.ts` | Closure / harness | `golden.json` (two identical runs; JVM contract: JSON array `[{scenario, pages:[{text}]}]`) |
 
 Boundary rules, verified in code:
 
-- `STAGE_ORDER` is `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device` (`src/orchestration/port.ts:22`). `STAGE_TOOL` maps all nine stages: `analyze`→`analyze-coupling`, `adapt`→`adapt-arkts`, `autofix`→`arkts-fix`, `diff`→`diff-gate`, `fidelity`→`verify-fidelity`, `lint`→`lint-arkts`, `reach`→`reachability-probe`, `build`→`build-hap`, `device`→`device-test` (`src/orchestration/port.ts:36-46`). Only one of them belongs to the prepare chain (`analyze-coupling`); `extract-closure`, `pack-context`, `gen-golden`, and the rest are not in the map.
-- `extract-closure`, `pack-context`, `triage-boundary`, `assess-conversion`, and `gen-golden` never run inside `port`. The `fidelity` stage can pass only if `cases/<case>/golden.json` already exists; otherwise the stage is `SKIP` (`src/orchestration/port.ts:554`).
-- The single exception is opt-in: with `--transcribe-pack`, `port` runs `transcribe-pack` before the first non-`analyze` stage — in the default sequence that is between `analyze` and `adapt`, and if only `analyze` is selected it runs after the loop (`src/orchestration/port.ts:1630-1638`). It still does not extract the closure; it reuses `--src`/`--adapt-src` as the closure directory.
+- `STAGE_ORDER` is `analyze, adapt, autofix, diff, fidelity, lint, reach, build, device` (`apk2hap/src/orchestration/port.ts:22`). `STAGE_TOOL` maps all nine stages: `analyze`→`analyze-coupling`, `adapt`→`adapt-arkts`, `autofix`→`arkts-fix`, `diff`→`diff-gate`, `fidelity`→`verify-fidelity`, `lint`→`lint-arkts`, `reach`→`reachability-probe`, `build`→`build-hap`, `device`→`device-test` (`apk2hap/src/orchestration/port.ts:36-46`). Only one of them belongs to the prepare chain (`analyze-coupling`); `extract-closure`, `pack-context`, `gen-golden`, and the rest are not in the map.
+- `extract-closure`, `pack-context`, `triage-boundary`, `assess-conversion`, and `gen-golden` never run inside `port`. The `fidelity` stage can pass only if `apk2hap/cases/<case>/golden.json` already exists; otherwise the stage is `SKIP` (`apk2hap/src/orchestration/port.ts:554`).
+- The single exception is opt-in: with `--transcribe-pack`, `port` runs `transcribe-pack` before the first non-`analyze` stage — in the default sequence that is between `analyze` and `adapt`, and if only `analyze` is selected it runs after the loop (`apk2hap/src/orchestration/port.ts:1630-1638`). It still does not extract the closure; it reuses `--src`/`--adapt-src` as the closure directory.
 - The JVM golden contract is enforced: `golden.json` must be the JSON array `[{scenario, pages:[{text}]}]`; on mismatch `gen-golden` exits 1 and prints the expected shape with a minimal example (`goldenContract{expected,example,error}`). `--allow-text` is the escape hatch (writes `golden.txt`, `goldenFormat: text`); the js-ts branch rejects it.
 - Stages exchange **files on disk**, never in-memory objects.
 
 | Artifact | Producer | Consumer |
 |---|---|---|
-| `out/port-report.json` | `port` (`src/orchestration/port.ts:1646`; `writeReport` at `1454`) | Agents, CI, reviewers |
-| `out/logs/<stage>.log` | `port` per stage (`src/orchestration/port.ts:1308`) | Error triage, `explain-errors` |
-| `out/logs/adapt-report.json` | `adapt-arkts` via `--report` (`src/orchestration/port.ts:1604`) | `port` summary; residual adjudication |
-| `out/logs/fidelity-replay.json` | `port` replay of `cases/<case>/replay.ts` (`src/orchestration/port.ts:1603`) | `verify-fidelity --actual` |
-| `out/logs/autofix-report.json` | `arkts-fix` via `--report` (`src/orchestration/port.ts:1609`) | `port` summary; fixed-copy decision |
-| `out/logs/device-test.log`, `out/logs/device.jpeg` | `device-test` (`src/orchestration/port.ts:1150`) | Device evidence |
+| `out/port-report.json` | `port` (`apk2hap/src/orchestration/port.ts:1646`; `writeReport` at `1454`) | Agents, CI, reviewers |
+| `out/logs/<stage>.log` | `port` per stage (`apk2hap/src/orchestration/port.ts:1308`) | Error triage, `explain-errors` |
+| `out/logs/adapt-report.json` | `adapt-arkts` via `--report` (`apk2hap/src/orchestration/port.ts:1604`) | `port` summary; residual adjudication |
+| `out/logs/fidelity-replay.json` | `port` replay of `apk2hap/cases/<case>/replay.ts` (`apk2hap/src/orchestration/port.ts:1603`) | `verify-fidelity --actual` |
+| `out/logs/autofix-report.json` | `arkts-fix` via `--report` (`apk2hap/src/orchestration/port.ts:1609`) | `port` summary; fixed-copy decision |
+| `out/logs/device-test.log`, `out/logs/device.jpeg` | `device-test` (`apk2hap/src/orchestration/port.ts:1150`) | Device evidence |
 
 ## 3. Stage table
 
@@ -80,8 +80,8 @@ Each row is what `port` actually spawns. "Failure" is the child's non-zero exit;
 
 Rules that hold for the whole table:
 
-- A `FAIL` stops the run and later stages move to `remaining` unless `--continue` is set (`src/orchestration/port.ts:1636`).
-- `SKIP` is not a pass. `report.pass` requires no `FAIL`, no `SKIP`, and at least one `PASS`/`WARN` (`src/orchestration/port.ts:1381`). `port` then exits 1, and a run whose only problem is `SKIP` reports `INCOMPLETE`.
+- A `FAIL` stops the run and later stages move to `remaining` unless `--continue` is set (`apk2hap/src/orchestration/port.ts:1636`).
+- `SKIP` is not a pass. `report.pass` requires no `FAIL`, no `SKIP`, and at least one `PASS`/`WARN` (`apk2hap/src/orchestration/port.ts:1381`). `port` then exits 1, and a run whose only problem is `SKIP` reports `INCOMPLETE`.
 - `WARN` only comes from `diff` exit 3. It does not block and does not flip `pass`.
 
 ## 4. Manual and agent intervention points
@@ -90,9 +90,9 @@ Mechanical steps are CLI calls. Of the eleven intervention points below, nine ca
 
 | # | Point | Input artifact | Expected output | Verification |
 |---|---|---|---|---|
-| 1 | Module go/no-go | `analyze` metrics | Proceed, or stop and port by hand | `verdict=low` does not stop the project; admission is per-slice ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`) — see `skills/apk2hap/references/decision-rules.md`; project-level coverage is background distribution, not a stop condition |
+| 1 | Module go/no-go | `analyze` metrics | Proceed, or stop and port by hand | `verdict=low` does not stop the project; admission is per-slice ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`) — see `apk2hap/skills/apk2hap/references/decision-rules.md`; project-level coverage is background distribution, not a stop condition |
 | 2 | Golden harness and scenarios | `<out>/Main.kt` or `<out>/harness.mjs` scaffold from `gen-golden` exit 4 | Scenarios covering empty, full, long, and multi-segment input | `gen-golden` exits 0 twice with identical output |
-| 3 | Replay adapter | `cases/<case>/replay.ts` | Deterministic JSON on stdout | `verify-fidelity` 100% with the `replay.ts` actual source |
+| 3 | Replay adapter | `apk2hap/cases/<case>/replay.ts` | Deterministic JSON on stdout | `verify-fidelity` 100% with the `replay.ts` actual source |
 | 4 | Semantic transcription | `out/transcription/transcription-task.json`, `editPlan.agentSlots` | TypeScript for each `agent` slot; `blocked` slots untouched | Fidelity 100%; no `blocked` symbol transcribed |
 | 5 | Boundary stubs | `coupled` files plus boundary symbols | `--manual-extractions` JSON (`boundarySymbols`, `stubs`, `replacements`) | `gen-golden` compiles and writes a golden; unresolved references fail closed |
 | 6 | Residuals | `out/logs/adapt-report.json` `residuals` | Manual fix, or justified `--allow-residuals` | Re-run `adapt`; residual count 0, or the exception is recorded |
@@ -115,12 +115,12 @@ Mechanical steps are CLI calls. Of the eleven intervention points below, nine ca
 | `diff-gate` | Changes stay type-level | No `needs-review` | Exit 3: runtime lines may have changed, or files appeared/disappeared | Review each hunk; keep exit 3 a `WARN` only when the runtime is provably unchanged |
 | `lint-arkts` | Entry-reachable compile | 0 ERROR and 0 WARN-level `arkts-*` | Exit 1: rule or compile violation | Run `explain-errors` on the log, fix the listed `file:line`, then re-run (it cleans caches) |
 | `reachability-probe` | All modules compile | Same counting rule | Exit 1: an unimported file is broken | Fix the extra errors that a normal build never reports |
-| `build-hap` | HAP assembly | `BUILD SUCCESSFUL` | Exit 1: compile or packaging error | Read the build log tail; check `rules/pitfalls.md` for toolchain issues |
+| `build-hap` | HAP assembly | `BUILD SUCCESSFUL` | Exit 1: compile or packaging error | Read the build log tail; check `apk2hap/rules/pitfalls.md` for toolchain issues |
 | `port` | The whole sequence | No `FAIL` and no `SKIP` | Exit 1 for any `FAIL`/`SKIP`; 2 usage or unjudgeable stack input; 5 external route (handoff pack written); 6 nothing migratable | Read `out/port-report.json`: fix the first `FAIL`, or supply the missing prerequisite behind each `SKIP` |
 | `sign-hap` | Local signing | Exit 0 | Exit 2: missing material or jar; exit 1: signing failure | Fix the named input; never substitute a self-signed cert for a device profile |
 | `device-test` | Install, launch, screenshot | All requested steps succeed | Exit 1: device or install failure; 2: missing `hdc` | Map the install error code (§7); `check-only` without a signed HAP proves only connectivity |
 
-Two counting rules are easy to get wrong: `lint-arkts` and `reachability-probe` count ERROR **plus** WARN-level `arkts-*` (`src/arkts/lint-arkts.ts:304`, `:308`), and `--strict` (on `diff-gate`) is a different flag from `--strict-diff` (on `port`). `port` never passes `--strict`; it classifies exit 3 itself (`src/orchestration/port.ts:735`).
+Two counting rules are easy to get wrong: `lint-arkts` and `reachability-probe` count ERROR **plus** WARN-level `arkts-*` (`apk2hap/src/arkts/lint-arkts.ts:304`, `:308`), and `--strict` (on `diff-gate`) is a different flag from `--strict-diff` (on `port`). `port` never passes `--strict`; it classifies exit 3 itself (`apk2hap/src/orchestration/port.ts:735`).
 
 ## 6. Runbook: zero to an installed HAP
 
@@ -142,7 +142,7 @@ node cli/analyze-coupling.ts --list-langs
 node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
 ```
 
-**MANUAL #1:** `verdict=low` does not stop the whole project; decide per slice by ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`; `setupCost = harnessLines + 20×stubCount + 15×manualPointCount`) which slices are transcribed and which stay manual — see `skills/apk2hap/references/decision-rules.md`. Project-level coverage (e.g. legado 13.1% low) is background, not a stop condition.
+**MANUAL #1:** `verdict=low` does not stop the whole project; decide per slice by ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`; `setupCost = harnessLines + 20×stubCount + 15×manualPointCount`) which slices are transcribed and which stay manual — see `apk2hap/skills/apk2hap/references/decision-rules.md`. Project-level coverage (e.g. legado 13.1% low) is background, not a stop condition.
 
 ```bash
 # 3. Closure and context pack
@@ -220,7 +220,7 @@ node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --ada
 
 **Progress rollup (L6c):** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` joins existing analyze/pack/case/fidelity artifacts only — it never rescans source. Structural coverage and fidelity are shown side by side, and a case without a golden/closure sha declaration is reported `unpaired` (mismatched sha → `stale`), never counted.
 
-When only the compilation side is repeatable, use `--stages lint,reach,build`. The order never changes and a subset cannot reorder it (`src/orchestration/port.ts:306`).
+When only the compilation side is repeatable, use `--stages lint,reach,build`. The order never changes and a subset cannot reorder it (`apk2hap/src/orchestration/port.ts:306`).
 
 ## 7. Common failures and remediation
 
@@ -253,12 +253,12 @@ When only the compilation side is repeatable, use `--stages lint,reach,build`. T
 |---|---|
 | Stage model, two-phase design, fail-closed invariants, reachability rationale, limits | [architecture.md](architecture.md) |
 | Flags and exit codes for every entrypoint | [tools.md](tools.md) |
-| Case evidence, numbers, licensing boundaries | [cases.md](cases.md), `cases/*/README.md` |
-| `cli/case.ts` manifest and dual-mode contract | [case-runner.md](case-runner.md) |
-| Per-language adapter status and pitfalls | [language-adapters.md](language-adapters.md), `adapters/*.md` |
-| Build-toolchain and type-checking pitfalls | `rules/pitfalls.md` |
-| ArkTS restrictions and codemod coverage | `rules/arkts-restrictions.md` |
-| Agent operating procedure and token discipline | `skills/apk2hap/SKILL.md` |
+| Case evidence, numbers, licensing boundaries | [cases.md](cases.md), `apk2hap/cases/*/README.md` |
+| `apk2hap/cli/case.ts` manifest and dual-mode contract | [case-runner.md](case-runner.md) |
+| Per-language adapter status and pitfalls | [language-adapters.md](language-adapters.md), `apk2hap/adapters/*.md` |
+| Build-toolchain and type-checking pitfalls | `apk2hap/rules/pitfalls.md` |
+| ArkTS restrictions and codemod coverage | `apk2hap/rules/arkts-restrictions.md` |
+| Agent operating procedure and token discipline | `apk2hap/skills/apk2hap/SKILL.md` |
 
 What is unique here: the prepare/port boundary stated as a rule, the artifact handoff table, the intervention-point table, the gate failure-to-next-step column, the runbook, and the full signing chain from unsigned HAP to installed app.
 

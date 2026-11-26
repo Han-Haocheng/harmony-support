@@ -3,7 +3,7 @@
 [文档索引](README.md)
 
 > 只分析，不写实现。审计日期：2026-11-10。对象：legado UI（M 315,932 行中的 UI 221,647 行）。
-> 数据来源：docs/ui-headroom.md（419 Compose 文件/131,839 行、API 频次、骨架/状态/复杂三层）、docs/manual-reduction.md（UI M→S 50,468/78,074 组合）、rules/ui-mapping.json（**version 5，sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf**）、out/ui-prototype/mapping.md 与 reports（AboutScreen 原型：build SUCCESSFUL、probe 65 模块/0/0、unsigned HAP 安装失败 9568320）、out/ui-prototype-pages2/mapping2.md 与 reports（v0.3 三页 smoke：About/List/Form；build SUCCESSFUL、probe 0/0）、out/review/b11-ui-skeleton.out（v0.3 覆盖率与测试记录，数量以该 artifact 为准）、out/manual-reduction/classified-dump.json（UI M 文件级分类）。
+> 数据来源：docs/ui-headroom.md（419 Compose 文件/131,839 行、API 频次、骨架/状态/复杂三层）、docs/manual-reduction.md（UI M→S 50,468/78,074 组合）、apk2hap/rules/ui-mapping.json（**version 5，sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf**）、out/ui-prototype/mapping.md 与 reports（AboutScreen 原型：build SUCCESSFUL、probe 65 模块/0/0、unsigned HAP 安装失败 9568320）、out/ui-prototype-pages2/mapping2.md 与 reports（v0.3 三页 smoke：About/List/Form；build SUCCESSFUL、probe 0/0）、out/review/b11-ui-skeleton.out（v0.3 覆盖率与测试记录，数量以该 artifact 为准）、out/manual-reduction/classified-dump.json（UI M 文件级分类）。
 > 口径：本文的「M→S」是行数从 manual 移入 semi-automated 的估算，不等于已验证迁移；UI 没有 Node golden，半自动验收见 §3。
 
 ## 0. 结论
@@ -12,7 +12,7 @@
 2. **语义维度覆盖（可重叠）**：state 触及 161,252 行（72.8%）、interaction 117,591（53.1%）、theme 165,380（74.6%）、custom 81,991（37.0%）。覆盖广不等于可自动——同一个页面同时含状态/主题/交互，主题 token 与资源迁移仍要审计。
 3. **M→S 区间（与 manual-reduction 一致，不新增魔法）**：保守 **50,468 行**、进取 **78,074 行**（骨架 60/85% + 状态 30/50%）；其中状态层 26,306/43,844，骨架层 24,162/34,230。custom 层 0；interaction/theme 大多已含在骨架/状态里，不能重复相加。
 4. **对 manual 60.7% 目标的增量**：这层映射不额外超过 50,468/78,074；它是「让 UI 杠杆更可信」的细化。仅靠 UI 杠杆：78.13% → 约 65.6%；加上 adapter 11,022 行 → 约 62.9%；要走到 60.7% 还需 agent/vendored/skeleton 的其余部分。
-5. **ui-skeleton（rules/ui-mapping.json version 5 / sha f16f546e…）已纳入 safe rules**：Spacer→Blank、size/fillMaxSize→约束、Text 样式、verticalScroll→Scroll、简单 @State、onClick TODO、简单 LazyColumn；LaunchedEffect 仅占位（0.35）。**主题/字符串/图标仍被 excludedRules 排除，必须资源资产审计**；自绘/动画/手势/Sheet/Dialog/WebView 不自动。v0.3 三页节点覆盖 **53.3%→61.1%（+7.8pp）**，但 build/probe 0/0 不等于像素/行为等价。
+5. **ui-skeleton（apk2hap/rules/ui-mapping.json version 5 / sha f16f546e…）已纳入 safe rules**：Spacer→Blank、size/fillMaxSize→约束、Text 样式、verticalScroll→Scroll、简单 @State、onClick TODO、简单 LazyColumn；LaunchedEffect 仅占位（0.35）。**主题/字符串/图标仍被 excludedRules 排除，必须资源资产审计**；自绘/动画/手势/Sheet/Dialog/WebView 不自动。v0.3 三页节点覆盖 **53.3%→61.1%（+7.8pp）**，但 build/probe 0/0 不等于像素/行为等价。
 6. **验证不能 fail-closed**：build+probe 能证明可编译/可达；unsigned HAP 安装失败（实测 errorCode 9568320）且截图截的是设备当前画面——截图不是验证。半自动验收 = 编译/probe + mapping 报告 + 人工清单 + （签名后）启动/截图留档，不承诺像素/行为等价。
 
 ## 1. 映射矩阵
@@ -140,9 +140,9 @@ UI M 中覆盖 204 文件 / 81,991 行（37.0%）。频次：WebView 363、Path 
 5. **不承诺**：像素对齐、动画/手势/无障碍等价、真实平台动作（OpenUrl/CheckUpdate 等）。
 6. 对每个页面记录人工点数量（类似 ArkTS 的 manual points），作为 M→S 的行数证据，而不是「生成了就算迁移」。
 
-## 4. cli/ui-skeleton 的 safe rules（rules/ui-mapping.json version 5）
+## 4. apk2hap/cli/ui-skeleton 的 safe rules（apk2hap/rules/ui-mapping.json version 5）
 
-当前 **version 5（sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf）**：组件 Column/Row/Box/Stack/Scroll/List/LazyColumn/ListItem/Divider/Spacer/Text/AppText/Image/TextInput/AppTextField/TextArea/Toggle/AdaptiveSwitch/Button/FilledTonalIconButton/SmallPlainButton/TopBarActionButton/AppFloatingActionButton/AppScaffold/AppModalBottomSheet/SplicedColumnGroup/TopBar/AppTopBar；Modifier fillMaxWidth/fillMaxSize/padding/width/height/weight/clickable/onClick/onChange；未识别组件生成 @Builder stub（Text 占位）。safeRules 共 8 条（spacer/size/text/verticalScroll/state/onClick/lazyItems/launchedEffect，id 与置信度已对 `rules/ui-mapping.json:59-99` 核对，自 v3 起未变），excludedRules 6 条（资源、主题、动画/手势/Canvas/自定义 Layout、Sheet/Dialog/WebView/AndroidView、ViewModel/导航）。v3→v5 的其它增量（`templates`/`themeTokens`/`gestures`/`canvas`/`lifecycle` 等键）本文未逐项复核，属未核实。
+当前 **version 5（sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf）**：组件 Column/Row/Box/Stack/Scroll/List/LazyColumn/ListItem/Divider/Spacer/Text/AppText/Image/TextInput/AppTextField/TextArea/Toggle/AdaptiveSwitch/Button/FilledTonalIconButton/SmallPlainButton/TopBarActionButton/AppFloatingActionButton/AppScaffold/AppModalBottomSheet/SplicedColumnGroup/TopBar/AppTopBar；Modifier fillMaxWidth/fillMaxSize/padding/width/height/weight/clickable/onClick/onChange；未识别组件生成 @Builder stub（Text 占位）。safeRules 共 8 条（spacer/size/text/verticalScroll/state/onClick/lazyItems/launchedEffect，id 与置信度已对 `apk2hap/rules/ui-mapping.json:59-99` 核对，自 v3 起未变），excludedRules 6 条（资源、主题、动画/手势/Canvas/自定义 Layout、Sheet/Dialog/WebView/AndroidView、ViewModel/导航）。v3→v5 的其它增量（`templates`/`themeTokens`/`gestures`/`canvas`/`lifecycle` 等键）本文未逐项复核，属未核实。
 
 ### 4.1 safe rules（已实现 #1-4、#7-10；#5-6 仍待资产审计）
 
@@ -209,11 +209,11 @@ UI M 中覆盖 204 文件 / 81,991 行（37.0%）。频次：WebView 363、Path 
 
 - UI 分层：docs/ui-headroom.md（419 Compose/131,839 行；骨架/状态/复杂）。
 - M 拆解与杠杆：docs/manual-reduction.md（UI 221,647；50,468/78,074）。
-- safe rules：rules/ui-mapping.json（**version 5；sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf**）；v0.3 三页覆盖 53.3%→61.1%（out/review/b11-ui-skeleton.out）；v0.2 三页行数比 72% 见 out/ui-prototype-pages2/mapping2.md（非节点覆盖率）。
+- safe rules：apk2hap/rules/ui-mapping.json（**version 5；sha256 f16f546e23de4069113b723760893144e9a9ab8fc3ac13d505760f40025905bf**）；v0.3 三页覆盖 53.3%→61.1%（out/review/b11-ui-skeleton.out）；v0.2 三页行数比 72% 见 out/ui-prototype-pages2/mapping2.md（非节点覆盖率）。
 - 原型（v0.2）：out/ui-prototype/mapping.md、reports/reach.json、logs/build.log、reports/device.json（unsigned 安装失败 9568320）；三页（v0.3）：out/ui-prototype-pages2/mapping2.md、reports/reach-list.json、reports/reach-form.json、logs/build.log、reports/device.json（同样 9568320）。
 - 文件级分类：out/manual-reduction/classified-dump.json（UI M 940 文件/249,547 行，按 221,647 校准）。
 - 频次/覆盖统计：本报告按 UI M 文件文本统计（grep 级正则），可复跑：对每个 UI M 文件统计 dims 正则并汇总；结果见 §1/§2 数字。
-- 说明：out/conversion-share 已清理，权威值取自 rules/conversion-share.json conservative.reference；本报告未改代码/README/公开 docs。
+- 说明：out/conversion-share 已清理，权威值取自 apk2hap/rules/conversion-share.json conservative.reference；本报告未改代码/README/公开 docs。
 
 ## 7. 风险与边界
 

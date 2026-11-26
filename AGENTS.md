@@ -6,8 +6,8 @@
 ## 1 项目定位
 
 - 仓库 `apk2hap`：源码级 APK→HAP 迁移流水线，Node >= 22，零运行时依赖，无构建步骤。
-- 入口分工：`cli/*.ts` 是命令行门面，`src/**` 是实现，`tests/*.test.ts` 是 `node --test` 套件，`rules/` 是规则数据，`cases/` 是复现案例夹具，`skills/` 与 `docs/` 是交付文档。
-- 外部证据（`out/`、`cases/*/ts/`）不入库；二阶段转写产物只在本地保留。
+- 入口分工：`apk2hap/cli/*.ts` 是命令行门面，`apk2hap/src/**` 是实现，`apk2hap/tests/*.test.ts` 是 `node --test` 套件，`apk2hap/rules/` 是规则数据，`apk2hap/cases/` 是复现案例夹具，`apk2hap/skills/` 与 `docs/` 是交付文档。
+- 外部证据（`out/`、`apk2hap/cases/*/ts/`）不入库；二阶段转写产物只在本地保留。
 
 ## 2 台账
 
@@ -54,7 +54,7 @@ node /mnt/d/Project/project-flow/bin/flow.mjs doctor --json
 ## 4 提交流程
 
 1. 先建任务：`flow task add --title <目标> --type feat|fix|docs|refactor|test|chore`，标题即目标。
-2. 按文件路径切片：一个提交只动同一片（`src/`、`cli/`、`tests/`、`docs/`、`rules/`），用 pathspec 提交。
+2. 按文件路径切片：一个提交只动同一片（`apk2hap/src/`、`apk2hap/cli/`、`apk2hap/tests/`、`docs/`、`apk2hap/rules/`），用 pathspec 提交。
 3. 提交前跑 `precommit` 与 `tests` 到绿；红了先修，不写「已知失败」。
 4. 任务进入 `queued-review` 前补齐 acceptance，`task verify` 过一遍。
 5. `git push` 只在操作者明确要求时执行；推不动就留本地。

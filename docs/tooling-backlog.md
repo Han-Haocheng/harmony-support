@@ -4,14 +4,14 @@
 
 > 审计日期：2026-11-09；v2 更新：2026-11-09（task-15）。作者：analyst-tooling。
 > 口径：只引用可复跑的文件证据；token 是**估算**（公式见 §1），不是账单。
-> 状态以 `node <tool> --help` 实测 + `git status` 实际文件为准（本轮共 18 个入口：16 个 `cli/*.ts` + `scripts/stage-case.mjs`、`scripts/acceptance.mjs`）。
+> 状态以 `node <tool> --help` 实测 + `git status` 实际文件为准（本轮共 18 个入口：16 个 `apk2hap/cli/*.ts` + `apk2hap/scripts/stage-case.mjs`、`apk2hap/scripts/acceptance.mjs`）。
 
 ## 0. 结论（v2）
 
 1. 工具链从 5 个扩到 18 个入口，**全部已验收**：adapt-arkts、extract-closure、port、doctor、explain-errors、gen-golden、pack-context、stage-case、diff-gate、docs-metrics、acceptance、mcp-server、device-test。2026-11-09 终审修复了 adapt 规则 3 P0 与 lint 缓存 P1，修复后全仓测试与 docs-metrics --check 均通过。
 2. 单次 legado 规模移植的估算 token 从 **20-30 万降到约 8-12 万**；下界仍由语义转写决定（读上下文包 5,591 token + 写 TS 约 5.0 万）。
 3. **门禁口径变严（本轮最重要的行为变化）**：WARN 级 `arkts-*` 计入 0 错误门禁（globalThis 实测 WARN）；`port` 默认 strict（adapt 残留 → FAIL，`--allow-residuals` 显式放行）；`verify-fidelity` 场景缺失（MISSING）也算 FAIL。
-4. 剩余工程：真机阅读流程/性能验证（启动/首屏/设置已验；设备 10.42.0.48:40135，Huawei AGC 签名）；js-ts 另两个候选（parse-keypress / aur-sync）或 dart/c-cpp。js-ts 规模化已完成（cases/js-ts-yoga，3,303 行，G1-G4 PASS，ArkTS 136→0）。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
+4. 剩余工程：真机阅读流程/性能验证（启动/首屏/设置已验；设备 10.42.0.48:40135，Huawei AGC 签名）；js-ts 另两个候选（parse-keypress / aur-sync）或 dart/c-cpp。js-ts 规模化已完成（apk2hap/cases/js-ts-yoga，3,303 行，G1-G4 PASS，ArkTS 136→0）。端到端回归（acceptance）与 MCP 已完成；`package.json` scripts 与文档数字已由 Lead 收口（docs-metrics --check 0 不一致）。
 
 ## 1. 方法与 v2 实测基准
 
@@ -26,28 +26,28 @@
 | TS 基线 `arkts-adapt-baseline` | 22 | 4,925 | 191,014 | 5.0 万 | 转写产物 |
 | 全量可达 ArkTS 错误 JSON | 178 条 | — | 21,792 | 5.7k | 177 ERROR + 1 WARN |
 | hvigor `build.log` | 1 | 236 | 16,624 | 4.4k | 一次构建 |
-| `cases/legado/replay.ts` | 1 | 165 | 5,772 | 1.5k | 重放脚本 |
+| `apk2hap/cases/legado/replay.ts` | 1 | 165 | 5,772 | 1.5k | 重放脚本 |
 | 探针模块（.refs/arkts-check） | — | — | — | — | 45 模块 / 0 错误 |
 
 18 个入口与状态（文件均在 git 工作区；`git status` 显示未跟踪不代表未实现）：
 
 | 入口 | 状态 | 用途 |
 |---|---|---|
-| `cli/doctor.ts` | ✅ | 环境预检（SDK/hvigor/build-profile/module.json5 等） |
-| `cli/analyze-coupling.ts` | ✅ | 分诊：可自动覆盖率 |
-| `cli/extract-closure.ts` | ✅ | JVM 依赖闭包提取 |
-| `cli/pack-context.ts` | ✅ | 语义转写的确定性上下文包 |
-| `cli/gen-golden.ts` | ✅ | harness 编译/运行/两次一致性 |
-| `cli/verify-fidelity.ts` | ✅ | 保真门禁（MISSING 也 FAIL） |
-| `cli/adapt-arkts.ts` | ✅ | ArkTS 机械适配 codemod |
-| `cli/explain-errors.ts` | ✅ | 错误 → 位置/片段/修法 |
-| `cli/lint-arkts.ts` | ✅ | 常规编译门禁（含 WARN 级） |
-| `cli/reachability-probe.ts` | ✅ | 全量可达门禁（含 WARN 级） |
-| `cli/port.ts` | ✅ | 门禁编排（默认 strict） |
-| `cli/build-hap.ts` | ✅ | 构建 HAP（摘要 + 日志落盘） |
-| `cli/diff-gate.ts` | ✅ | 适配「只动类型层」告警（169 type-only / 0 needs-review；人工改动 2 needs-review） |
-| `cli/docs-metrics.ts` | ✅ | 文档数字重算/检查（README/HANDOFF/SKILL 19 声明 0 不一致；groupsHit=命中组，groupsMismatched=差异组） |
-| `scripts/stage-case.mjs` | ✅ | 案例外部证据复制 + sha256 校验 |
+| `apk2hap/cli/doctor.ts` | ✅ | 环境预检（SDK/hvigor/build-profile/module.json5 等） |
+| `apk2hap/cli/analyze-coupling.ts` | ✅ | 分诊：可自动覆盖率 |
+| `apk2hap/cli/extract-closure.ts` | ✅ | JVM 依赖闭包提取 |
+| `apk2hap/cli/pack-context.ts` | ✅ | 语义转写的确定性上下文包 |
+| `apk2hap/cli/gen-golden.ts` | ✅ | harness 编译/运行/两次一致性 |
+| `apk2hap/cli/verify-fidelity.ts` | ✅ | 保真门禁（MISSING 也 FAIL） |
+| `apk2hap/cli/adapt-arkts.ts` | ✅ | ArkTS 机械适配 codemod |
+| `apk2hap/cli/explain-errors.ts` | ✅ | 错误 → 位置/片段/修法 |
+| `apk2hap/cli/lint-arkts.ts` | ✅ | 常规编译门禁（含 WARN 级） |
+| `apk2hap/cli/reachability-probe.ts` | ✅ | 全量可达门禁（含 WARN 级） |
+| `apk2hap/cli/port.ts` | ✅ | 门禁编排（默认 strict） |
+| `apk2hap/cli/build-hap.ts` | ✅ | 构建 HAP（摘要 + 日志落盘） |
+| `apk2hap/cli/diff-gate.ts` | ✅ | 适配「只动类型层」告警（169 type-only / 0 needs-review；人工改动 2 needs-review） |
+| `apk2hap/cli/docs-metrics.ts` | ✅ | 文档数字重算/检查（README/HANDOFF/SKILL 19 声明 0 不一致；groupsHit=命中组，groupsMismatched=差异组） |
+| `apk2hap/scripts/stage-case.mjs` | ✅ | 案例外部证据复制 + sha256 校验 |
 
 ## 2. 逐步骤审计（v2）
 
@@ -82,7 +82,7 @@
 | X2 | 上游同步后重跑 | CLI | ✅ | port --stages all | 全部 | 三道门禁 | 省 3-5 万/轮 |
 | X3 | 文档数字同步 | CLI | ✅ | docs-metrics | case 真值文件 | --check 有差异 exit 1 | 已收口 |
 | X4 | 新语言接入脚手架 | agent | 🟡 | 未实现 | languages.json 契约 | 新 lang 跑通一个模块 | P2 |
-| X5 | MCP 薄包装 | CLI | ✅ | cli/mcp-server.ts | CLI 稳定 | 17 工具、22 单测、initialize/list/call 走通 | 不直接省 |
+| X5 | MCP 薄包装 | CLI | ✅ | apk2hap/cli/mcp-server.ts | CLI 稳定 | 17 工具、22 单测、initialize/list/call 走通 | 不直接省 |
 | X6 | UI 重写 | 人/agent | ❌ | — | — | 视觉/交互人验 | 不适用 |
 | X7 | 真机验证 | 人/CLI | 🟡 | device-test | 设备 | 启动/首屏/设置已验；阅读流程待验 | 不适用 |
 | X8 | 语义正确性终审 | agent/人 | ❌ | — | golden 场景 | 场景覆盖评审 | 不适用 |
@@ -131,7 +131,7 @@
 
 ## 5. 五个工具：提案 → 已实现（实际 `--help` 为准）
 
-### 5.1 `cli/explain-errors.ts` ✅（P0）
+### 5.1 `apk2hap/cli/explain-errors.ts` ✅（P0）
 
 ```bash
 node cli/explain-errors.ts --log <hvigor.log|errors.json> [--root <ets-root>] [--max 20] [--rule arkts-*] [--json] [--report <path>]
@@ -141,7 +141,7 @@ node cli/explain-errors.ts --log <hvigor.log|errors.json> [--root <ets-root>] [-
 - 实测：178 条 = 15 个文件 + 1 条无位置（globalThis WARN）；规则分布 98/50/18/9/1/1/1。
 - 验收：替代每轮手写的 scan-errors 脚本；只读前 N 条与计数。
 
-### 5.2 `cli/doctor.ts` ✅（P1）
+### 5.2 `apk2hap/cli/doctor.ts` ✅（P1）
 
 ```bash
 node cli/doctor.ts [--project <harmony>] [--sdk <p>] [--hvigor <p>] [--case <dir>] [--json] [--report <path>]
@@ -152,16 +152,16 @@ node cli/doctor.ts [--project <harmony>] [--sdk <p>] [--hvigor <p>] [--case <dir
 - 退出码：**0 = 无 FAIL（WARN 允许）**；1 = 有 FAIL；2 = 用法。
 - `--case` 下 golden.json/actual.json 缺失只 WARN，不阻塞。
 
-### 5.3 `cli/gen-golden.ts` ✅（P1，当前只做 jvm）
+### 5.3 `apk2hap/cli/gen-golden.ts` ✅（P1，当前只做 jvm）
 
 ```bash
 node cli/gen-golden.ts --lang jvm --src <dir> --main <Main.kt> [--package <pkg>] [--out <dir>] [--json] [--report <path>]
 ```
 - 做四件事：校验参数/从 Main.kt 读 package（主类名按 object/class/top-level fun 推断）→ `kotlinc` 编译 → `kotlin` 跑两次逐字节比较 → 一致才写 `golden.json`。
-- 缺 harness（`--main` 缺失/不存在）：从 `templates/kotlin-harness/Main.example.kt` 复制骨架并 exit 4（场景设计仍归 agent）。
+- 缺 harness（`--main` 缺失/不存在）：从 `apk2hap/templates/kotlin-harness/Main.example.kt` 复制骨架并 exit 4（场景设计仍归 agent）。
 - 退出码：0 成功且两次一致；1 编译/运行失败；2 用法；3 输出不稳定；4 缺 harness。
 
-### 5.4 `cli/pack-context.ts` ✅（P2）
+### 5.4 `apk2hap/cli/pack-context.ts` ✅（P2）
 
 ```bash
 node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--max-bytes 200000] [--exclude <glob>] [--json] [--report <path>]
@@ -169,7 +169,7 @@ node cli/pack-context.ts --closure <dir> [--lang jvm] [--out out/context.md] [--
 - 输出：文件清单 + 行数、顶层/一层成员签名（不带函数体）、F32 标记位置；超限自动分片 `context-001.md` 等。
 - 实测：22 文件 / 2,898 行 / 138,222 B → 21,244 B ≈ 5,591 token。
 
-### 5.5 `cli/docs-metrics.ts` ✅（P2，已实现）
+### 5.5 `apk2hap/cli/docs-metrics.ts` ✅（P2，已实现）
 
 ```bash
 node cli/docs-metrics.ts --case cases/legado [--refs <dir>] [--coverage <json>] [--check README.md,HANDOFF.md] [--json] [--report <path.json>]
@@ -177,7 +177,7 @@ node cli/docs-metrics.ts --case cases/legado [--refs <dir>] [--coverage <json>] 
 - 从真值文件重算 canonical 数字（case/refs/coverage）并 `--check` 扫文档漂移；覆盖 8 组已知漂移（覆盖率、错误口径 178=硬 177+WARN 1、闭包文件/行数、TS 产物、保真 62/62、codemod 计数、构建+签名、改名组数）。
 - **状态：已实现**；退出码 0 计算成功 / 1 --check 有 mismatch / 2 用法。
 
-### 5.6（附）`cli/diff-gate.ts` ✅（已实现，仅告警）
+### 5.6（附）`apk2hap/cli/diff-gate.ts` ✅（已实现，仅告警）
 
 ```bash
 node cli/diff-gate.ts --before <dir> --after <dir> [--json] [--report <path>] [--max 20] [--strict]
@@ -195,7 +195,7 @@ node cli/diff-gate.ts --before <dir> --after <dir> [--json] [--report <path>] [-
 | 4 | probe 只打印前 10 条、无 `--json` | ✅ done | 现支持 `--json/--report` |
 | 5 | build-hap stdio 直出原始日志 | ✅ done | 日志落盘 + stdout 摘要 |
 | 6 | `package.json` scripts 缺 reach/port/test | ✅ done | 已扩到 16 个 scripts（含 test） |
-| 7 | `cases/legado` 不能自复现（缺 ts/） | ✅ done | `stage-case` 复制 + sha256 校验；`cases/*/ts/` 已 .gitignore |
+| 7 | `apk2hap/cases/legado` 不能自复现（缺 ts/） | ✅ done | `stage-case` 复制 + sha256 校验；`apk2hap/cases/*/ts/` 已 .gitignore |
 | 8 | 文档数字漂移 | ✅ done | `docs-metrics --check`（有差异 exit 1） |
 | 10 | lint 缓存 fail-open（第二次 UP-TO-DATE 假 PASS） | ✅ done | lint 默认 clean；连续两次注入用例均 FAIL |
 | 9 | 门禁口径文档未写 WARN | ✅ done | README/HANDOFF/SKILL/rules 已写「0 ERROR + 0 WARN 级 arkts-*」 |
@@ -238,14 +238,14 @@ node cli/diff-gate.ts --before <dir> --after <dir> [--json] [--report <path>] [-
 
 | # | 位置 | 文档写法 | 实测/口径 | 状态/建议 |
 |---|---|---|---|---|
-| I1 | README「核心结论」 | 2076 文件 / 400,718 行 | 实测 **2108 / 404,343 / 13.1%**（同页实现状态与 adapters/jvm.md 是对的） | 待改 |
+| I1 | README「核心结论」 | 2076 文件 / 400,718 行 | 实测 **2108 / 404,343 / 13.1%**（同页实现状态与 apk2hap/adapters/jvm.md 是对的） | 待改 |
 | I2 | README「核心结论」 | 「135 处错误 → 0」 | 三档口径：入口可达 135（适配前）→ 全量可达 177 ERROR（适配前）→ 178 含 1 条 WARN → 适配后 0 | 待改，注明适配前/后 |
 | I3 | HANDOFF §3、rules 表 | 177 条；分类 67+42+41/16/8/1/1/1 | **已澄清**：178 = 177 ERROR + 1 WARN（globalThis，`file="?"`）；rules 表分类与证据 JSON（98/50/18/9/1/1/1）仍不一致 | 错误条数口径可锁定；rules 数字待修（Reviewer P2-6） |
-| I4 | HANDOFF §3、cases/legado/README | Kotlin 闭包 21 文件 / 约 2,900 行 | **22 模块 / 2,898 行**（21 上游 + 手工抽的 ParagraphDecoration.kt；Main.kt 199 行不计） | 待改 |
+| I4 | HANDOFF §3、apk2hap/cases/legado/README | Kotlin 闭包 21 文件 / 约 2,900 行 | **22 模块 / 2,898 行**（21 上游 + 手工抽的 ParagraphDecoration.kt；Main.kt 199 行不计） | 待改 |
 | I5 | README 流水线图 ⑥ | 「lint-arkts 隔离副本编译检查」 | 隔离副本是 reachability-probe；lint-arkts 在工程内构建 | 待改 |
 | I6 | README/HANDOFF 环境 | Node ≥ 22 | 实测 **v26.13.0**；未在 22 上验证 | 待改「≥22（当前验证 26）」 |
-| I7 | HANDOFF §2 | 5 个工具「全部实测可用」 | reachability-probe 的旧证据是自测注入，legado 全量结果在 rules/Reviewer | 待分「自测 / legado 实测」 |
-| I8 | cases/legado/README、HANDOFF §8 | 复现步骤看似一键 | replay.ts 依赖仓库外 `.refs` 的 TS 产物 | 已缓解：`stage-case` 复制 + sha256；文档需写这一步 |
+| I7 | HANDOFF §2 | 5 个工具「全部实测可用」 | reachability-probe 的旧证据是自测注入，legado 全量结果在 apk2hap/rules/Reviewer | 待分「自测 / legado 实测」 |
+| I8 | apk2hap/cases/legado/README、HANDOFF §8 | 复现步骤看似一键 | replay.ts 依赖仓库外 `.refs` 的 TS 产物 | 已缓解：`stage-case` 复制 + sha256；文档需写这一步 |
 | I9 | README「下一步优先级」/HANDOFF §5 | adapt-arkts > extract-closure > MCP | 漏了已完成的 port/doctor/explain-errors 等 | ✅ 已改（2026-11-09 收口） |
 | I10 | README 流水线图 ② | extract-closure 无状态标注 | 已实现（可用） | 待改图 |
 | I11 | README 实现状态表 | 「构建 + 签名」 | `build-hap` 只构建 unsigned HAP（Reviewer P2-4 实测产物 unsigned） | 待改措辞 |
@@ -286,8 +286,8 @@ node cli/docs-metrics.ts --case cases/legado --refs /mnt/d/Project/legado-with-M
 
 ---
 
-**给 Lead 的一句话**：18 个入口全部已验收、命令序列可跑；端到端回归、MCP、js-ts 规模化（cases/js-ts-yoga 3,303 行）已完成；剩余是真机阅读流程/性能验证与其它语言。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
+**给 Lead 的一句话**：18 个入口全部已验收、命令序列可跑；端到端回归、MCP、js-ts 规模化（apk2hap/cases/js-ts-yoga 3,303 行）已完成；剩余是真机阅读流程/性能验证与其它语言。文档口径已按 §2.1/§9 统一（尤其 WARN 级与 178=177+1），docs-metrics --check 0 不一致。
 
 ## 11. 待评估候选（2026-11-22）
 
-- 属性级映射（783 条）：来自 HomeTrans(MIT) 的 Compose 属性映射表，尚未评估是否并入 `rules/ui-mapping.json`（本次只登记 4 条候选组件目标与 1 条 AppModalBottomSheet 冲突，见 `rules/ui-mapping.json` 的 `candidateTargets`）。来源 HomeTrans(MIT)。
+- 属性级映射（783 条）：来自 HomeTrans(MIT) 的 Compose 属性映射表，尚未评估是否并入 `apk2hap/rules/ui-mapping.json`（本次只登记 4 条候选组件目标与 1 条 AppModalBottomSheet 冲突，见 `apk2hap/rules/ui-mapping.json` 的 `candidateTargets`）。来源 HomeTrans(MIT)。

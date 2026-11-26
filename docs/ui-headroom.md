@@ -198,14 +198,14 @@ for t in '@Composable' 'Column(' 'Row(' 'Box(' 'Text(' 'Image(' 'Button(' 'LazyC
 for t in 'Canvas(' 'drawBehind' 'drawWithContent' 'pointerInput' 'detectTapGestures' 'animate' 'AnimatedVisibility' 'AndroidView' 'WebView' 'Pager' 'LazyListState'; do echo "$(grep -rho "$t" $U --include='*.kt' | wc -l) $t"; done
 
 # 设备证据（现有）
-node cli/device-test.ts --target <ip:port> --check        # CMM-AL10 / HarmonyOS 7.0.0 / API 26
+node apk2hap/cli/device-test.ts --target <ip:port> --check        # CMM-AL10 / HarmonyOS 7.0.0 / API 26
 # 截图：out/accept/device-shot3.jpeg（298,255 B）；报告 out/accept/device-shot3.json
 # 安装/启动证据：out/accept/legado-install.json、out/accept/device-check3.json
 
 # 原型验收（未来）
-node cli/build-hap.ts --project <harmony-project> --json
-node cli/reachability-probe.ts --project <harmony-project> --sdk ... --hvigor ... --json   # 0 ERROR/0 WARN
-node cli/device-test.ts --target <ip:port> --hap <signed.hap> --install --bundle io.legato.kazusa --ability EntryAbility --screenshot out/ui-proto.jpeg --json
+node apk2hap/cli/build-hap.ts --project <harmony-project> --json
+node apk2hap/cli/reachability-probe.ts --project <harmony-project> --sdk ... --hvigor ... --json   # 0 ERROR/0 WARN
+node apk2hap/cli/device-test.ts --target <ip:port> --hap <signed.hap> --install --bundle io.legato.kazusa --ability EntryAbility --screenshot out/ui-proto.jpeg --json
 ~~~
 
 **证据文件**：out/accept/device-check3.json、out/accept/device-shot3.json、out/accept/legado-install.json、out/accept/device-shot3.jpeg；UI 数字来自本机 grep/wc 与内联 Node 分类（未落脚本）。

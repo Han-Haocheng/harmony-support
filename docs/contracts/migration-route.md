@@ -42,8 +42,8 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 
 | id | title | detect.source 摘要 | detect.apk 摘要 | evidenceLevel / depth | selectable | lastVerified |
 |---|---|---|---|---|---|---|
-| `source-translate` | Android 源码级转写（本工具执行） | 模块 build 含 Android application 插件且 `src/main/AndroidManifest.xml` 存在；加权看平台 import 数（report.md:11） | 不可判：dex 内平台代码不可见，只能靠 cannot-recover 兜底（report.md:11） | self / repo-read | true | 2026-11-21 |
-| `kmp-logic-reuse` | KMP 逻辑层复用（UI 不承诺） | 自有模块含 `kotlin("multiplatform")` 且 `src/commonMain` 存在，且模块在 include 闭包内（report.md:12、:38） | 不可判：KMP 元数据不在 APK 内（report.md:12） | ecosystem / entry-level | true | 2026-11-21 |
+| `source-translate` | Android 源码级转写（本工具执行） | 模块 build 含 Android application 插件且 `apk2hap/src/main/AndroidManifest.xml` 存在；加权看平台 import 数（report.md:11） | 不可判：dex 内平台代码不可见，只能靠 cannot-recover 兜底（report.md:11） | self / repo-read | true | 2026-11-21 |
+| `kmp-logic-reuse` | KMP 逻辑层复用（UI 不承诺） | 自有模块含 `kotlin("multiplatform")` 且 `apk2hap/src/commonMain` 存在，且模块在 include 闭包内（report.md:12、:38） | 不可判：KMP 元数据不在 APK 内（report.md:12） | ecosystem / entry-level | true | 2026-11-21 |
 | `kmp-cmp-reuse` | KMP + Compose Multiplatform（逻辑 + UI） | 同上，另加 `org.jetbrains.compose` 依赖（加分项，非门槛）（report.md:12） | 不可判：同 kmp-logic-reuse | ecosystem / entry-level | **false** | 2026-11-21 |
 | `recompile-flutter` | Flutter 重新编译 | 根 `pubspec.yaml` 含 `sdk: flutter` 依赖（report.md:13） | `lib/**/libflutter.so`（flutter.apk 实测命中） | ecosystem / entry-level | true | 2026-11-21 |
 | `recompile-rn` | React Native 重新编译 | `package.json` 依赖 `react-native` / `expo` / `@react-native-*`（report.md:14） | `assets/index.android.bundle` + `libhermes` / `libreactnativejni.so`（rn.apk 命中） | ecosystem / entry-level | true | 2026-11-21 |
@@ -129,7 +129,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 ### 2.6 运行时注册表选择（--routes，E4）
 
 - `--routes <path>` 允许指定替代注册表（用于验证与实验）；除结构校验与契约绑定校验（id 集合、handoff.exitCode、limits 非空、verify 非空、passCriteria 非空等）外，不做语义校验。
-- 缺省必须读仓库内 `rules/migration-routes.json`；文件缺失时 exit 1（`E_ROUTES_REGISTRY`），不得静默回退到内置表或空表。
+- 缺省必须读仓库内 `apk2hap/rules/migration-routes.json`；文件缺失时 exit 1（`E_ROUTES_REGISTRY`），不得静默回退到内置表或空表。
 - 替代注册表同样受本契约约束：缺字段、错绑定按结构校验失败处理（exit 1），不是 exit 2。
 
 ## 3. 不变约束
@@ -169,7 +169,7 @@ detect 注：判据是「证据收集」，不是「分数门槛」。门槛与�
 5. `arkweb-host` 只复用 web 资产；Rust / 原生核心不可复用（report.md:25 实测 lx-music-rev）。
 6. **路线优先级不是仲裁**：「默认偏 source-translate、kmp 只在强证据下允许」（report.md:45）是判定策略，写在 stack-verdict.md，不在本表；本表只登记路线能力。
 7. `lastVerified` 没有自动续期机制；路线证据会随上游生态变化而失效，当前只能靠人工重测。
-8. **注册表落地文件位置未定**：建议 `rules/migration-routes.json`；本任务只允许新建 docs/contracts/，因此 v1 以本文件 §2.2/§2.3 为准，落地需另开卡。
+8. **注册表落地文件位置未定**：建议 `apk2hap/rules/migration-routes.json`；本任务只允许新建 docs/contracts/，因此 v1 以本文件 §2.2/§2.3 为准，落地需另开卡。
 9. **与 docs/migration-routes.md 的关系已定**：该文件是「路线表」，证据级别取自它的 §4/§8；字段命名以 stack-verdict.md 为准（Lead 裁决 #2：`projectRoute{route,...}`、`moduleRoutes[].route`、`residual.modules|members`），该文件作者负责对齐，本契约不再保留待裁决项；两文件 id 集合必须一致。
 10. **证据只到「条目级」**：gitcode / gitee / npm / 华为文档均为 Lead 提供或搜索摘要，未直连、未跑工具链（docs/migration-routes.md:8、§8）；official/ecosystem 在本契约里不等于「本地可复现」。
 11. **R8 数字来源**：Electron 支持率 1,294 条 / 66 模块 / 998 支持 / 77.1% 来自 out/refs-electron-ohos（api-index.md、api-modules.md、README.md，2026-11-21），条目级复核见 docs/migration-routes.md:168；「22 文件基线」指 legado 闭包 22 文件（docs/case-runner.md:195、docs/tooling-backlog.md:68），本轮未重跑。上述数字不在本注册表字段内，只在本条登记来源。

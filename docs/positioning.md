@@ -23,9 +23,9 @@
 
 每个语言适配器负责「源码 → TypeScript 语义转写 → ArkTS 适配」中的语言相关部分，共享同一套编排与门禁：
 
-- `jvm`：Kotlin/Java（`adapters/jvm.md`，`adapters/languages.json`）
-- `js-ts`：JavaScript/TypeScript（`adapters/languages.json`）
-- 新增语言：在 `adapters/languages.json` 注册扩展名/平台模式/harness 模板，补 harness 与规则；工具名保持 `arkts-*`（语言层），项目名是 `apk2hap`（流程层）。
+- `jvm`：Kotlin/Java（`apk2hap/adapters/jvm.md`，`apk2hap/adapters/languages.json`）
+- `js-ts`：JavaScript/TypeScript（`apk2hap/adapters/languages.json`）
+- 新增语言：在 `apk2hap/adapters/languages.json` 注册扩展名/平台模式/harness 模板，补 harness 与规则；工具名保持 `arkts-*`（语言层），项目名是 `apk2hap`（流程层）。
 
 ## 流水线
 
@@ -37,7 +37,7 @@
   门禁：probe/lint/fidelity/diff 全绿，残留显式 waiver；device 显式启用
 ```
 
-工具入口：`cli/*.ts` 直接跑（Node >= 22，零运行时依赖）；`cli/port.ts` 是固定顺序的编排器；MCP 暴露同一批 CLI。
+工具入口：`apk2hap/cli/*.ts` 直接跑（Node >= 22，零运行时依赖）；`apk2hap/cli/port.ts` 是固定顺序的编排器；MCP 暴露同一批 CLI。
 
 ## 门禁
 
@@ -58,6 +58,6 @@
 
 - **输入边界**：源码需可编译、依赖可替换（Android SDK/Room/OkHttp 等经 adapter 收窄）；不可编译的模块先人工降依赖。
 - **证据边界**：golden 只覆盖 fixture 场景（输入/输出逐项），不证明真实并发/字体度量/设备行为。
-- **语言边界**：ArkTS 严格模式限制（`rules/arkts-restrictions.md`）由 codemod + 人工 residual 处理；不保证跨文件类型语义自动闭合。
+- **语言边界**：ArkTS 严格模式限制（`apk2hap/rules/arkts-restrictions.md`）由 codemod + 人工 residual 处理；不保证跨文件类型语义自动闭合。
 - **性能边界**：适配器/模板降低边界成本，不解决业务逻辑改写与 UI 语义差异。
 - **许可边界**：上游源码不入库；外部证据经 stage + sha256 校验；使用前逐个确认 vendored 库许可证。

@@ -13,7 +13,7 @@
 | `<refs>` | 外部证据根目录，其中包含已 stage 的案例源码 | `ARKTS_PORT_CASE_REFS` |
 | `<sdk>` | OpenHarmony SDK 根目录 | `OHOS_BASE_SDK_HOME` |
 | `<hvigor>` | hvigor 的 `node_modules` 目录 | `HVIGOR_HOME` |
-| `<case>` | `cases/` 下的案例目录 | — |
+| `<case>` | `apk2hap/cases/` 下的案例目录 | — |
 | `<device>:<port>` | 可选设备阶段使用的设备地址 | — |
 
 运行产物写入 `out/` 并被忽略。上游源码绝不会被复制进仓库。
@@ -28,7 +28,7 @@
 
 该表报告的是已提交 harness 的实测结果，不是对上游项目覆盖率的估计。
 
-## 3. `cases/legado` — JVM 全链路
+## 3. `apk2hap/cases/legado` — JVM 全链路
 
 ### 范围与来源
 
@@ -79,7 +79,7 @@ node scripts/acceptance.mjs --refs <refs> --sdk <sdk> --hvigor <hvigor>
 - 转写中存在 52 处 `F32:` 浮点标记，但没有任何合成场景覆盖到它们。真实字体度量仍是未验证的风险。
 - ArkTS 侧仅通过编译与构建验证。不声称渲染与交互等价。
 
-## 4. `cases/js-ts` — 机制验证
+## 4. `apk2hap/cases/js-ts` — 机制验证
 
 ### 范围与来源
 
@@ -119,11 +119,11 @@ runner 通过 `ARKTS_PORT_CASE_REFS` 以及 SDK/hvigor 环境变量读取上游�
 - 可选的 `souce.ts` 扩展未实现。它需要手工规范化 import，并加一个小型 `@vueuse/shared` shim。
 - 不对 UI、设备或性能作任何声称。
 
-## 5. `cases/js-ts-yoga` — 3.3k 行规模
+## 5. `apk2hap/cases/js-ts-yoga` — 3.3k 行规模
 
 ### 范围与来源
 
-本案例迁移 `src/native-ts/yoga-layout/`，这是 Meta 的 yoga flexbox 引擎（MIT）的纯 TypeScript 移植。源码属外部内容，不入库；案例提交的是 stage/run 脚本、harness、golden 与 actual 输出。
+本案例迁移 `apk2hap/src/native-ts/yoga-layout/`，这是 Meta 的 yoga flexbox 引擎（MIT）的纯 TypeScript 移植。源码属外部内容，不入库；案例提交的是 stage/run 脚本、harness、golden 与 actual 输出。
 
 | 项目 | 实测值 |
 |---|---|
@@ -167,7 +167,7 @@ runner 是幂等的：stage 只改写一个 import 说明符（`./enums.js` → 
 
 ## 6. 设备证据
 
-通过 `cli/device-test.ts` 在以下设备上安装、启动并检查了一个已签名 HAP（Huawei AGC 调试 profile）：
+通过 `apk2hap/cli/device-test.ts` 在以下设备上安装、启动并检查了一个已签名 HAP（Huawei AGC 调试 profile）：
 
 | 项目 | 值 |
 |---|---|
@@ -191,7 +191,7 @@ node cli/device-test.ts --target <device>:<port> \
 
 ## 7. 可复现性与许可
 
-- **外部证据是 stage 而来，不是 vendored 入库。** `stage-case.mjs` 复制 legado 的 TypeScript 基线，校验 sha256，并写出确定性的来源文件。`cases/js-ts-yoga/stage.mjs` 在一次 import 改写后，对两个 yoga 文件做同样的事。
+- **外部证据是 stage 而来，不是 vendored 入库。** `stage-case.mjs` 复制 legado 的 TypeScript 基线，校验 sha256，并写出确定性的来源文件。`apk2hap/cases/js-ts-yoga/stage.mjs` 在一次 import 改写后，对两个 yoga 文件做同样的事。
 - **只提交案例产物。** harness、golden/actual JSON、案例 runner 与案例内修复都在仓库中。第三方源码、`out/` 与 parity 工程不在。
 - **许可证随源码走。** legado 转写产物为 GPL 派生，yoga 源码为 MIT；两者均不入库，也不被本仓库重新许可。本仓库自身采用 MIT 许可证，见 [LICENSE](../LICENSE) 与 [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES)。
 - **案例结果有边界。** 保真数字仅适用于已提交的场景。覆盖率、UI 行为与渲染等价明确不在范围内。

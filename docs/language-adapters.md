@@ -4,7 +4,7 @@
 
 > 只分析，不写实现。审计日期：2026-11-10。方法：先查工具链与本地源码，再逐候选读入口/测试/许可，最后映射到现有 js-ts/JVM 流水线。
 > 结论：**dart = NO-GO**（无工具链、0 个本地 Dart 模块）；**c-cpp = CONDITIONAL GO**（工具链齐全，唯一可用上游是 Myai，但缺 LICENSE、需先做小模块验证）。
-> 依赖前置：task-46 的 case manifest 设计（`docs/case-runner.md`）——新语言落地只需新增 `cases/<lang>-<case>/case.json` + runner/stages，不改 `cli/case.ts`。
+> 依赖前置：task-46 的 case manifest 设计（`docs/case-runner.md`）——新语言落地只需新增 `apk2hap/cases/<lang>-<case>/case.json` + runner/stages，不改 `apk2hap/cli/case.ts`。
 
 ## 0. 结论（TL;DR）
 
@@ -57,8 +57,8 @@ find /mnt/d/Project -name pubspec.yaml -not -path '*/build/*' | wc -l   # => 0
 
 | 候选 | 路径 | LOC（实测 `wc -l`） | 依赖 | 测试 | 确定性 |
 |---|---|---|---|---|---|
-| **#1 Stream codec**（推荐先做） | `src/core/stream.cpp` + `include/myai/core/stream.hpp` + `tests/core/stream_test.cpp` | 431 + 134 + 277 = **842** | gtest（测试）；运行时代码仅标准库（`<vector>/<cstdint>` 等） | `StreamTest.*`（实测 5/5 PASS） | **是**：`StreamCodec::encode/decode` 是纯字节协议（`StreamFrame` → bytes → `StreamFrame`），无 I/O、无 RNG |
-| **#2 Graph + learning core** | `src/core/graph.cpp` + `include/myai/core/graph.hpp` + `src/core/learning.cpp`（+ node/type） | 795 + 141 + 585 = **1,521**（另有测试/其它头文件） | gtest；核心为标准库，构建整体还依赖 yaml-cpp/nlohmann-json（其他模块用） | `GraphTest.*`/`EngineTest.*` 等：core 实测 **227/227 PASS**；tool 56/56 PASS | **是**（固定输入/快照下）：候选 3 个 `.cpp` 中 grep random/seed 无命中；若头文件间接使用 RNG，需固定 seed |
+| **#1 Stream codec**（推荐先做） | `apk2hap/src/core/stream.cpp` + `include/myai/core/stream.hpp` + `apk2hap/tests/core/stream_test.cpp` | 431 + 134 + 277 = **842** | gtest（测试）；运行时代码仅标准库（`<vector>/<cstdint>` 等） | `StreamTest.*`（实测 5/5 PASS） | **是**：`StreamCodec::encode/decode` 是纯字节协议（`StreamFrame` → bytes → `StreamFrame`），无 I/O、无 RNG |
+| **#2 Graph + learning core** | `apk2hap/src/core/graph.cpp` + `include/myai/core/graph.hpp` + `apk2hap/src/core/learning.cpp`（+ node/type） | 795 + 141 + 585 = **1,521**（另有测试/其它头文件） | gtest；核心为标准库，构建整体还依赖 yaml-cpp/nlohmann-json（其他模块用） | `GraphTest.*`/`EngineTest.*` 等：core 实测 **227/227 PASS**；tool 56/56 PASS | **是**（固定输入/快照下）：候选 3 个 `.cpp` 中 grep random/seed 无命中；若头文件间接使用 RNG，需固定 seed |
 
 **测试实跑证据**：
 
@@ -83,7 +83,7 @@ $B                                     # [ PASSED ] 227 tests
 
 | 项目 | 语言/规模 | 许可 | 为什么不做 |
 |---|---|---|---|
-| `/mnt/d/Project/Mylib` | C++，include 292 行 + src 65 行 | 无 LICENSE | 个人练习库；无活动测试（`tests/` 空，`.old/mylib_tests` 已归档）；规模不足以验证适配器 |
+| `/mnt/d/Project/Mylib` | C++，include 292 行 + src 65 行 | 无 LICENSE | 个人练习库；无活动测试（`apk2hap/tests/` 空，`.old/mylib_tests` 已归档）；规模不足以验证适配器 |
 | `/mnt/d/Project/netkeeper` | C（`nk-re/harness/probe.c` 等少数文件） | **MIT**（有 LICENSE） | 逆向/网络拨号工具，非纯逻辑模块、无库 API/测试；确定性依赖设备与外部状态 |
 | `/mnt/d/Project/GXFP5130-MateBook-Fingerprint` | C（kernel driver + libfprint driver，272 文件） | **GPL-2.0**（`gxfp5130-linux/LICENSE`） | 硬件驱动/设备 I/O；GPL 传染；无可跑 golden；不满足纯逻辑/许可清晰 |
 | `/mnt/d/Project/LeetcodeTest` | C/C++，99 行 | 无 LICENSE | 玩具练习（LeetCode + 学生管理 demo），无测试/无库边界 |
@@ -98,14 +98,14 @@ $B                                     # [ PASSED ] 227 tests
 
 | 工具 | 现状 | dart 分支（理论） | c-cpp 分支（最小改动） |
 |---|---|---|---|
-| `extract-closure` | jvm（import/package）、js-ts（ESM import） | `import 'package:x/...'`/`import 'src/x.dart'` 图；无 package 补全 | 用 CMake `compile_commands.json` 解析 `-I/-isystem`，按 `#include "x.h"` 建依赖图；系统头/`<...>`/gtest/nlohmann 记 external；TU(`.c/.cpp`) 为 include，头文件为共享节点；entry 建议为 test TU 或示例 `main.cpp`。Myai 已有 `compile_commands.json` 可直接复用 |
+| `extract-closure` | jvm（import/package）、js-ts（ESM import） | `import 'package:x/...'`/`import 'apk2hap/src/x.dart'` 图；无 package 补全 | 用 CMake `compile_commands.json` 解析 `-I/-isystem`，按 `#include "x.h"` 建依赖图；系统头/`<...>`/gtest/nlohmann 记 external；TU(`.c/.cpp`) 为 include，头文件为共享节点；entry 建议为 test TU 或示例 `main.cpp`。Myai 已有 `compile_commands.json` 可直接复用 |
 | `pack-context` | jvm 签名、js-ts export 签名 | 无（不做） | 头文件 API 索引：`class/struct/enum` 与函数签名（可用 clang AST dump 或正则；零 Node 依赖不变，允许 spawn 系统 clang）；附 include 图 + 编译 flags；无 F32 惯例 |
 | `gen-golden` | jvm `kotlinc/kotlin`，js-ts `node` | `dart run harness.dart` 两次比对（理论） | 编译 harness：`clang++ -std=c++17 -I... harness.cpp 目标源文件... -o harness`，跑两次逐字节比较（复用现有 exit 0/1/2/3/4 语义）；链接 vcpkg 库需要 compile_commands 的 flags/库参数（Myai 用 gtest/yaml-cpp/nlohmann） |
 | `verify-fidelity` | ✅ 标量 JSON 比较 | 复用 | 复用（golden/actual 仍是 `[{scenario,results:[{case,value}]}]`） |
 | `replay` | 案例自带（TS/Dart 均可） | Dart 侧无需 replay（golden 即原实现） | 语义转写后由 TS/Node 重放（与 js-ts 相同）；C++ 原实现只用于产 golden |
 | `adapt-arkts` / `diff-gate` | TS→ArkTS | 复用（先转 TS） | 复用（先转 TS） |
 | `lint/reach/build` | ArkTS 工程 | 复用 | 不变 |
-| `case.ts`（task-46 契约） | 未实现 | 新增 `cases/dart-*/case.json`（runner/stages） | 新增 `cases/cpp-*/case.json`；建议 `mode=runner`（case 自带 run 脚本）或 stages 调新分支工具 |
+| `case.ts`（task-46 契约） | 未实现 | 新增 `apk2hap/cases/dart-*/case.json`（runner/stages） | 新增 `apk2hap/cases/cpp-*/case.json`；建议 `mode=runner`（case 自带 run 脚本）或 stages 调新分支工具 |
 | `doctor` | 环境预检 | 可加 dart/flutter 检查 | 可加 clang/cmake/ninja/gtest 检查（可选） |
 
 ### 3.2 golden 怎么跑
@@ -165,7 +165,7 @@ $B                                     # [ PASSED ] 227 tests
 - **不为「支持语言」造样例**：dart 没有本地模块就不装 SDK、不写 demo 当案例。
 - 不做 **GXFP5130 驱动**（GPL-2.0 + 硬件 I/O + 无 golden）；不做 **netkeeper**（MIT 但逆向工具/无库 API）。
 - 不做 **C++ 自动语义转写**：C→TS 由 agent 逐行转写（指针/内存/UB 风险），工具只负责 closure/context/golden/门禁。
-- 不声称「已支持 dart/c-cpp」：在 `adapters/languages.json` 里保持 planned/restricted，直到有真实 case 通过 G1-G4。
+- 不声称「已支持 dart/c-cpp」：在 `apk2hap/adapters/languages.json` 里保持 planned/restricted，直到有真实 case 通过 G1-G4。
 
 ## 6. 复跑命令与证据
 
@@ -195,7 +195,7 @@ find /mnt/d/Project/Mylib/tests -type f           # 空（活动测试缺失）
 
 ## 7. 风险、许可与边界
 
-- **许可**：Myai 无 LICENSE（最高优先级，须作者声明）；GXFP 是 GPL-2.0（传染，排除）；netkeeper MIT 但非模块；Mylib/Leetcode 无许可。外部 GPL 派生内容不得入库（同 `cases/legado` 的 refs 纪律）。
+- **许可**：Myai 无 LICENSE（最高优先级，须作者声明）；GXFP 是 GPL-2.0（传染，排除）；netkeeper MIT 但非模块；Mylib/Leetcode 无许可。外部 GPL 派生内容不得入库（同 `apk2hap/cases/legado` 的 refs 纪律）。
 - **构建可复现性**：Myai 依赖 vcpkg（gtest/yaml-cpp/nlohmann-json）与 CMake preset；CI 需要 vcpkg bootstrap 或 vendored 依赖缓存，成本高于 js-ts（Node 零依赖）。
 - **语义风险**：C++ → TS 的指针/所有权/UB 是真实风险；Stream codec 是纯 POD/枚举，风险最低；Graph/learning 有状态与快照，建议后置。
 - **ArkTS 侧**：与 js-ts 相同——转写后过 adapt-arkts/lint/reach；C++ 的整数宽度（`uint64_t`/位运算）与 Kotlin `Long` 类似，需要 `BigInt`/精确语义检查（写进未来 case 的风险清单）。

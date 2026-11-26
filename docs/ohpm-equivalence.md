@@ -185,7 +185,7 @@ curl -sS -m 20 -o /dev/null -w '%{http_code}\n' 'https://ohpm.openharmony.cn/ohp
 grep -rh '^import .*com.google.gson' /mnt/d/Project/legado-with-MD3/app /mnt/d/Project/legado-with-MD3/modules --include='*.kt' --include='*.java' | wc -l
 ~~~
 
-**证据**：out/ohpm/epublib.har（@ohos/epublib 2.0.5，已解包检查 index.ets/README）、out/ohpm/zxing.har；rules/conversion-share.json（M 口径）；out/manual-reduction/classified-dump.json（M 文件/行）；docs/manual-reduction.md（vendored 杠杆）。
+**证据**：out/ohpm/epublib.har（@ohos/epublib 2.0.5，已解包检查 index.ets/README）、out/ohpm/zxing.har；apk2hap/rules/conversion-share.json（M 口径）；out/manual-reduction/classified-dump.json（M 文件/行）；docs/manual-reduction.md（vendored 杠杆）。
 
 ## 7. 附件：查询记录摘要
 

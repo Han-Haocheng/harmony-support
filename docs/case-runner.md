@@ -2,9 +2,9 @@
 
 [文档索引](README.md)
 
-> **状态：契约已实现（task-49：cli/case.ts + 3 个 case.json + tests/case.test.ts 14/14）。** 本文档保留 task-46 的设计决策与迁移表；实现差异见 task-49 回报。
-> 目标：用统一入口 `cli/case.ts` + 每个 case 一份 `case.json` 清单，把 `cases/legado`、`cases/js-ts`、`cases/js-ts-yoga` 的「怎么跑、跑什么、期望什么」收敛到一处；**断言不复制**——门禁结论仍由现有 CLI / case 自带 run 脚本给出。
-> 现状：`cli/case.ts` 已落盘（task-49）；三个 case 由 `case.json` 统一（见 §4）；§1 的早期三种复跑方式仅作背景。
+> **状态：契约已实现（task-49：apk2hap/cli/case.ts + 3 个 case.json + apk2hap/tests/case.test.ts 14/14）。** 本文档保留 task-46 的设计决策与迁移表；实现差异见 task-49 回报。
+> 目标：用统一入口 `apk2hap/cli/case.ts` + 每个 case 一份 `case.json` 清单，把 `apk2hap/cases/legado`、`apk2hap/cases/js-ts`、`apk2hap/cases/js-ts-yoga` 的「怎么跑、跑什么、期望什么」收敛到一处；**断言不复制**——门禁结论仍由现有 CLI / case 自带 run 脚本给出。
+> 现状：`apk2hap/cli/case.ts` 已落盘（task-49）；三个 case 由 `case.json` 统一（见 §4）；§1 的早期三种复跑方式仅作背景。
 
 ## 0. 结论
 
@@ -12,22 +12,22 @@
 - 建议：**legado = stages**（链路异构、且已有 `acceptance.mjs` 做发布回归）；**js-ts、js-ts-yoga = runner**（两者都已有带 `--stage g1..g4` 的 `run.mjs`）。
 - 不复制断言：`case.json` 只声明「命令、前置、可选性、报告路径」，**不重新实现阈值比较**；stage 的 PASS/FAIL 以被调工具退出码 + 其 JSON 报告为准，case.ts 只做聚合与统一输出。
 - 统一报告 schema 沿用 `port.ts` 的形状（`{stages, pass, counts, requested, stoppedEarly, remaining}`），便于 CI 与 `--json` 消费。
-- 落地顺序：先写 3 份 `case.json`（零代码可评审）→ 实现 stages 模式 → 实现 runner 模式 → 把 `scripts/acceptance.mjs` 保留为 legado 的发布级回归（case.ts 的 runner/stage 调用它，不取代它）。
+- 落地顺序：先写 3 份 `case.json`（零代码可评审）→ 实现 stages 模式 → 实现 runner 模式 → 把 `apk2hap/scripts/acceptance.mjs` 保留为 legado 的发布级回归（case.ts 的 runner/stage 调用它，不取代它）。
 
 ## 1. 现状盘点（可复跑）
 
 | 入口 | 当前能力 | 关键参数/输出 |
 |---|---|---|
-| `cases/legado` | 无 `run.mjs`；`stage-case.mjs` 备外部证据 → `replay.ts` 重放 → `verify-fidelity`；ArkTS 侧由 `acceptance.mjs` 覆盖 | golden 38,826 B / 62 页；closure 22 模块 / 2,898 行；adapt 汇总 43/41/9/9/7；probe 口径 45 模块 / 9 诊断（8 硬 + 1 WARN）或参考 0 |
-| `cases/js-ts` | `run.mjs --stage all 或 g1..g4 [--json] [--update] [--sdk] [--hvigor]` | G1 2 scenarios / 7 items、golden 297 B sha `088634ad…`；G2 7/7、2/2；G3 verbatim 46 模块 / 1 ERROR → 修复 0/0；G4 changes 0、diff 0 |
-| `cases/js-ts-yoga` | `run.mjs --stage all 或 g1..g4 [--json] [--update] [--restage] [--no-fix] [--g3-record] [--sdk] [--hvigor]` | G1 4 scenarios / 44 items、golden 1,662 B sha `5a6d67ac…`；G2 44/44、4/4；G3 136→0（47 模块）；G4 residual 19、diff 0 |
-| `scripts/acceptance.mjs` | legado 发布级回归，阶段 `stage/golden/replay/adapt/arkts-gate` | `--refs/--sdk/--hvigor/--out/--json/--skip-build/--keep`；`<out>/acceptance.json`；exit 0 = 全 PASS（SKIP 不算失败）/1 FAIL/2 用法 |
-| `cli/port.ts` | ArkTS 工程阶段机：`analyze/adapt/diff/fidelity/lint/reach/build[/device]` | 报告 `out/port-report.json` = `{stages[{name,status,exitCode,durationMs,summary,logPath,metrics}], pass, counts{pass,warn,fail,skip}, requested, stoppedEarly, remaining}`；exit 0 = 无 FAIL 且无 SKIP；1 = 任一 FAIL/SKIP；2 = 用法 |
-| `scripts/stage-case.mjs` | legado 外部证据 staging + sha256 校验 | `--refs/--case/--dest/--check/--json`；JSON `{ok,files,loc,dest,source,mismatches[]}`；exit 0/1/2 |
+| `apk2hap/cases/legado` | 无 `run.mjs`；`stage-case.mjs` 备外部证据 → `replay.ts` 重放 → `verify-fidelity`；ArkTS 侧由 `acceptance.mjs` 覆盖 | golden 38,826 B / 62 页；closure 22 模块 / 2,898 行；adapt 汇总 43/41/9/9/7；probe 口径 45 模块 / 9 诊断（8 硬 + 1 WARN）或参考 0 |
+| `apk2hap/cases/js-ts` | `run.mjs --stage all 或 g1..g4 [--json] [--update] [--sdk] [--hvigor]` | G1 2 scenarios / 7 items、golden 297 B sha `088634ad…`；G2 7/7、2/2；G3 verbatim 46 模块 / 1 ERROR → 修复 0/0；G4 changes 0、diff 0 |
+| `apk2hap/cases/js-ts-yoga` | `run.mjs --stage all 或 g1..g4 [--json] [--update] [--restage] [--no-fix] [--g3-record] [--sdk] [--hvigor]` | G1 4 scenarios / 44 items、golden 1,662 B sha `5a6d67ac…`；G2 44/44、4/4；G3 136→0（47 模块）；G4 residual 19、diff 0 |
+| `apk2hap/scripts/acceptance.mjs` | legado 发布级回归，阶段 `stage/golden/replay/adapt/arkts-gate` | `--refs/--sdk/--hvigor/--out/--json/--skip-build/--keep`；`<out>/acceptance.json`；exit 0 = 全 PASS（SKIP 不算失败）/1 FAIL/2 用法 |
+| `apk2hap/cli/port.ts` | ArkTS 工程阶段机：`analyze/adapt/diff/fidelity/lint/reach/build[/device]` | 报告 `out/port-report.json` = `{stages[{name,status,exitCode,durationMs,summary,logPath,metrics}], pass, counts{pass,warn,fail,skip}, requested, stoppedEarly, remaining}`；exit 0 = 无 FAIL 且无 SKIP；1 = 任一 FAIL/SKIP；2 = 用法 |
+| `apk2hap/scripts/stage-case.mjs` | legado 外部证据 staging + sha256 校验 | `--refs/--case/--dest/--check/--json`；JSON `{ok,files,loc,dest,source,mismatches[]}`；exit 0/1/2 |
 
 > 结论：三个 case 已各自能跑；缺的是**统一入口 + 统一报告 + 统一前置/SKIP 语义**，不是再写一套门禁。
 
-## 2. `cli/case.ts` CLI 契约
+## 2. `apk2hap/cli/case.ts` CLI 契约
 
 ```bash
 node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
@@ -38,7 +38,7 @@ node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
 
 | 参数 | 语义 |
 |---|---|
-| `--case <id 或 dir>` | case id（如 `js-ts`）或目录（`cases/legado`）；按 `cases/<id>/case.json` 发现清单 |
+| `--case <id 或 dir>` | case id（如 `js-ts`）或目录（`apk2hap/cases/legado`）；按 `apk2hap/cases/<id>/case.json` 发现清单 |
 | `--stage <list>` | 默认 `all`；按清单顺序执行子集；名字大小写不敏感，未知 stage → exit 2 |
 | `--list` | 列出发现到的 case（id / mode / stages / 是否就绪），不执行；可配 `--json` |
 | `--json` | stdout 只输出统一报告 JSON（与 `--report` 内容一致）；日志仍落盘 |
@@ -67,7 +67,7 @@ node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
 - FAIL（命令非 0 且非声明为 SKIP 的退出码）永远 exit 1；`--continue` 只影响是否继续执行。
 - 每个 SKIP 必须在报告里带 `reason`（缺什么、怎么补）。
 
-## 3. `case.json` schema（JSON，放在 `cases/<id>/case.json`）
+## 3. `case.json` schema（JSON，放在 `apk2hap/cases/<id>/case.json`）
 
 ```json
 {
@@ -180,7 +180,7 @@ stages 模式的清单片段（`mode=stages`）：
 
 | case | 建议模式 | 委托目标 | 参数映射 |
 |---|---|---|---|
-| `legado` | **stages**（+ 可选 acceptance runner-stage） | 新清单 `cases/legado/case.json`；stage：`stage→replay→fidelity→adapt(可选)→diff(可选)→acceptance(可选)` | `--refs` → 占位符；`--sdk/--hvigor` → acceptance/port；`--update` 不支持（exit 2） |
+| `legado` | **stages**（+ 可选 acceptance runner-stage） | 新清单 `apk2hap/cases/legado/case.json`；stage：`stage→replay→fidelity→adapt(可选)→diff(可选)→acceptance(可选)` | `--refs` → 占位符；`--sdk/--hvigor` → acceptance/port；`--update` 不支持（exit 2） |
 | `js-ts` | **runner** | `node cases/js-ts/run.mjs` | `--stage g1,g2` ↔ `--stage g1 --stage g2`（或 all）；`--update`/passthrough 透传；evidence `out/js-ts/evidence.json` |
 | `js-ts-yoga` | **runner** | `node cases/js-ts-yoga/run.mjs` | 同上 + `--no-fix`/`--g3-record`/`--restage` 走 `--case-arg`；evidence `out/js-ts-yoga/evidence.json` |
 
@@ -193,10 +193,10 @@ stages 模式的清单片段（`mode=stages`）：
 | stage | 命令（相对仓库根） | 断言（工具退出码） | 期望数字（人读/证据） |
 |---|---|---|---|
 | `stage` | `node scripts/stage-case.mjs --refs ${refs} --case cases/legado --json` | exit 0 | 22 文件 / 4,925 行；`mismatches=[]` |
-| `golden`（可选） | `node cli/gen-golden.ts --lang jvm --src ${refs}/pag-exp/src --main ${refs}/pag-exp/src/Main.kt --out out/case/legado/golden --json` | exit 0 且 golden sha256 = `cases/legado/golden.json` | sha `6bd4d649…`；62 页 |
+| `golden`（可选） | `node cli/gen-golden.ts --lang jvm --src ${refs}/pag-exp/src --main ${refs}/pag-exp/src/Main.kt --out out/case/legado/golden --json` | exit 0 且 golden sha256 = `apk2hap/cases/legado/golden.json` | sha `6bd4d649…`；62 页 |
 | `replay` | `node cases/legado/replay.ts > out/case/legado/actual.json` | exit 0 | actual sha `a435fbf0…`（与提交一致） |
 | `fidelity` | `node cli/verify-fidelity.ts --golden cases/legado/golden.json --actual out/case/legado/actual.json --json` | exit 0（100%） | 62/62 页；16/16 场景 |
-| `adapt`（可选） | `node cli/adapt-arkts.ts --src ${refs}/arkts-adapt-baseline --out out/case/legado/ets --ets --json` | exit 0（`--allow-residuals` 不开） | acceptance 断言 summary 43/41/9/9/7；cases/legado README：43 Options + 41 Patch + 9 as const + 9 对改名；残 8 硬（4 人工点）→ 0 |
+| `adapt`（可选） | `node cli/adapt-arkts.ts --src ${refs}/arkts-adapt-baseline --out out/case/legado/ets --ets --json` | exit 0（`--allow-residuals` 不开） | acceptance 断言 summary 43/41/9/9/7；apk2hap/cases/legado README：43 Options + 41 Patch + 9 as const + 9 对改名；残 8 硬（4 人工点）→ 0 |
 | `diff`（可选） | `node cli/diff-gate.ts --before ${refs}/arkts-adapt-baseline --after out/case/legado/ets --json` | exit 0 | needs-review 0 |
 | `acceptance`（可选，发布） | `node scripts/acceptance.mjs --refs ${refs} --json` | exit 0（`--skip-build` 时 arkts-gate SKIP；SKIP 不算失败） | stage 22/4,925；golden sha；replay 62/62；adapt 43/41/9/9/7；arkts-gate 45/9 或 0 |
 
@@ -228,11 +228,11 @@ stages 模式的清单片段（`mode=stages`）：
 
 | 工具 | 职责 | 与 case.ts 的关系 |
 |---|---|---|
-| `cli/port.ts` | 对**一个 ArkTS 工程**跑 analyze/adapt/diff/fidelity/lint/reach/build/device | case.ts 可在 stages 模式下把 port 当 stage（legado 的 ArkTS 侧）；case.ts 不重新实现 port 的阶段逻辑 |
-| `scripts/acceptance.mjs` | legado **发布级**硬断言（精确 sha/计数/构建） | legado 的可选 `acceptance` stage（runner-stage）；case.ts 只转发退出码与 `acceptance.json`，不复制其断言 |
-| `scripts/stage-case.mjs` | legado 外部证据 staging/校验 | legado 的 `stage` stage；case.ts 只传 `--refs/--case` |
+| `apk2hap/cli/port.ts` | 对**一个 ArkTS 工程**跑 analyze/adapt/diff/fidelity/lint/reach/build/device | case.ts 可在 stages 模式下把 port 当 stage（legado 的 ArkTS 侧）；case.ts 不重新实现 port 的阶段逻辑 |
+| `apk2hap/scripts/acceptance.mjs` | legado **发布级**硬断言（精确 sha/计数/构建） | legado 的可选 `acceptance` stage（runner-stage）；case.ts 只转发退出码与 `acceptance.json`，不复制其断言 |
+| `apk2hap/scripts/stage-case.mjs` | legado 外部证据 staging/校验 | legado 的 `stage` stage；case.ts 只传 `--refs/--case` |
 | 各 case `run.mjs` | case 自己的 G1-G4 断言与证据 JSON | runner 模式的唯一委托目标；case.ts 只做参数/报告归一化 |
-| `cli/doctor.ts` | 环境预检 | 可选公共 stage（清单按需加，不在 case.ts 内隐式插入） |
+| `apk2hap/cli/doctor.ts` | 环境预检 | 可选公共 stage（清单按需加，不在 case.ts 内隐式插入） |
 
 **不越界规则**：case.ts 不包含任何「100%/0 ERROR/needs-review=0」的判断代码；出现新阈值时改对应 run.mjs/工具，而不是改 case.ts。
 
@@ -270,7 +270,7 @@ stages 模式的清单片段（`mode=stages`）：
 
 ## 8. 测试计划（不写实现，验收清单）
 
-1. **fixture manifest + fake CLI**（放 `tests/fixtures/case-runner/`）：
+1. **fixture manifest + fake CLI**（放 `apk2hap/tests/fixtures/case-runner/`）：
    - `manifest-stages.json`：3 stages，其中 1 个 `optional`；`fake-cli.mjs` 按参数返回 exit 0/1/3 与 JSON 报告。
    - `manifest-runner.json` + `fake-run.mjs`：输出 `{case,pass,gates:[{gate,status,detail}]}`，含 PASS/FAIL/INFO 三种。
    - 用例：清单解析/校验失败 exit 2；`--list` 输出稳定；stage 顺序与子集；FAIL 即停（remaining 正确）；`--continue` 继续；optional SKIP → exit 0；非 optional SKIP → exit 3；未知 case/stage → exit 2；`--update` 不支持 → exit 2；报告 schema 快照（无时间戳/绝对路径）。
@@ -290,13 +290,13 @@ stages 模式的清单片段（`mode=stages`）：
 | **legado 复杂链** | 外部 GPL 证据、stage-case、acceptance、port 多处交叉 | legado 固定 stages 顺序；默认只跑 stage/replay/fidelity；acceptance 作为发布可选 stage；refs 只传路径不落库 |
 | **跨平台路径** | Windows 反斜杠、`file://`、node 路径不一致 | 清单 argv 用数组不拼 shell；路径占位符统一 `/`；Node 用 `process.execPath`；不在清单里写 shell 重定向（用 `stdoutFile`） |
 | **耗时/超时** | probe/build/acceptance 数十秒到数分钟 | `--timeout` 单 stage；CI 分标签（g1/g2 快、g3/build 慢）；默认 all 时打日志路径 |
-| **清单发现** | `cases/*/case.json` 缺失/非法导致 CI 半跑 | `--list` 显式报告 invalid；缺清单的 case 不参与 all；未知版本 exit 2 |
-| **update 误用** | 开发时 `--update` 把坏 golden 同步进仓库 | 仅在 runner 支持时透传；`--update` 后提示「已写 cases/…，需 git diff 复核」；CI 禁止 `--update` |
+| **清单发现** | `apk2hap/cases/*/case.json` 缺失/非法导致 CI 半跑 | `--list` 显式报告 invalid；缺清单的 case 不参与 all；未知版本 exit 2 |
+| **update 误用** | 开发时 `--update` 把坏 golden 同步进仓库 | 仅在 runner 支持时透传；`--update` 后提示「已写 apk2hap/cases/…，需 git diff 复核」；CI 禁止 `--update` |
 
 ## 10. 落地步骤（建议）
 
-1. Phase 0：写 `cases/legado/case.json`、`cases/js-ts/case.json`、`cases/js-ts-yoga/case.json`（零代码，评审契约）。
-2. Phase 1：实现 `cli/case.ts` stages 模式 + `--list` + 报告（先让 legado 跑通 stage/replay/fidelity）。
+1. Phase 0：写 `apk2hap/cases/legado/case.json`、`apk2hap/cases/js-ts/case.json`、`apk2hap/cases/js-ts-yoga/case.json`（零代码，评审契约）。
+2. Phase 1：实现 `apk2hap/cli/case.ts` stages 模式 + `--list` + 报告（先让 legado 跑通 stage/replay/fidelity）。
 3. Phase 2：实现 runner 模式（js-ts、js-ts-yoga），统一参数映射与报告归一化。
 4. Phase 3：CI 接入 `node cli/case.ts --case all --json`（或逐 case）；`acceptance.mjs` 保留为 legado 发布回归，由 case 的 `acceptance` stage 调用。
-5. 新语言（task-48）：新 case 只需 `case.json` + 一个 `run.mjs`（或复用 stages 清单），无需改 `cli/case.ts`。
+5. 新语言（task-48）：新 case 只需 `case.json` + 一个 `run.mjs`（或复用 stages 清单），无需改 `apk2hap/cli/case.ts`。

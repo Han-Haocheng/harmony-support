@@ -2,7 +2,7 @@
 
 契约版本: 1
 
-> 2026-11-21（Lead 裁决 R2/R6：双解规则、6 收窄为「无任何可执行部分」、优先级 2>1>5>0>6）。依据：本仓库既有 CLI 的退出码实测（src/、cli/、docs/）。本契约只定义判定/路由入口的退出码。
+> 2026-11-21（Lead 裁决 R2/R6：双解规则、6 收窄为「无任何可执行部分」、优先级 2>1>5>0>6）。依据：本仓库既有 CLI 的退出码实测（apk2hap/src/、apk2hap/cli/、docs/）。本契约只定义判定/路由入口的退出码。
 
 ## 1. 契约目的
 
@@ -28,15 +28,15 @@
 
 | 码 | 占用者 | 代码证据 | 文档证据 | 该码的实际语义 |
 |---|---|---|---|---|
-| 3 | adapt-arkts | `src/adapters/adapt-arkts.ts:69`（`const EXIT_RESIDUAL = 3`），返回点 `src/adapters/adapt-arkts.ts:2116` | docs/architecture.zh-CN.md:67；docs/tools.zh-CN.md:35 | 残留未清零 |
-| 3 | gen-golden | `src/golden/gen-golden.ts:30`（`const EXIT_UNSTABLE = 3`），映射 `src/golden/gen-golden.ts:882-887` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19 | 两次输出不稳定 |
-| 4 | gen-golden | `src/golden/gen-golden.ts:31`（`const EXIT_HARNESS = 4`），分支 `src/golden/gen-golden.ts:945`、`:1281` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19、:28 | 缺 harness（已复制骨架） |
-| 3 | diff-gate | `src/arkts/diff-gate.ts:59`（`const EXIT_NEEDS_REVIEW = 3`），返回 `src/arkts/diff-gate.ts:941` | docs/tools.zh-CN.md:38 | 存在 needs-review 警告 |
-| 3 | case | `src/orchestration/case.ts:32`（`const EXIT_NOT_READY = 3`），聚合 `src/orchestration/case.ts:853` | docs/tools.zh-CN.md:52 | 无 FAIL 但必需 stage 因外部前置 SKIP |
+| 3 | adapt-arkts | `apk2hap/src/adapters/adapt-arkts.ts:69`（`const EXIT_RESIDUAL = 3`），返回点 `apk2hap/src/adapters/adapt-arkts.ts:2116` | docs/architecture.zh-CN.md:67；docs/tools.zh-CN.md:35 | 残留未清零 |
+| 3 | gen-golden | `apk2hap/src/golden/gen-golden.ts:30`（`const EXIT_UNSTABLE = 3`），映射 `apk2hap/src/golden/gen-golden.ts:882-887` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19 | 两次输出不稳定 |
+| 4 | gen-golden | `apk2hap/src/golden/gen-golden.ts:31`（`const EXIT_HARNESS = 4`），分支 `apk2hap/src/golden/gen-golden.ts:945`、`:1281` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19、:28 | 缺 harness（已复制骨架） |
+| 3 | diff-gate | `apk2hap/src/arkts/diff-gate.ts:59`（`const EXIT_NEEDS_REVIEW = 3`），返回 `apk2hap/src/arkts/diff-gate.ts:941` | docs/tools.zh-CN.md:38 | 存在 needs-review 警告 |
+| 3 | case | `apk2hap/src/orchestration/case.ts:32`（`const EXIT_NOT_READY = 3`），聚合 `apk2hap/src/orchestration/case.ts:853` | docs/tools.zh-CN.md:52 | 无 FAIL 但必需 stage 因外部前置 SKIP |
 
 通用约定：`0` 成功、`1` 检查失败或执行错误、`2` 用法错误或缺前置、**`3/4` 表示工具特定结果**（docs/architecture.zh-CN.md:129）。
 
-复用会造成的具体错误：`port` 把子工具的 3 当 WARN 继续跑（docs/tools.zh-CN.md:64）；`case` 已把 3 绑定为 `EXIT_NOT_READY`（`src/orchestration/case.ts:32`）；`4` 全仓只有 gen-golden 的「缺 harness」一种语义。结论：**本入口永远不得返回 3 或 4**。
+复用会造成的具体错误：`port` 把子工具的 3 当 WARN 继续跑（docs/tools.zh-CN.md:64）；`case` 已把 3 绑定为 `EXIT_NOT_READY`（`apk2hap/src/orchestration/case.ts:32`）；`4` 全仓只有 gen-golden 的「缺 harness」一种语义。结论：**本入口永远不得返回 3 或 4**。
 
 ### 2.3 判定结果 → 退出码
 

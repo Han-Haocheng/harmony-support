@@ -56,7 +56,7 @@ These steps run once per module, before the orchestrated gate sequence.
 | 8 | `build` | `build-hap` on `--project` | `BUILD SUCCESSFUL` | `SKIP` without SDK or hvigor |
 | 9 | `device` | `device-test` | Requested steps succeed; check-only unless a signed HAP is supplied | Opt-in only: absent `--device` leaves the stage out |
 
-For `fidelity`, actual data is selected in this order: `--actual`, then a replay through `cases/<case>/replay.ts`, then `<case>/actual.json`. After a `lint` or `reach` failure, `port` automatically runs `explain-errors` and adds a compact diagnostic to the stage summary. That diagnostic does not change the gate result.
+For `fidelity`, actual data is selected in this order: `--actual`, then a replay through `apk2hap/cases/<case>/replay.ts`, then `<case>/actual.json`. After a `lint` or `reach` failure, `port` automatically runs `explain-errors` and adds a compact diagnostic to the stage summary. That diagnostic does not change the gate result.
 
 ## 4. Fail-closed contract
 
@@ -130,7 +130,7 @@ Exit codes follow the same convention across CLIs: 0 for success, 1 for a failed
 
 ## 8. Language adapter boundary
 
-The stage machine is language-agnostic. Language differences live in `adapters/` and `adapters/languages.json`, which provide three hooks:
+The stage machine is language-agnostic. Language differences live in `apk2hap/adapters/` and `apk2hap/adapters/languages.json`, which provide three hooks:
 
 1. coupling patterns that classify platform-bound files;
 2. a golden runner (compiler and runtime invocation);
@@ -146,14 +146,14 @@ Adding a language means filling those hooks, not editing the gate sequence. The 
 
 | Path | Role |
 |---|---|
-| `cli/` | Deterministic entrypoints shared by humans, CI, and MCP |
-| `adapters/` | Language contracts and coupling rules |
-| `rules/` | ArkTS restrictions, pitfalls, API mapping, conversion-share and UI mapping rules |
-| `skills/apk2hap/` | Fixed operating procedure for agents |
-| `cases/` | Reproducible harnesses, goldens, actuals, and case scripts |
-| `scripts/` | External evidence staging and end-to-end acceptance |
-| `templates/` | Harness scaffolds for each language |
-| `tests/` | Node test suite for the CLIs and gates |
+| `apk2hap/cli/` | Deterministic entrypoints shared by humans, CI, and MCP |
+| `apk2hap/adapters/` | Language contracts and coupling rules |
+| `apk2hap/rules/` | ArkTS restrictions, pitfalls, API mapping, conversion-share and UI mapping rules |
+| `apk2hap/skills/apk2hap/` | Fixed operating procedure for agents |
+| `apk2hap/cases/` | Reproducible harnesses, goldens, actuals, and case scripts |
+| `apk2hap/scripts/` | External evidence staging and end-to-end acceptance |
+| `apk2hap/templates/` | Harness scaffolds for each language |
+| `apk2hap/tests/` | Node test suite for the CLIs and gates |
 | `docs/` | Architecture, tool reference, case evidence, and internal analyses |
 
 ## 10. Limits and threats to validity
