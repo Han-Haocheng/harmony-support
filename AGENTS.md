@@ -47,6 +47,7 @@
 | `release` | release | 占位（未定义发布基线标记，保持关闭） | 发布门禁预留 |
 | `tests-fast` | manual | `node apk2hap-cli/scripts/tests-fast.mjs --run` | 作用域测试，**仅内循环**：命中 fixtures/cases/templates/scripts/bin/package.json 自动升级全量；不构成「已验」 |
 | `semantic-scan` | manual | `node apk2hap-cli/scripts/semantic-scan.mjs --root … --json` | 上游风险调用点清单（6 类），审计用，不进提交判据 |
+| `pack-install` | manual | `node apk2hap-cli/scripts/pack-install-check.mjs` | 安装形态自检：pack → 装临时前缀 → 断言 `--list` 条目与源码树一致、三个 `--help` rc=0、描述不退化、真实 case 两阶段 PASS、产物与日志落 cwd、安装目录不被写脏 |
 
 常用命令：
 
