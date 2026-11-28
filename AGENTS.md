@@ -25,7 +25,7 @@
 
 ## 3 台账分层
 
-台账只留本地（已 gitignore），读写入口只有两个：`flow` CLI（`node /mnt/d/Project/project-flow/bin/flow.mjs …`）与 agent 工具的 `flow_*`。
+台账只留本地（已 gitignore），读写入口只有两个：`flow` CLI（`node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs …`）与 agent 工具的 `flow_*`。
 **不要手写台账 JSON。**
 
 | 台账 | 位置 | 管什么 |
@@ -39,20 +39,22 @@
 
 | id | 阶段 | 跑什么 | 作用 |
 |---|---|---|---|
-| `precommit` | commit | `git diff --cached --check` + `flow check decisions` / `task archive` / `check description` / 卡片格式 | 空白字符、阻塞决策、任务归档、描述漂移 |
+| `precommit` | commit | `git diff --cached --check` + `flow check decisions` / `task archive` / `check description` / 卡片格式 + `self-check`（假绿自检）+ `float-contract` 表新鲜度 | 空白字符、阻塞决策、任务归档、描述漂移、两类假绿 |
 | `tests` | commit | `npm test --workspaces --if-present` | 三个包的测试全绿 |
 | `staged-files` | commit | `flow check staged --allow …` | 暂存区只能落在白名单顶层路径（`docs`、`scripts`、`projects.json`、三包、根级管理文件） |
 | `projects-sync` | commit | `node scripts/check-projects.mjs` | 登记 ↔ git 索引/忽略规则 ↔ `docs/projects.md` 三方一致 |
 | `session-open` | manual | 会话心跳检查 | 开工前确认会话在岗 |
 | `release` | release | 占位（未定义发布基线标记，保持关闭） | 发布门禁预留 |
+| `tests-fast` | manual | `node apk2hap-cli/scripts/tests-fast.mjs --run` | 作用域测试，**仅内循环**：命中 fixtures/cases/templates/scripts/bin/package.json 自动升级全量；不构成「已验」 |
+| `semantic-scan` | manual | `node apk2hap-cli/scripts/semantic-scan.mjs --root … --json` | 上游风险调用点清单（6 类），审计用，不进提交判据 |
 
 常用命令：
 
 ```bash
-node /mnt/d/Project/project-flow/bin/flow.mjs gate run precommit
-node /mnt/d/Project/project-flow/bin/flow.mjs gate run tests
-node /mnt/d/Project/project-flow/bin/flow.mjs gate run projects-sync
-node /mnt/d/Project/project-flow/bin/flow.mjs status --json | head -5
+node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs gate run precommit
+node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs gate run tests
+node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs gate run projects-sync
+node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs status --json | head -5
 ```
 
 自检脚本：
