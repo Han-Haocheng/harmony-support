@@ -80,6 +80,9 @@ node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
 | `--cases-dir <dir>` | 覆盖语料根；`case --list --cases-dir <dir> --json` 可列外部语料，条目带 `dir` 绝对路径 |
 | `--version` | 两行：`apk2hap-cli <ver> (<路径>)` + `build <gitSha>`（源码树直跑为 `build source（未构建）`；构建时工作树有改动会附「（工作树有改动）」） |
 
+| stage argv 内 `cases/`` 前缀的相对项 | 按 `<casesDir>/<rest>`` → `<codeRoot>/<item>`` 取第一个存在者（`casesDir`` = `--cases-dir``/`$APK2HAP_CASES_DIR``，否则 `dirname(caseDir)``）；都不存在 → 该 stage FAIL（`exitCode:null``，不 spawn），日志列 cwd / --case 目录 / casesDir / codeRoot 四候选 |
+| `--version`` / 环境错误 | `APK2HAP_CODE_ROOT`` 等配置错误 → stderr 一行完整原因（含「已尝试」清单）+ **exit 2**，不再 rc=1 空输出 |
+| FAIL 摘要 | summary 追加「stderr 末 3 行」与「日志绝对路径」，总长 ≤200，超长先截 stderr 再截路径 |
 产物与日志基准：**只读数据**（rules/templates/cases/adapters/skills）随代码包；**运行产物与日志**落调用者 cwd（stages 与 runner 两种模式一致）。
 ## 3. `case.json` schema（JSON，放在 `apk2hap-cli/cases/<id>/case.json`）
 
