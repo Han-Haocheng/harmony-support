@@ -38,7 +38,7 @@ node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
 
 | 参数 | 语义 |
 |---|---|
-| `--case <id 或 dir>` | case id（如 `js-ts`）或目录（`apk2hap-cli/cases/legado`）；按 `apk2hap-cli/cases/<id>/case.json` 发现清单 |
+| `--case <id 或 dir>` | case id 或目录。解析顺序：**绝对路径 → `--cases-dir`/`$APK2HAP_CASES_DIR` → `<cwd>/cases/<v>` → `<cwd>/<v>` → 工具自带 `codeRoot/cases/<v>`**；命中最后一项时 stderr 明示并报 `casesSource="codeRoot"` |
 | `--stage <list>` | 默认 `all`；按清单顺序执行子集；名字大小写不敏感，未知 stage → exit 2 |
 | `--list` | 列出发现到的 case（id / mode / stages / 是否就绪），不执行；可配 `--json` |
 | `--json` | stdout 只输出统一报告 JSON（与 `--report` 内容一致）；日志仍落盘 |
@@ -67,6 +67,20 @@ node cli/case.ts --case <id|dir> [--stage all|<name>[,<name>...]]
 - FAIL（命令非 0 且非声明为 SKIP 的退出码）永远 exit 1；`--continue` 只影响是否继续执行。
 - 每个 SKIP 必须在报告里带 `reason`（缺什么、怎么补）。
 
+### 2.1 语料来源与版本（2026-11-28 起）
+
+外部工程用自家语料时，不必再造「假 code root」；`case.json` 里形如 `cases/<id>/…` 的路径按**命中语料根**解析。
+
+| 项 | 契约 |
+|---|---|
+| `--case` 解析顺序 | 绝对路径 → `--cases-dir`/`APK2HAP_CASES_DIR` → `<cwd>/cases/<v>` → `<cwd>/<v>` → 工具自带 `codeRoot/cases/<v>` |
+| 报告字段 | `--json` 顶层新增 `casesSource`（`explicit|cases-dir|cwd|codeRoot`）与 `caseDir`（绝对路径）——**门禁应断言 `casesSource` 不是 `codeRoot`**，否则可能在跑工具自带同名 case |
+| 兜底提示 | 命中 `codeRoot` 时 stderr 打一行「工具自带语料 + 实际路径」；不会静默换源 |
+| 未知 case | 报错列出**全部**尝试过的候选路径（按上面的顺序），并提示 `--list` / `--cases-dir` |
+| `--cases-dir <dir>` | 覆盖语料根；`case --list --cases-dir <dir> --json` 可列外部语料，条目带 `dir` 绝对路径 |
+| `--version` | 两行：`apk2hap-cli <ver> (<路径>)` + `build <gitSha>`（源码树直跑为 `build source（未构建）`；构建时工作树有改动会附「（工作树有改动）」） |
+
+产物与日志基准：**只读数据**（rules/templates/cases/adapters/skills）随代码包；**运行产物与日志**落调用者 cwd（stages 与 runner 两种模式一致）。
 ## 3. `case.json` schema（JSON，放在 `apk2hap-cli/cases/<id>/case.json`）
 
 ```json
