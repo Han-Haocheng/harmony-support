@@ -26,17 +26,19 @@
 
 ### 2.2 为什么不能复用 3/4（占用证据）
 
+每个退出码常量只有一处定义：`apk2hap-cli/src/exit-codes.ts`（单一真源、零副作用）。下表「代码证据」只登记常量名与退出码落点；落点的 `文件:行` 仅供参考，以符号（常量名）为准。
+
 | 码 | 占用者 | 代码证据 | 文档证据 | 该码的实际语义 |
 |---|---|---|---|---|
-| 3 | adapt-arkts | `apk2hap-cli/src/adapters/adapt-arkts.ts:69`（`const EXIT_RESIDUAL = 3`），返回点 `apk2hap-cli/src/adapters/adapt-arkts.ts:2116` | docs/architecture.zh-CN.md:67；docs/tools.zh-CN.md:35 | 残留未清零 |
-| 3 | gen-golden | `apk2hap-cli/src/golden/gen-golden.ts:30`（`const EXIT_UNSTABLE = 3`），映射 `apk2hap-cli/src/golden/gen-golden.ts:882-887` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19 | 两次输出不稳定 |
-| 4 | gen-golden | `apk2hap-cli/src/golden/gen-golden.ts:31`（`const EXIT_HARNESS = 4`），分支 `apk2hap-cli/src/golden/gen-golden.ts:945`、`:1281` | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19、:28 | 缺 harness（已复制骨架） |
-| 3 | diff-gate | `apk2hap-cli/src/arkts/diff-gate.ts:59`（`const EXIT_NEEDS_REVIEW = 3`），返回 `apk2hap-cli/src/arkts/diff-gate.ts:941` | docs/tools.zh-CN.md:38 | 存在 needs-review 警告 |
-| 3 | case | `apk2hap-cli/src/orchestration/case.ts:32`（`const EXIT_NOT_READY = 3`），聚合 `apk2hap-cli/src/orchestration/case.ts:853` | docs/tools.zh-CN.md:52 | 无 FAIL 但必需 stage 因外部前置 SKIP |
+| 3 | adapt-arkts | `EXIT_RESIDUAL`（`apk2hap-cli/src/exit-codes.ts`），退出点 `apk2hap-cli/src/adapters/adapt-arkts.ts:2270`（行号仅供参考，以符号为准） | docs/architecture.zh-CN.md:67；docs/tools.zh-CN.md:35 | 残留未清零 |
+| 3 | gen-golden | `EXIT_UNSTABLE`（`apk2hap-cli/src/exit-codes.ts`），退出码映射 `apk2hap-cli/src/golden/gen-golden.ts:983-989`（行号仅供参考，以符号为准） | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19 | 两次输出不稳定 |
+| 4 | gen-golden | `EXIT_HARNESS`（`apk2hap-cli/src/exit-codes.ts`），退出码映射 `apk2hap-cli/src/golden/gen-golden.ts:983-989`（行号仅供参考，以符号为准） | docs/architecture.zh-CN.md:65；docs/tools.zh-CN.md:19、:28 | 缺 harness（已复制骨架） |
+| 3 | diff-gate | `EXIT_NEEDS_REVIEW`（`apk2hap-cli/src/exit-codes.ts`），退出点 `apk2hap-cli/src/arkts/diff-gate.ts:937`（行号仅供参考，以符号为准） | docs/tools.zh-CN.md:38 | 存在 needs-review 警告 |
+| 3 | case | `EXIT_NOT_READY`（`apk2hap-cli/src/exit-codes.ts`），聚合退出点 `apk2hap-cli/src/orchestration/case.ts:852`（行号仅供参考，以符号为准） | docs/tools.zh-CN.md:52 | 无 FAIL 但必需 stage 因外部前置 SKIP |
 
 通用约定：`0` 成功、`1` 检查失败或执行错误、`2` 用法错误或缺前置、**`3/4` 表示工具特定结果**（docs/architecture.zh-CN.md:129）。
 
-复用会造成的具体错误：`port` 把子工具的 3 当 WARN 继续跑（docs/tools.zh-CN.md:64）；`case` 已把 3 绑定为 `EXIT_NOT_READY`（`apk2hap-cli/src/orchestration/case.ts:32`）；`4` 全仓只有 gen-golden 的「缺 harness」一种语义。结论：**本入口永远不得返回 3 或 4**。
+复用会造成的具体错误：`port` 把子工具的 3 当 WARN 继续跑（docs/tools.zh-CN.md:64）；`case` 已把 3 绑定为 `EXIT_NOT_READY`（定义见 `apk2hap-cli/src/exit-codes.ts`）；`4` 全仓只有 gen-golden 的「缺 harness」一种语义。结论：**本入口永远不得返回 3 或 4**。
 
 ### 2.3 判定结果 → 退出码
 
@@ -97,7 +99,7 @@
    - low / candidates 非空 → 2；
    - 只读输出目录 / 磁盘满 → 1；
    - 全部夹具断言 `code` 不属于 {3,4}。
-2. 源码守卫：`git grep -nE "EXIT_[A-Z_]+ *= *(3|4)" -- cli src` 只允许命中 §2.2 登记的文件。
+2. 源码守卫：`git grep -nE "EXIT_[A-Z_]+ *= *(3|4)" -- cli src` 只允许命中 `apk2hap-cli/src/exit-codes.ts`，且命中的常量名必须在 §2.2 登记；命中其它文件、或出现 §2.2 未登记的 3/4 常量，即失败。
 3. 文档守卫：docs/contracts 下不得出现「3 = 交接」「6 = 失败」之类改写语义。
 4. 集成守卫：case.json 的 `expect.exit` 只允许 {0,1,2,5,6}；port 日志不出现本入口的 3/4。
 5. 双解守卫：同一份 kind=unknown 输入必须返回 2 而不是 6；同一份全 blocked 输入必须返回 6 而不是 2。
