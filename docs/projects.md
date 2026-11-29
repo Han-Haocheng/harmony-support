@@ -9,9 +9,9 @@
 |---|---|---|---|
 | 机器可读登记 | [`projects.json`](../projects.json) | 名称、类型、路径、跟踪方式、测试命令、文档入口的唯一真源 | `scripts/check-projects.mjs`、门禁 `projects-sync` |
 | 人读登记 | 本文件的 §2 登记表 | 让读者不打开 JSON 也能看到现状 | 人 |
-| 磁盘事实 | `git ls-files` / `git check-ignore` / `git rev-parse --git-dir` | 证明登记与仓库实际状态一致 | `scripts/check-projects.mjs` |
+| 磁盘事实 | `git ls-files` / `git check-ignore` / `git rev-parse --git-dir` / `git remote get-url origin` | 证明登记与仓库实际状态（含子仓远端）一致 | `scripts/check-projects.mjs` |
 
-一致性由 `node scripts/check-projects.mjs` 断言（四件事：in-repo 在索引里、separate 自成独立仓且根不跟踪、ignored 被忽略、本表名字集合等于 `projects.json` 键集合）。
+一致性由 `node scripts/check-projects.mjs` 断言（五件事：in-repo 在索引里、separate 自成独立仓且根不跟踪、separate 的 `remote` 合法且等于子仓 `origin`、ignored 被忽略、本表名字集合等于 `projects.json` 键集合）。
 名字集合必须**完全相等**：多一个、少一个、写重复名字都会让 `projects-sync` 门禁失败。
 
 ## 2 登记表
@@ -33,7 +33,8 @@
    名字必须与 `projects.json` 的键、与登记表第一列逐字一致（大小写与连字符都算）。
 2. **外部项目**：`tracking` 写 `ignored`，并在 `.gitignore` 里保留忽略规则；忽略规则失效时 `projects-sync` 会失败。
 3. **独立仓**：`tracking` 写 `separate`，目录内必须自己 `git init` 过（有自己的 `.git`），根 `.gitignore` 保留该路径的忽略规则；
-   根索引里一旦出现该路径下的文件，`projects-sync` 立刻失败。
+   根索引里一旦出现该路径下的文件，`projects-sync` 立刻失败。`remote` 必须是 `http(s)://` 或 `git@` 形式的仓库地址，
+   且与子仓 `git remote get-url origin` 的实际值一致（两种写法归一化后比对；空串、`null`、相对路径、与 origin 不一致都判红）。
 4. **改名**：只改登记与目录会立刻红；改名的正确顺序是「目录改名（含其独立仓）+ `projects.json` + 本表 + 根 `.gitignore` 规则」同一提交完成。
 5. **测试命令**：写可在该仓根直接执行的命令；不写「跑一次要人守」的命令，也不写依赖个人机器环境的命令。
 6. **本表只写可核对的事实**：路径、命令、状态；不写计划、承诺与耗时。

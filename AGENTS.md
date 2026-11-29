@@ -40,7 +40,7 @@
 |---|---|---|---|
 | `precommit` | commit | `git diff --cached --check` + `flow check decisions` / `task archive` / `check description` / 卡片格式 + `self-check`（假绿自检）+ `float-contract` 表新鲜度 | 空白字符、阻塞决策、任务归档、描述漂移、两类假绿 |
 | `staged-files` | commit | `flow check staged --allow …` | 暂存区只能落在容器仓的管理面路径（`docs`、`scripts`、`projects.json`、根级管理文件）；子项目仓各自提交，不混进根 |
-| `projects-sync` | commit | `node scripts/check-projects.mjs` | 登记 ↔ git 索引/忽略规则 ↔ `docs/projects.md` 三方一致 |
+| `projects-sync` | commit | `node scripts/check-projects.mjs` | 登记 ↔ git 索引/忽略规则 ↔ 子仓 origin ↔ `docs/projects.md` 四方一致 |
 | `session-open` | manual | 会话心跳检查 | 开工前确认会话在岗 |
 | `release` | release | 占位（未定义发布基线标记，保持关闭） | 发布门禁预留 |
 | `tests-fast` | manual | `node apk2hap-cli/scripts/tests-fast.mjs --run` | 作用域测试，**仅内循环**：命中 fixtures/cases/templates/scripts/bin/package.json 自动升级全量；不构成「已验」 |
@@ -62,7 +62,7 @@ node /mnt/d/Project/project-flow/packages/cli/bin/flow.mjs status --json | head 
 ```bash
 node scripts/check-projects.mjs            # 人读清单，0 通过 / 1 断言失败 / 2 用法或配置错误
 node scripts/check-projects.mjs --json     # 机器输出
-node scripts/check-projects.mjs --self-test # 自证：多一个 / 少一个 / 忽略规则失效 / 索引为空
+node scripts/check-projects.mjs --self-test # 自证：11 个夹具（多/少一个、忽略失效、索引为空、缺 .git、根跟踪、remote 非法、remote 不一致、无 origin、git@ 等价）
 ```
 
 `gate install-hook` 可把 commit 阶段门禁绑到 git pre-commit；本仓默认不装，由操作者显式开启。

@@ -7,12 +7,14 @@
  *   2. git 索引 / git 忽略规则 / 子目录自带的 .git     磁盘事实
  *   3. docs/projects.md 的登记表                      人读登记
  *
- * 断言（四条）：
+ * 断言（五条）：
  *   a) tracking=in-repo：该 path 下的文件必须全部在根仓 git 索引里（git ls-files 非空）；
  *   b) tracking=separate：该 path 必须自成 git 仓（git -C <path> rev-parse --git-dir 成功、输出非空，
  *      且 .git 就在该目录下），根仓索引里不得有该 path 下任何文件，并且必须被根 ignore 规则命中；
- *   c) tracking=ignored：该 path 必须被根 ignore 规则命中（git check-ignore）；
- *   d) docs/projects.md 登记表的名字集合必须与 projects.json 的键集合完全相等。
+ *   c) tracking=separate：remote 必须是 http(s):// 或 git@ 形式的合法仓库地址，
+ *      且与子仓实际配置的 origin 一致（git -C <path> remote get-url origin 读出后归一化比对）；
+ *   d) tracking=ignored：该 path 必须被根 ignore 规则命中（git check-ignore）；
+ *   e) docs/projects.md 登记表的名字集合必须与 projects.json 的键集合完全相等。
  *
  * 用法与退出码：
  *   node scripts/check-projects.mjs             人读清单；0 通过 / 1 断言失败 / 2 用法或配置错误
@@ -45,6 +47,7 @@ class UsageError extends Error {
 const ASSERTIONS = [
   { id: 'in-repo-tracked', title: 'tracking=in-repo 的目录必须在 git 索引里' },
   { id: 'separate-self-contained', title: 'tracking=separate 必须自成独立仓、根不跟踪、且被忽略' },
+  { id: 'separate-remote', title: 'tracking=separate 的 remote 必须合法且等于子仓 origin' },
   { id: 'ignored-rule', title: 'tracking=ignored 的目录必须被 git 忽略' },
   { id: 'docs-names', title: 'docs/projects.md 登记表名字集合 = projects.json 键集合' },
 ]
@@ -142,6 +145,21 @@ function gitRepoAt(root, rel) {
   return { exists: true, isRepo: existsSync(join(abs, '.git')), gitDir }
 }
 
+/** 读子仓自己配置的 origin。读不到是判红素材而不是用法错误，所以返回原因、不抛错。 */
+function gitOriginUrl(root, rel) {
+  const abs = join(root, rel)
+  if (!existsSync(abs)) return { origin: null, error: `目录不存在（${rel}）` }
+  const result = spawnSync('git', ['-C', abs, 'remote', 'get-url', 'origin'], { encoding: 'utf8' })
+  if (result.error) throw new UsageError(`git remote get-url 无法执行（${rel}）：${result.error.message}`)
+  if (result.status !== 0) {
+    const hint = String(result.stderr || '').trim().split('\n')[0]
+    return { origin: null, error: `git -C ${rel} remote get-url origin 退出 ${result.status}${hint ? `（${hint}）` : ''}` }
+  }
+  const origin = String(result.stdout || '').trim()
+  if (origin === '') return { origin: null, error: `git -C ${rel} remote get-url origin 输出为空` }
+  return { origin, error: '' }
+}
+
 // ---------------------------------------------------------------- docs 登记表解析
 
 function splitRow(line) {
@@ -216,14 +234,73 @@ function describeSeparate(entry, repo, count, hit) {
   return { ok: true, detail: `独立仓（${entry.path}/.git）；根索引 0 个文件；被忽略${hit.rule ? `（${hit.rule}）` : ''}` }
 }
 
+// ---------------------------------------------------------------- remote 归一化与比对
+
+/** 把 http(s):// / git@host:path / ssh://[user@]host/path 拆成 scheme + host + rest；别的写法返回 null。 */
+function matchRemote(text) {
+  let matched = /^(https?):\/\/([^/\s]+)\/(.+)$/.exec(text)
+  if (matched !== null) return { scheme: matched[1], host: matched[2], rest: matched[3] }
+  matched = /^git@([^:/\s]+):(.+)$/.exec(text)
+  if (matched !== null) return { scheme: 'git@', host: matched[1], rest: matched[2] }
+  matched = /^ssh:\/\/(?:[^@/\s]+@)?([^/\s]+)\/(.+)$/.exec(text)
+  if (matched !== null) return { scheme: 'ssh', host: matched[1], rest: matched[2] }
+  return null
+}
+
+/**
+ * 归一化 remote 用于比对：host 小写（域名大小写不敏感），path 逐字保留（owner/repo 大小写算差异），
+ * 去掉结尾的 / 与 .git。null / 空串 / 相对路径一律判格式非法。
+ */
+function parseRemote(raw) {
+  if (raw === null || raw === undefined) return { ok: false, reason: 'remote 为 null（应为仓库地址字符串）' }
+  if (typeof raw !== 'string') return { ok: false, reason: `remote 不是字符串（当前 ${typeof raw}）` }
+  const text = raw.trim()
+  if (text === '') return { ok: false, reason: 'remote 为空串' }
+  const matched = matchRemote(text)
+  if (matched === null) {
+    return { ok: false, reason: `remote 既不是 http(s):// 也不是 git@ 形式（当前 ${text}），疑似相对路径或裸字符串` }
+  }
+  const segments = matched.rest.replace(/\/+$/, '').split('/').filter(Boolean)
+  if (segments.length < 2) return { ok: false, reason: `remote 缺少 owner/repo 两段路径（当前 ${text}）` }
+  const host = matched.host.toLowerCase()
+  const path = segments.join('/').replace(/\.git$/, '')
+  return { ok: true, scheme: matched.scheme, host, path, canonical: `${host}/${path}`, raw: text }
+}
+
+/** separate 条目的 remote 判定：格式非法 / 子仓没有 origin / 与 origin 不一致，三种原因分开写清。 */
+function describeRemote(entry, fact) {
+  const registered = parseRemote(entry.remote)
+  const origin = fact ?? { origin: null, error: '未采集到子仓 origin' }
+  const problems = []
+  if (!registered.ok) problems.push(`格式非法：${registered.reason}`)
+  if (origin.origin === null || origin.origin === undefined) {
+    problems.push(`子仓没有 origin：${origin.error || '未采集到 origin'}`)
+  } else {
+    const actual = parseRemote(origin.origin)
+    if (!actual.ok) {
+      problems.push(`子仓 origin 格式非法：${actual.reason}`)
+    } else if (registered.ok && registered.canonical !== actual.canonical) {
+      problems.push(
+        `与子仓 origin 不一致（登记 ${registered.raw} / 实际 ${actual.raw}；归一化后 登记 ${registered.canonical} / 实际 ${actual.canonical}）`,
+      )
+    }
+  }
+  if (problems.length > 0) return { ok: false, detail: problems.join('；') }
+  const actual = parseRemote(origin.origin)
+  const same = registered.raw === actual.raw
+  const schemeNote = registered.scheme === actual.scheme ? '' : `；归一化：登记 ${registered.scheme} 写法 → 实际 ${actual.scheme} 写法`
+  return { ok: true, detail: `remote ${registered.raw} 与子仓 origin ${same ? '逐字一致' : '归一化后等价'}${schemeNote}` }
+}
+
 /**
  * 三方对账的纯函数：不碰磁盘，夹具可直接构造。
  * tracked:  Map<name, number>                          根仓索引里该 path 下的文件数
  * ignored:  Map<name, {ignored, rule}>                 根 ignore 规则命中情况
  * separate: Map<name, {exists, isRepo, gitDir}>        path 是否自成 git 仓
+ * remotes:  Map<name, {origin, error}>                 子仓 git remote get-url origin 的结果
  * docNames: string[]
  */
-export function evaluate({ projects, tracked, ignored, separate, docNames }) {
+export function evaluate({ projects, tracked, ignored, separate, remotes, docNames }) {
   const names = Object.keys(projects)
   const factOf = (map, name, fallback) => (map instanceof Map ? map.get(name) : undefined) ?? fallback
 
@@ -247,6 +324,15 @@ export function evaluate({ projects, tracked, ignored, separate, docNames }) {
       const count = factOf(tracked, name, 0)
       const hit = factOf(ignored, name, { ignored: false, rule: '' })
       const verdict = describeSeparate(entry, repo, count, hit)
+      return { name, path: entry.path, ok: verdict.ok, detail: verdict.detail }
+    })
+
+  const rowsRemote = names
+    .filter((name) => projects[name].tracking === 'separate')
+    .map((name) => {
+      const entry = projects[name]
+      const fact = factOf(remotes, name, { origin: null, error: '未采集到子仓 origin' })
+      const verdict = describeRemote(entry, fact)
       return { name, path: entry.path, ok: verdict.ok, detail: verdict.detail }
     })
 
@@ -286,12 +372,18 @@ export function evaluate({ projects, tracked, ignored, separate, docNames }) {
       {
         id: ASSERTIONS[2].id,
         title: ASSERTIONS[2].title,
-        ok: rowsIgnored.every((row) => row.ok),
-        items: rowsIgnored,
+        ok: rowsRemote.every((row) => row.ok),
+        items: rowsRemote,
       },
       {
         id: ASSERTIONS[3].id,
         title: ASSERTIONS[3].title,
+        ok: rowsIgnored.every((row) => row.ok),
+        items: rowsIgnored,
+      },
+      {
+        id: ASSERTIONS[4].id,
+        title: ASSERTIONS[4].title,
         ok: docsOk,
         missing,
         extra,
@@ -309,6 +401,7 @@ function collectFacts(root, projects) {
   const tracked = new Map()
   const ignored = new Map()
   const separate = new Map()
+  const remotes = new Map()
   for (const name of Object.keys(projects)) {
     const entry = projects[name]
     if (entry.tracking === 'in-repo') {
@@ -317,19 +410,20 @@ function collectFacts(root, projects) {
       tracked.set(name, gitTrackedCount(root, entry.path))
       separate.set(name, gitRepoAt(root, entry.path))
       ignored.set(name, gitIgnoreRule(root, entry.path))
+      remotes.set(name, gitOriginUrl(root, entry.path))
     } else {
       ignored.set(name, gitIgnoreRule(root, entry.path))
     }
   }
-  return { tracked, ignored, separate }
+  return { tracked, ignored, separate, remotes }
 }
 
 function run(root) {
   const { schema, updatedAt, projects } = readConfig(root)
   const names = Object.keys(projects)
-  const { tracked, ignored, separate } = collectFacts(root, projects)
+  const { tracked, ignored, separate, remotes } = collectFacts(root, projects)
   const docNames = readDocNames(root)
-  const { assertions } = evaluate({ projects, tracked, ignored, separate, docNames })
+  const { assertions } = evaluate({ projects, tracked, ignored, separate, remotes, docNames })
   return {
     schema,
     updatedAt,
@@ -340,6 +434,7 @@ function run(root) {
       kind: projects[name].kind,
       path: projects[name].path,
       tracking: projects[name].tracking,
+      remote: projects[name].remote ?? null,
     })),
     assertions,
     ok: assertions.every((assertion) => assertion.ok),
@@ -414,8 +509,8 @@ const FIXTURE_DOCS = [
   '',
 ].join('\n')
 
-/** 在 os.tmpdir() 下造一个真 git 仓夹具根：根仓 + sep 子目录，可选 sep 自带 .git / 根索引跟踪它。 */
-function makeRepoFixture({ withOwnGit, rootIndexTracks }) {
+/** 在 os.tmpdir() 下造一个真 git 仓夹具根：根仓 + sep 子目录，可选 sep 自带 .git / 根索引跟踪 / 自带 origin。 */
+function makeRepoFixture({ withOwnGit, rootIndexTracks, origin = null, rootOrigin = null, remote = null }) {
   const dir = mkdtempSync(join(tmpdir(), 'check-projects-'))
   const git = (cwd, args) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
@@ -426,17 +521,23 @@ function makeRepoFixture({ withOwnGit, rootIndexTracks }) {
     return String(result.stdout || '')
   }
   git(dir, ['init', '-q'])
+  if (rootOrigin !== null) git(dir, ['remote', 'add', 'origin', rootOrigin])
   mkdirSync(join(dir, 'sep'), { recursive: true })
   mkdirSync(join(dir, dirname(DOCS_FILE)), { recursive: true })
   writeFileSync(join(dir, 'sep', 'a.txt'), 'fixture\n')
   writeFileSync(join(dir, '.gitignore'), '/sep/\n')
   writeFileSync(
     join(dir, CONFIG_FILE),
-    JSON.stringify({ schema: 1, updated_at: 'self-test', note: 'fixture', projects: { sep: FIXTURE_SEP_ENTRY } }, null, 2),
+    JSON.stringify(
+      { schema: 1, updated_at: 'self-test', note: 'fixture', projects: { sep: { ...FIXTURE_SEP_ENTRY, remote } } },
+      null,
+      2,
+    ),
   )
   writeFileSync(join(dir, DOCS_FILE), FIXTURE_DOCS)
   if (rootIndexTracks) git(dir, ['add', '-f', join('sep', 'a.txt')])
   if (withOwnGit) git(join(dir, 'sep'), ['init', '-q'])
+  if (origin !== null) git(join(dir, 'sep'), ['remote', 'add', 'origin', origin])
   return dir
 }
 
@@ -478,21 +579,74 @@ function memoryCases() {
       input: { projects, tracked: new Map([['alpha', 0]]), ignored: okIgnored, separate: noneSeparate, docNames: ['alpha', 'beta'] },
       expect: { failed: ['in-repo-tracked'] },
     },
+    {
+      name: '判红：separate 的 remote 为 null 或空串',
+      inputs: [null, ''].map((remote) => ({
+        projects: { sep: { ...FIXTURE_SEP_ENTRY, remote } },
+        tracked: new Map([['sep', 0]]),
+        ignored: new Map([['sep', { ignored: true, rule: '.gitignore:2:/sep/' }]]),
+        separate: new Map([['sep', { exists: true, isRepo: true, gitDir: '.git' }]]),
+        remotes: new Map([['sep', { origin: 'https://example.com/han/sep.git', error: '' }]]),
+        docNames: ['sep'],
+      })),
+      expect: { failed: ['separate-remote'] },
+    },
   ]
 }
 
-/** 真 git 仓夹具：覆盖新增的两条 separate 判红路径。 */
+/** 真 git 仓夹具：separate 的自成仓 / 根索引 / remote 三类判据，另加一条 remote 等价写法的绿线。 */
 function repoCases() {
   return [
     {
       name: '判红①：separate 指向一个没有 .git 的目录',
-      options: { withOwnGit: false, rootIndexTracks: false },
+      options: {
+        withOwnGit: false,
+        rootIndexTracks: false,
+        rootOrigin: 'https://example.com/han/sep.git',
+        remote: 'https://example.com/han/sep.git',
+      },
+      assertionId: 'separate-self-contained',
       expectReason: '缺 .git',
     },
     {
       name: '判红②：separate 对应的路径被根索引跟踪',
-      options: { withOwnGit: true, rootIndexTracks: true },
+      options: {
+        withOwnGit: true,
+        rootIndexTracks: true,
+        origin: 'https://example.com/han/sep.git',
+        remote: 'https://example.com/han/sep.git',
+      },
+      assertionId: 'separate-self-contained',
       expectReason: '根索引里有',
+    },
+    {
+      name: '判红③：登记 remote 与子仓 origin 不一致',
+      options: {
+        withOwnGit: true,
+        rootIndexTracks: false,
+        origin: 'https://example.com/han/sep.git',
+        remote: 'https://example.com/han/sep-other.git',
+      },
+      assertionId: 'separate-remote',
+      expectReason: '与子仓 origin 不一致',
+    },
+    {
+      name: '判红④：子仓没有 origin',
+      options: { withOwnGit: true, rootIndexTracks: false, remote: 'https://example.com/han/sep.git' },
+      assertionId: 'separate-remote',
+      expectReason: '子仓没有 origin',
+    },
+    {
+      name: '绿线：登记 git@ 写法与子仓 https origin 归一化后等价',
+      options: {
+        withOwnGit: true,
+        rootIndexTracks: false,
+        origin: 'https://example.com/han/sep.git',
+        remote: 'git@example.com:han/sep.git',
+      },
+      assertionId: 'separate-remote',
+      expectOk: true,
+      expectReason: '归一化后等价',
     },
   ]
 }
@@ -502,33 +656,45 @@ function selfTest() {
   const lines = []
 
   for (const testCase of memoryCases()) {
-    const { assertions } = evaluate(testCase.input)
-    const failed = assertions.filter((assertion) => !assertion.ok).map((assertion) => assertion.id).sort()
+    const variants = testCase.inputs ?? [testCase.input]
     const expected = [...testCase.expect.failed].sort()
-    const docs = assertions.find((assertion) => assertion.id === 'docs-names')
-    const checked =
-      failed.join(',') === expected.join(',') &&
-      (testCase.expect.extra === undefined || docs.extra.join(',') === testCase.expect.extra.join(',')) &&
-      (testCase.expect.missing === undefined || docs.missing.join(',') === testCase.expect.missing.join(','))
+    let checked = true
+    let observed = ''
+    for (const input of variants) {
+      const { assertions } = evaluate(input)
+      const failed = assertions.filter((assertion) => !assertion.ok).map((assertion) => assertion.id).sort()
+      const docs = assertions.find((assertion) => assertion.id === 'docs-names')
+      observed = `期望失败断言 [${expected.join(',') || '无'}] 实得 [${failed.join(',') || '无'}]（${variants.length} 个变体）`
+      const ok =
+        failed.join(',') === expected.join(',') &&
+        (testCase.expect.extra === undefined || docs.extra.join(',') === testCase.expect.extra.join(',')) &&
+        (testCase.expect.missing === undefined || docs.missing.join(',') === testCase.expect.missing.join(','))
+      if (!ok) {
+        checked = false
+        break
+      }
+    }
     if (!checked) failures += 1
     lines.push(`${checked ? 'PASS' : 'FAIL'}  ${testCase.name}`)
-    lines.push(`      期望失败断言 [${expected.join(',') || '无'}] 实得 [${failed.join(',') || '无'}]`)
+    lines.push(`      ${observed}`)
   }
 
   for (const testCase of repoCases()) {
     let dir = null
     let checked = false
     let observed = ''
+    const target = testCase.assertionId ?? 'separate-self-contained'
+    const wantOk = testCase.expectOk === true
     try {
       dir = makeRepoFixture(testCase.options)
       const result = run(dir)
-      const assertion = result.assertions.find((item) => item.id === 'separate-self-contained')
-      const others = result.assertions.filter((item) => item.id !== 'separate-self-contained' && !item.ok).map((item) => item.id)
+      const assertion = result.assertions.find((item) => item.id === target)
+      const others = result.assertions.filter((item) => item.id !== target && !item.ok).map((item) => item.id)
       const detail = assertion?.items?.[0]?.detail ?? ''
-      observed = `separate-self-contained=${assertion?.ok ? 'ok' : 'fail'}；原因「${detail}」`
+      observed = `${target}=${assertion?.ok ? 'ok' : 'fail'}；原因「${detail}」`
       checked =
         assertion !== undefined &&
-        assertion.ok === false &&
+        assertion.ok === wantOk &&
         others.length === 0 &&
         detail.includes(testCase.expectReason)
     } catch (error) {
@@ -538,7 +704,7 @@ function selfTest() {
     }
     if (!checked) failures += 1
     lines.push(`${checked ? 'PASS' : 'FAIL'}  ${testCase.name}`)
-    lines.push(`      期望判定红且原因含「${testCase.expectReason}」；实得 ${observed}`)
+    lines.push(`      期望 ${target} ${wantOk ? '绿' : '红'}且原因含「${testCase.expectReason}」；实得 ${observed}`)
   }
 
   const total = memoryCases().length + repoCases().length
