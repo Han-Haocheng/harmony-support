@@ -8,11 +8,18 @@
       "role": "package",
       "kind": "internal",
       "path": "apk2hap-cli",
-      "tracking": "in-repo",
+      "tracking": "separate",
       "summary": "源码级 APK→HAP 迁移流水线：bin 子命令分发器 + cli/ 命令门面 + src/ 11 域实现 + rules/adapters/templates/cases 数据资产",
-      "entry": ["bin/apk2hap.mjs", "cli/"],
+      "entry": [
+        "bin/apk2hap.mjs",
+        "cli/"
+      ],
       "test": "node --test tests/",
-      "docs": ["docs/index-apk2hap-cli.md", "docs/architecture.md", "docs/tools.md"],
+      "docs": [
+        "docs/index-apk2hap-cli.md",
+        "docs/architecture.md",
+        "docs/tools.md"
+      ],
       "remote": "git@github.com:Han-Haocheng/apk2hap.git",
       "status": "active"
     },
@@ -23,9 +30,13 @@
       "path": "archlinux-install",
       "tracking": "separate",
       "summary": "只保存 Arch 下安装 DevEco 所需 PKGBUILD 与构建/兼容脚本（deveco-* 五个包 + harmony-tools-url）；AUR 工作副本与推送在 ~/build 下进行，不在本仓。该目录自成一个独立 git 仓，本仓只在登记里写一行、不跟踪它的文件",
-      "entry": ["deveco-*/PKGBUILD"],
+      "entry": [
+        "deveco-*/PKGBUILD"
+      ],
       "test": null,
-      "docs": ["archlinux-install/README.md"],
+      "docs": [
+        "archlinux-install/README.md"
+      ],
       "remote": null,
       "status": "active"
     },
@@ -34,11 +45,16 @@
       "role": "package",
       "kind": "internal",
       "path": "dsh-apk2hap",
-      "tracking": "in-repo",
+      "tracking": "separate",
       "summary": "DSH 插件适配层：把 apk2hap-cli 的 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包",
-      "entry": ["index.js", "dsh-plugin.json"],
+      "entry": [
+        "index.js",
+        "dsh-plugin.json"
+      ],
       "test": "node --test tests/",
-      "docs": ["dsh-apk2hap/README.md"],
+      "docs": [
+        "dsh-apk2hap/README.md"
+      ],
       "remote": null,
       "status": "active"
     }

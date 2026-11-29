@@ -44,3 +44,7 @@ out/
 # 全局台账（本地流程数据，不入库、不同步）
 /.agents/
 /.agents-backups/
+
+# 子项目独立仓（tracking=separate）：根不跟踪其内容
+/apk2hap-cli/
+/dsh-apk2hap/
