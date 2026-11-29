@@ -1,22 +1,17 @@
 /**
- * apk2hap 插件共用件 —— 工具清单（tools-spec.json）的加载与校验。
+ * dsh-apk2hap —— 工具清单的校验与归一（从 apk2hap-plugin-kit 并入本包）。
  *
  * 为什么是 .js 而不是 .ts：本包会被装进 node_modules 供 DSH 宿主 import，而 Node 的
- * 类型擦除对 node_modules 下的文件不生效（实测 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING，
- * 见 README「为什么是 .js」）。.js + JSDoc 与参考插件 project-flow 同形态，零构建步骤。
+ * 类型擦除对 node_modules 下的文件不生效（实测 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
+ * .js + JSDoc 与参考插件 project-flow 同形态，零构建步骤。
  *
- * 本模块只做「读清单 + 验清单 + 把清单翻成宿主能吃的形状」，不认业务语义：
- * 参数联动校验的**规则数据**在清单里（validate），规则如何施加由调用方（mcp-server）实现。
+ * 本模块只做「验清单 + 把清单翻成宿主能吃的形状」，不认业务语义，也不再读文件：
+ * 清单来自进程边界（src/spec-source.js spawn `apk2hap tools --spec` 的 stdout），
+ * 参数联动校验的**规则数据**在清单里（validate），规则如何施加由 mcp-server 实现。
  */
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 /** 清单格式版本；结构不兼容时递增。 */
 export const SPEC_VERSION = 1
-
-/** 默认清单路径：本包根下的 tools-spec.json（不依赖 cwd，也不依赖 projects 结构）。 */
-export const DEFAULT_SPEC_PATH = fileURLToPath(new URL('../tools-spec.json', import.meta.url))
 
 /** 参数类型白名单；新增类型必须同时改 buildParameters 与 mcp-server 的 schema 生成。 */
 export const ARG_TYPES = Object.freeze(['string', 'number', 'boolean', 'strings'])
@@ -37,41 +32,24 @@ export class SpecError extends Error {
 }
 
 /**
- * 清单路径优先级：显式 specPath > APK2HAP_TOOLS_SPEC > 包内默认。
- * @param {{ specPath?: string, env?: Record<string, string | undefined> }} [options]
- * @returns {string} 绝对路径
+ * 解析 CLI 出来的清单文本并归一（不读文件、不猜路径：来源由调用方给出）。
+ * @param {string} text CLI stdout（期望是 tools-spec.json 原文）
+ * @param {{ source?: string }} [options]
+ * @returns {{ source: string, specVersion: number, mcp: Record<string, any>, dsh: Record<string, any>, tools: ReadonlyArray<Record<string, any>> }}
  */
-export function resolveSpecPath(options = {}) {
-  if (typeof options.specPath === 'string' && options.specPath.trim() !== '') return resolve(options.specPath)
-  const env = options.env ?? process.env
-  const override = env['APK2HAP_TOOLS_SPEC']
-  if (typeof override === 'string' && override.trim() !== '') return resolve(override)
-  return DEFAULT_SPEC_PATH
-}
-
-/**
- * 读清单，只做 JSON 解析；结构校验交给 validateToolsSpec。
- * @param {{ specPath?: string, env?: Record<string, string | undefined> }} [options]
- * @returns {{ path: string, raw: Record<string, unknown> }}
- */
-export function readToolsSpec(options = {}) {
-  const path = resolveSpecPath(options)
-  let text
-  try {
-    text = readFileSync(path, 'utf8')
-  } catch (error) {
-    throw new SpecError('工具清单无法读取：' + path + '（' + (error instanceof Error ? error.message : String(error)) + '）')
-  }
+export function loadToolsSpecFromText(text, options = {}) {
+  const source = typeof options.source === 'string' && options.source !== '' ? options.source : '<cli stdout>'
+  if (typeof text !== 'string' || text.trim() === '') throw new SpecError('工具清单为空（' + source + '）')
   let raw
   try {
     raw = JSON.parse(text)
   } catch (error) {
-    throw new SpecError('工具清单不是合法 JSON：' + path + '（' + (error instanceof Error ? error.message : String(error)) + '）')
+    throw new SpecError('工具清单不是合法 JSON：' + source + '（' + (error instanceof Error ? error.message : String(error)) + '）')
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new SpecError('工具清单根必须是对象：' + path)
+    throw new SpecError('工具清单根必须是对象：' + source)
   }
-  return { path, raw }
+  return normalizeToolsSpec(raw, source)
 }
 
 /**
@@ -166,17 +144,17 @@ export function validateToolsSpec(raw) {
 }
 
 /**
- * 读 + 验 + 归一。任何结构问题抛 SpecError（带 errors 明细），不做静默兜底。
- * @param {{ specPath?: string, env?: Record<string, string | undefined> }} [options]
- * @returns {{ path: string, specVersion: number, mcp: Record<string, any>, dsh: Record<string, any>, tools: ReadonlyArray<Record<string, any>> }}
+ * 验 + 归一。任何结构问题抛 SpecError（带 errors 明细），不做静默兜底。
+ * @param {Record<string, any>} raw 已 JSON.parse 的清单
+ * @param {string} source 清单来源（诊断用：命令或文件）
+ * @returns {{ source: string, specVersion: number, mcp: Record<string, any>, dsh: Record<string, any>, tools: ReadonlyArray<Record<string, any>> }}
  */
-export function loadToolsSpec(options = {}) {
-  const { path, raw } = readToolsSpec(options)
+export function normalizeToolsSpec(raw, source) {
   const errors = validateToolsSpec(raw)
-  if (errors.length > 0) throw new SpecError('工具清单校验失败：' + path + '\n- ' + errors.join('\n- '), errors)
+  if (errors.length > 0) throw new SpecError('工具清单校验失败：' + source + '\n- ' + errors.join('\n- '), errors)
   const spec = /** @type {Record<string, any>} */ (raw)
   return Object.freeze({
-    path,
+    source,
     specVersion: spec['specVersion'],
     mcp: Object.freeze({ ...(spec['mcp'] ?? {}) }),
     dsh: Object.freeze({ ...(spec['dsh'] ?? {}) }),

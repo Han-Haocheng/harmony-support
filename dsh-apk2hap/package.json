@@ -18,14 +18,12 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "dependencies": {
-    "apk2hap-plugin-kit": "*"
-  },
   "files": [
     "index.js",
     "dsh-plugin.json",
     "cordis.patch.yml",
     "README.md",
+    "src/",
     "scripts/"
   ],
   "scripts": {

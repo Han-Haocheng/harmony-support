@@ -1,18 +1,13 @@
 // 从工具清单重新生成 dsh-plugin.json 的 contributes.tools（防手改漂移）。
 // 用法：node scripts/gen-manifest.mjs [--check]
 //   --check：只比对不写盘，不一致 exit 1（测试与门禁用）。
+// 清单来源与运行时完全一致：进程边界跑一次 \`apk2hap tools --spec\`（src/spec-source.js）；
+// 取不到清单就报错 exit 1——不生成残缺 manifest，也不回落到手写名单。
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** 优先用已安装的包名解析；未安装时回退到同级 workspace 目录。 */
-async function loadKit() {
-  try {
-    return await import('apk2hap-plugin-kit')
-  } catch {
-    return await import(new URL('../../apk2hap-plugin-kit/src/index.js', import.meta.url).href)
-  }
-}
+import { acquireToolsSpec } from '../src/spec-source.js'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const manifestPath = join(here, '..', 'dsh-plugin.json')
@@ -40,8 +35,17 @@ export function buildManifest(spec) {
   }
 }
 
-const kit = await loadKit()
-const spec = kit.loadToolsSpec()
+let spec
+try {
+  spec = acquireToolsSpec()
+} catch (error) {
+  console.error(
+    'gen-manifest: 无法取得工具清单，拒绝生成 dsh-plugin.json。' +
+      (error instanceof Error ? error.message : String(error)),
+  )
+  process.exit(1)
+}
+
 const text = JSON.stringify(buildManifest(spec), null, 2) + '\n'
 if (process.argv.includes('--check')) {
   const current = readFileSync(manifestPath, 'utf8')

@@ -6,7 +6,6 @@
   "description": "为鸿蒙（HarmonyOS / OpenHarmony）软件开发提供支持的容器仓：workspace 根，成员为 apk2hap-cli 等子包",
   "workspaces": [
     "apk2hap-cli",
-    "apk2hap-plugin-kit",
     "dsh-apk2hap"
   ],
   "scripts": {

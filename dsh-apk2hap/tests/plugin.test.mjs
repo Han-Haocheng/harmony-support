@@ -1,20 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { apply, buildToolDefinitions, defineToolFromSpec, name, inject } from '../index.js'
-import { loadToolsSpec, runTool } from 'apk2hap-plugin-kit'
+import { apply, buildToolDefinitions, defineToolFromSpec, inject, name, spec } from '../index.js'
+import { runTool } from '../src/run.js'
+import { acquireToolsSpec, SpecAcquireError } from '../src/spec-source.js'
 
 const pkgRoot = fileURLToPath(new URL('..', import.meta.url))
-const spec = loadToolsSpec()
 const manifest = JSON.parse(readFileSync(join(pkgRoot, 'dsh-plugin.json'), 'utf8'))
+
+/** 临时目录（用例结束删掉，失败也不留垃圾）。 */
+function makeTmp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'apk2hap-plugin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
 
 test('插件导出契约：name 与 inject', () => {
   assert.equal(name, 'dsh-apk2hap')
   assert.deepEqual(inject, ['tools'])
   assert.equal(typeof apply, 'function')
+})
+
+test('清单来自进程边界（apk2hap tools --spec），共 18 个工具', () => {
+  assert.equal(spec.tools.length, 18)
+  assert.equal(spec.specVersion, 1)
+  assert.equal(spec.dsh.pluginId, 'dsh-apk2hap')
+  // 来源必须是 CLI 子命令，不是包内文件 / 兄弟包猜路径
+  assert.match(spec.source, /tools\.(ts|js) --spec|apk2hap tools --spec/)
 })
 
 test('清单 18 个工具全部翻成 ToolDefinition，名字带前缀且唯一', () => {
@@ -89,11 +106,51 @@ test('没有 ctx.tools 时只 warn 不抛', () => {
   assert.match(warnings[0], /ctx\.tools 不可用/)
 })
 
-test('清单路径坏掉时只降级不抛', () => {
-  const warnings = []
-  const count = apply({ tools: { register: () => () => {} }, logger: { warn: (message) => warnings.push(message) } }, { specPath: '/nonexistent/tools-spec.json' })
-  assert.equal(count, 0)
-  assert.match(warnings[0], /工具清单加载失败/)
+test('取不到清单时 fail-closed：SpecAcquireError 带候选清单与最后错误', () => {
+  assert.throws(
+    () => acquireToolsSpec({ env: { ...process.env, APK2HAP_CLI: '/nonexistent/cli/tools.ts' } }),
+    (error) => {
+      assert.ok(error instanceof SpecAcquireError, '错误类型应是 SpecAcquireError')
+      assert.match(error.message, /无法从 apk2hap-cli 取得工具清单/)
+      assert.match(error.message, /已尝试：node \/nonexistent\/cli\/tools\.ts --spec/)
+      assert.match(error.message, /最后错误：/)
+      assert.deepEqual(error.tried, ['node /nonexistent/cli/tools.ts --spec'])
+      return true
+    },
+  )
+})
+
+test('清单不是合法 JSON 时 fail-closed（不静默注册 0 个工具）', (t) => {
+  const dir = makeTmp(t)
+  const fake = join(dir, 'tools.mjs')
+  writeFileSync(fake, 'process.stdout.write("这不是 JSON")\n', 'utf8')
+  assert.throws(
+    () => acquireToolsSpec({ env: { ...process.env, APK2HAP_CLI: fake } }),
+    /工具清单不是合法 JSON/,
+  )
+})
+
+test('启动期失败 → 插件整体加载失败（宿主可见的报错形态）', () => {
+  const importer = 'import(' + JSON.stringify(pathToFileURL(join(pkgRoot, 'index.js')).href) + ").then(() => console.log('IMPORTED'))"
+  const result = spawnSync(process.execPath, ['-e', importer], {
+    env: { ...process.env, APK2HAP_CLI: '/nonexistent/cli/tools.ts' },
+    encoding: 'utf8',
+  })
+  assert.notEqual(result.status, 0, '加载必须失败，不能静默降级')
+  assert.doesNotMatch(result.stdout ?? '', /IMPORTED/, '不应完成导入')
+  assert.match(result.stderr ?? '', /SpecAcquireError/)
+  assert.match(result.stderr ?? '', /无法从 apk2hap-cli 取得工具清单/)
+  assert.match(result.stderr ?? '', /已尝试：/)
+})
+
+test('manifest 生成脚本走同一条取清单路径：坏 APK2HAP_CLI 时 exit 1 并报原因', () => {
+  const result = spawnSync(process.execPath, [join(pkgRoot, 'scripts', 'gen-manifest.mjs'), '--check'], {
+    env: { ...process.env, APK2HAP_CLI: '/nonexistent/cli/tools.ts' },
+    encoding: 'utf8',
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr ?? '', /无法取得工具清单/)
+  assert.match(result.stderr ?? '', /无法从 apk2hap-cli 取得工具清单/)
 })
 
 test('端到端：定义执行一次真实 CLI（doctor --help）', async () => {

@@ -1,9 +1,13 @@
 // dsh-apk2hap — Host half.
 //
-// 只做协议适配：把 apk2hap-plugin-kit 里那份工具清单（tools-spec.json，唯一真源）
+// 只做协议适配：把 apk2hap-cli 列出的工具清单（tools-spec.json，唯一真源随 CLI 走）
 // 翻成 DSH 的 ToolDefinition 注册进 ctx.tools，执行时把参数转交给 apk2hap-cli 子进程。
 // 本文件不解析 APK/HAP、不判栈、不写产物——业务逻辑一行都不在这里，也不在这里 import
 // apk2hap-cli 的 TS 源码：进程边界就是唯一的耦合方式（spawn + argv 数组）。
+//
+// 清单怎么来：模块加载时（启动期）跑一次 \`apk2hap tools --spec\`，stdout 当 JSON 读
+// （src/spec-source.js）。取不到 / JSON 非法时直接抛出（fail-closed），让宿主看到原因，
+// 绝不静默注册 0 个工具——那样只会表现为「工具凭空消失」。
 //
 // 工具名 = 清单 dsh.toolNamePrefix + name.replace(/-/g, '_')，即 apk2hap_doctor /
 // apk2hap_analyze_coupling …… 与 MCP 服务器（cli/mcp-server.ts）的同名工具一一对应，
@@ -14,13 +18,21 @@
 //   ctx.tools.register(definition) 返回 disposer。不声明 inject 会与服务就绪顺序赛跑，
 //   所以这里 export const inject = ['tools']，由 Cordis 等服务就绪后再 apply。
 
-import { buildParameters, dshToolName, loadToolsSpec, runTool } from 'apk2hap-plugin-kit'
+import { runTool } from './src/run.js'
+import { acquireToolsSpec } from './src/spec-source.js'
+import { buildParameters, dshToolName } from './src/spec.js'
 
 /** 插件名（cordis 行 id 与 manifest 的 id 一致）。 */
 export const name = 'dsh-apk2hap'
 
 /** 只依赖工具注册表；没有它的宿主（纯 CLI）不会加载本插件。 */
 export const inject = ['tools']
+
+/**
+ * 启动期取一次清单（模块加载即执行，进程边界，一次 spawn）。
+ * 失败抛 SpecAcquireError（消息含「已尝试」与最后错误）——插件整体加载失败，不降级成 0 个工具。
+ */
+export const spec = acquireToolsSpec()
 
 /**
  * 统一结果对象的输出 schema：字段随 status 变化，故用宽松 object；
@@ -106,12 +118,12 @@ function normalizeOptions(config) {
   if (typeof source.cwd === 'string' && source.cwd !== '') options.cwd = source.cwd
   if (typeof source.timeoutMs === 'number' && Number.isInteger(source.timeoutMs) && source.timeoutMs > 0) options.timeoutMs = source.timeoutMs
   if (Array.isArray(source.enabledTools) && source.enabledTools.length > 0) options.enabledTools = source.enabledTools.map(String)
-  if (typeof source.specPath === 'string' && source.specPath !== '') options.specPath = source.specPath
   return options
 }
 
 /**
- * 插件入口。任何一步失败都只降级（记 warn、少注册几个工具），绝不把异常抛进宿主。
+ * 插件入口：清单已在模块加载期取得（失败则本函数根本不会被执行）。
+ * 单个工具注册失败只记 warn、跳过该工具，不把异常抛进宿主。
  * @param {Record<string, any>} ctx cordis 上下文
  * @param {Record<string, any>} [config]
  * @returns {number} 注册成功的工具数（测试用；宿主忽略返回值）
@@ -127,13 +139,6 @@ export function apply(ctx, config) {
   }
   if (ctx === null || ctx === undefined || ctx.tools === undefined || typeof ctx.tools.register !== 'function') {
     warn('ctx.tools 不可用，跳过注册')
-    return 0
-  }
-  let spec
-  try {
-    spec = loadToolsSpec(options.specPath === undefined ? {} : { specPath: options.specPath })
-  } catch (error) {
-    warn('工具清单加载失败：' + (error instanceof Error ? error.message : String(error)))
     return 0
   }
   const disposers = []

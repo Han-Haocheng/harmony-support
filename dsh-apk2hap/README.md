@@ -34,11 +34,11 @@
 | `apk2hap_acceptance` | `acceptance` | 端到端验收 |
 | `apk2hap_arkts_query` | `arkts_query` | 本地 ArkTS/规则/Android 映射查询 |
 
-唯一的真源是 [../apk2hap-plugin-kit/tools-spec.json](../apk2hap-plugin-kit/tools-spec.json)；`dsh-plugin.json` 的 `contributes.tools` 由 `node scripts/gen-manifest.mjs` 生成，`--check` 可校验没有漂移。
+工具清单的真源随 CLI 走：[`apk2hap-cli/tools-spec.json`](../apk2hap-cli/tools-spec.json)。本包在启动期（模块加载时）通过进程边界跑一次 `apk2hap tools --spec`，把 stdout 当清单读；取不到或 JSON 非法就直接抛错（fail-closed），绝不静默注册 0 个工具。`dsh-plugin.json` 的 `contributes.tools` 由 `node scripts/gen-manifest.mjs` 生成（走同一条取清单路径），`--check` 可校验没有漂移。
 
 ## 与 MCP 的关系
 
-`apk2hap-cli/cli/mcp-server.ts` 与 `dsh-apk2hap/index.js` 都从同一份 `tools-spec.json` 取工具定义：
+`apk2hap-cli/cli/mcp-server.ts` 直接读 `apk2hap-cli/tools-spec.json`；`dsh-apk2hap/index.js` 在启动期跑 `apk2hap tools --spec` 取同一份清单——清单仍只有 CLI 包里那一份，两个面不对它做副本：
 
 | 面 | 入口 | 工具选择 |
 |---|---|---|
@@ -51,12 +51,12 @@
 
 本包**不接受**自动安装：不写 `~/.dsh`、不改 profile、不重启宿主。人工步骤：
 
-1. 让 workspace 链接生效（在仓库根跑一次 `npm install`，会建 `node_modules/apk2hap-plugin-kit\` 与 `node_modules/dsh-apk2hap` 软链）；
+1. 让 workspace 链接生效（在仓库根跑一次 `npm install`，会建 `node_modules/dsh-apk2hap` 软链；本包已不依赖任何共享包）；
 2. 把本包登记进 DSH profile 的 bundle 层（宿主侧的 `plugin_manager` 安装 / profile 的 `bundles` 列表），由用户确认后执行；
 3. 宿主按 `package.json` 的 `dsh.bundle.patch` 读 [cordis.patch.yml](cordis.patch.yml)，插入 `dsh-apk2hap` 这一行；
 4. 重载后 `apk2hap_*` 出现在工具列表。
 
-注意：`dependencies` 里的 `workspace:*` 只在仓库内解析。若要把本包装到工作区**之外**的 profile（`npm i <目录>`），需要把依赖改成 `file:../apk2hap-plugin-kit` 或把 kit 一起装上。
+注意：本包没有 `workspace:*` 依赖，装到工作区**之外**的 profile（`npm i <目录>`）时不会顺带带上 `apk2hap-cli`。调用链必须能解析到 CLI，否则**启动期取清单就失败、插件整体不加载**（fail-closed，不会降级成 0 个工具）。指向办法：设 `APK2HAP_CLI=/path/to/apk2hap-cli/cli/tools.ts`（或 `dist/cli/tools.js`、分发器 `apk2hap.mjs`），或者让 `apk2hap` 出现在 `PATH` 上。
 
 **当前状态（2026-11-26）**：已就绪、**未安装进宿主**——用户决定暂不安装（决策 D-20261126-04 → not-now）。本仓全程没有执行任何安装动作，也没有写 `~/.dsh`。
 
@@ -68,7 +68,8 @@
 | `cwd` | 宿主进程 cwd | 子进程工作目录 |
 | `timeoutMs` | `600000` | 单次调用超时 |
 | `enabledTools` | 全部 | 只注册这些清单名（如 `["doctor","build-hap"]`） |
-| `specPath` | `APK2HAP_TOOLS_SPEC` 或包内清单 | 换一份清单（测试/实验用） |
+
+清单入口不在配置表里，由环境变量决定：设了 `APK2HAP_CLI` 就**只用它**指向的 CLI 入口（`cli/tools.ts`、`dist/cli/tools.js` 或分发器 `apk2hap.mjs`），不再回退；不设时先试同级 workspace 的 `../apk2hap-cli/cli/tools.ts`，再退 `PATH` 上的 `apk2hap`。
 
 ## 结果语义
 

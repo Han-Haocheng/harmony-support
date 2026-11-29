@@ -1,5 +1,5 @@
 /**
- * apk2hap 插件共用件 —— 调用 apk2hap-cli 的唯一入口。
+ * dsh-apk2hap 运行端 —— 调用 apk2hap-cli 的唯一入口（从 apk2hap-plugin-kit 并入本包）。
  *
  * 约定（与 apk2hap-cli/cli/mcp-server.ts 的 callTool 逐条对齐，不再另立语义）：
  *   - argv 数组直传，绝不拼 shell；cwd 由调用方给，缺省为 process.cwd()；
