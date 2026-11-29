@@ -9,9 +9,9 @@
 |---|---|---|---|
 | 机器可读登记 | [`projects.json`](../projects.json) | 名称、类型、路径、跟踪方式、测试命令、文档入口的唯一真源 | `scripts/check-projects.mjs`、门禁 `projects-sync` |
 | 人读登记 | 本文件的 §2 登记表 | 让读者不打开 JSON 也能看到现状 | 人 |
-| 磁盘事实 | `git ls-files` / `git check-ignore` | 证明登记与仓库实际状态一致 | `scripts/check-projects.mjs` |
+| 磁盘事实 | `git ls-files` / `git check-ignore` / `git rev-parse --git-dir` | 证明登记与仓库实际状态一致 | `scripts/check-projects.mjs` |
 
-一致性由 `node scripts/check-projects.mjs` 断言（三件事：in-repo 在索引里、ignored 被忽略、本表名字集合等于 `projects.json` 键集合）。
+一致性由 `node scripts/check-projects.mjs` 断言（四件事：in-repo 在索引里、separate 自成独立仓且根不跟踪、ignored 被忽略、本表名字集合等于 `projects.json` 键集合）。
 名字集合必须**完全相等**：多一个、少一个、写重复名字都会让 `projects-sync` 门禁失败。
 
 ## 2 登记表
@@ -19,20 +19,24 @@
 | 名字 | 类型 | 路径 | 职责 | 入口 | 测试 | 状态 |
 |---|---|---|---|---|---|---|
 | `apk2hap-cli` | workspace 包（内部） | `apk2hap-cli/` | 源码级 APK→HAP 迁移流水线：命令门面、11 域实现、规则/模板/案例数据 | `bin/apk2hap.mjs`、`cli/` | `node --test tests/`（在包内跑） | active |
-| `apk2hap-plugin-kit` | workspace 包（内部） | `apk2hap-plugin-kit/` | 插件适配共享层：`tools-spec.json` 是 18 个工具清单的唯一真源，`src/` 提供 spawn 调用器与退出码映射 | `src/index.js`、`tools-spec.json` | `node --test tests/`（在包内跑） | active |
-| `dsh-apk2hap` | workspace 包（内部） | `dsh-apk2hap/` | DSH 插件适配层：把上述 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包 | `index.js`、`dsh-plugin.json` | `node --test tests/`（在包内跑） | active；已就绪、未安装进宿主（用户 2026-11-26 决定暂不安装） |
-| `archlinux-install` | 外部项目（忽略） | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本（四个 deveco 包，约 32 G），暂存于此，不属本仓 | 各自 PKGBUILD | 不在此登记（属该项目自身职责） | external |
+| `archlinux-install` | 独立仓 · Arch 打包脚本（AUR 推送在 `~/build`） | `archlinux-install/` | 只保存 Arch 下安装 DevEco 所需 PKGBUILD 与构建/兼容脚本；AUR 工作副本与推送在 `~/build` 下进行，不在本仓 | `deveco-*/PKGBUILD` | 不在此登记（属该项目自身职责） | active |
+| `dsh-apk2hap` | workspace 包（内部） | `dsh-apk2hap/` | DSH 插件适配层：把 apk2hap-cli 的 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包 | `index.js`、`dsh-plugin.json` | `node --test tests/`（在包内跑） | active；已就绪、未安装进宿主（用户 2026-11-26 决定暂不安装） |
 
-统一入口：根上 `npm test --workspaces --if-present` 会依次跑三个 workspace 包的 `npm test`。
+跟踪方式三档（对应 `projects.json` 的 `tracking`）：
+`in-repo` = 文件进本仓 git 索引，根直接跟踪；`separate` = 该路径自成一个独立 git 仓，根只登记、不跟踪它的任何文件，且根 `.gitignore` 必须忽略该路径；`ignored` = 外部项目，仅登记，不跟踪、不代管。
+
+统一入口：根上 `npm test --workspaces --if-present` 会依次跑各 workspace 包的 `npm test`。
 
 ## 3 登记规矩
 
 1. **新增子项目**：先建目录与包（`package.json` + `workspaces` 字段），再同时改两处——`projects.json` 加条目、本文件 §2 加一行；
    名字必须与 `projects.json` 的键、与登记表第一列逐字一致（大小写与连字符都算）。
 2. **外部项目**：`tracking` 写 `ignored`，并在 `.gitignore` 里保留忽略规则；忽略规则失效时 `projects-sync` 会失败。
-3. **改名**：只改登记与目录会立刻红；改名的正确顺序是「目录改名 + `projects.json` + 本表 + `workspaces` 字段」同一提交完成。
-4. **测试命令**：写可在包根直接执行的命令；不写「跑一次要人守」的命令，也不写依赖个人机器环境的命令。
-5. **本表只写可核对的事实**：路径、命令、状态；不写计划、承诺与耗时。
+3. **独立仓**：`tracking` 写 `separate`，目录内必须自己 `git init` 过（有自己的 `.git`），根 `.gitignore` 保留该路径的忽略规则；
+   根索引里一旦出现该路径下的文件，`projects-sync` 立刻失败。
+4. **改名**：只改登记与目录会立刻红；改名的正确顺序是「目录改名 + `projects.json` + 本表 + `workspaces` 字段」同一提交完成。
+5. **测试命令**：写可在包根直接执行的命令；不写「跑一次要人守」的命令，也不写依赖个人机器环境的命令。
+6. **本表只写可核对的事实**：路径、命令、状态；不写计划、承诺与耗时。
 
 ## 4 相关文档
 

@@ -3,33 +3,36 @@
  * check-projects.mjs — 子项目登记一致性校验（零依赖，Node >= 22）
  *
  * 三个真源必须互相自洽：
- *   1. projects.json                            机器可读登记
- *   2. git 索引 / git 忽略规则                    磁盘事实
- *   3. docs/projects.md 的登记表                  人读登记
+ *   1. projects.json                                机器可读登记
+ *   2. git 索引 / git 忽略规则 / 子目录自带的 .git     磁盘事实
+ *   3. docs/projects.md 的登记表                      人读登记
  *
- * 断言：
- *   a) 每个 tracking=in-repo 的 path，其目录下必须有文件在 git 索引里；
- *   b) 每个 tracking=ignored 的 path，必须被 git check-ignore 命中；
- *   c) docs/projects.md 登记表里的名字集合必须与 projects.json 的键集合完全相等。
+ * 断言（四条）：
+ *   a) tracking=in-repo：该 path 下的文件必须全部在根仓 git 索引里（git ls-files 非空）；
+ *   b) tracking=separate：该 path 必须自成 git 仓（git -C <path> rev-parse --git-dir 成功、输出非空，
+ *      且 .git 就在该目录下），根仓索引里不得有该 path 下任何文件，并且必须被根 ignore 规则命中；
+ *   c) tracking=ignored：该 path 必须被根 ignore 规则命中（git check-ignore）；
+ *   d) docs/projects.md 登记表的名字集合必须与 projects.json 的键集合完全相等。
  *
  * 用法与退出码：
- *   node scripts/check-projects.mjs            人读清单；0 通过 / 1 断言失败 / 2 用法或配置错误
- *   node scripts/check-projects.mjs --json     机器输出（同上退出码）
- *   node scripts/check-projects.mjs --self-test 自证：用内存夹具覆盖「多一个 / 少一个 / 忽略规则失效」
+ *   node scripts/check-projects.mjs             人读清单；0 通过 / 1 断言失败 / 2 用法或配置错误
+ *   node scripts/check-projects.mjs --json      机器输出（同上退出码）
+ *   node scripts/check-projects.mjs --self-test 自证：内存夹具 + os.tmpdir() 下的真 git 仓夹具
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CONFIG_FILE = 'projects.json'
 const DOCS_FILE = join('docs', 'projects.md')
 
-const ROLES = new Set(['package', 'external'])
+const ROLES = new Set(['package', 'packaging', 'external'])
 const KINDS = new Set(['internal', 'external'])
-const TRACKINGS = new Set(['in-repo', 'ignored'])
+const TRACKINGS = new Set(['in-repo', 'separate', 'ignored'])
 
 /** 用法/配置错误：退出码 2。 */
 class UsageError extends Error {
@@ -41,6 +44,7 @@ class UsageError extends Error {
 
 const ASSERTIONS = [
   { id: 'in-repo-tracked', title: 'tracking=in-repo 的目录必须在 git 索引里' },
+  { id: 'separate-self-contained', title: 'tracking=separate 必须自成独立仓、根不跟踪、且被忽略' },
   { id: 'ignored-rule', title: 'tracking=ignored 的目录必须被 git 忽略' },
   { id: 'docs-names', title: 'docs/projects.md 登记表名字集合 = projects.json 键集合' },
 ]
@@ -77,9 +81,9 @@ function checkEntry(key, entry) {
     throw new UsageError(`${where} 必须是对象`)
   }
   if (entry.name !== key) throw new UsageError(`${where}.name 必须等于键名（${key}）`)
-  if (!ROLES.has(entry.role)) throw new UsageError(`${where}.role 必须是 package|external（当前 ${entry.role}）`)
+  if (!ROLES.has(entry.role)) throw new UsageError(`${where}.role 必须是 package|packaging|external（当前 ${entry.role}）`)
   if (!KINDS.has(entry.kind)) throw new UsageError(`${where}.kind 必须是 internal|external（当前 ${entry.kind}）`)
-  if (!TRACKINGS.has(entry.tracking)) throw new UsageError(`${where}.tracking 必须是 in-repo|ignored（当前 ${entry.tracking}）`)
+  if (!TRACKINGS.has(entry.tracking)) throw new UsageError(`${where}.tracking 必须是 in-repo|separate|ignored（当前 ${entry.tracking}）`)
   const path = entry.path
   if (typeof path !== 'string' || path.trim() === '') throw new UsageError(`${where}.path 必须是非空字符串`)
   if (path.startsWith('/') || path.includes('..')) throw new UsageError(`${where}.path 必须是仓内相对路径（当前 ${path}）`)
@@ -119,6 +123,23 @@ function gitIgnoreRule(root, rel) {
   }
   if (run.status === 1) return { ignored: false, rule: '' }
   throw new UsageError(`git check-ignore 失败（${rel}）：${String(run.stderr || '').trim() || `exit ${run.status}`}`)
+}
+
+/**
+ * 判定某个 path 是否「自成一个 git 仓」。
+ *
+ * 只看 rev-parse 的 rc 不够：path 若是上级仓的普通子目录，git -C <path> rev-parse --git-dir
+ * 同样 rc 0 并输出上级仓的 .git（绝对路径）。所以额外要求 .git 就在该目录下，
+ * 才能真正区分「自己的仓」与「继承自上级仓」。
+ */
+function gitRepoAt(root, rel) {
+  const abs = join(root, rel)
+  if (!existsSync(abs)) return { exists: false, isRepo: false, gitDir: '' }
+  const run = spawnSync('git', ['-C', abs, 'rev-parse', '--git-dir'], { encoding: 'utf8' })
+  if (run.error) throw new UsageError(`git rev-parse 无法执行（${rel}）：${run.error.message}`)
+  const gitDir = String(run.stdout || '').trim()
+  if (run.status !== 0 || gitDir === '') return { exists: true, isRepo: false, gitDir: '' }
+  return { exists: true, isRepo: existsSync(join(abs, '.git')), gitDir }
 }
 
 // ---------------------------------------------------------------- docs 登记表解析
@@ -177,17 +198,39 @@ function readDocNames(root) {
 
 // ---------------------------------------------------------------- 纯判定（自证入口）
 
+/** separate 条目的逐个失败原因，必须能一眼看出是缺 .git / 根索引有文件 / ignore 未命中。 */
+function describeSeparate(entry, repo, count, hit) {
+  const problems = []
+  if (!repo.exists) {
+    problems.push(`目录不存在：${entry.path}`)
+  } else if (!repo.isRepo) {
+    problems.push(
+      repo.gitDir
+        ? `缺 .git：${entry.path} 不是独立仓（rev-parse 得到 ${repo.gitDir}，来自上级仓）`
+        : `缺 .git：${entry.path} 不是 git 仓（rev-parse 失败）`,
+    )
+  }
+  if (count > 0) problems.push(`根索引里有 ${count} 个文件（separate 只登记、不跟踪，应全部移出根索引）`)
+  if (hit.ignored !== true) problems.push(`ignore 未命中：根 .gitignore 没有命中 ${entry.path} 的规则`)
+  if (problems.length > 0) return { ok: false, detail: problems.join('；') }
+  return { ok: true, detail: `独立仓（${entry.path}/.git）；根索引 0 个文件；被忽略${hit.rule ? `（${hit.rule}）` : ''}` }
+}
+
 /**
  * 三方对账的纯函数：不碰磁盘，夹具可直接构造。
- * tracked: Map<name, number>；ignored: Map<name, {ignored: boolean, rule: string}>；docNames: string[]
+ * tracked:  Map<name, number>                          根仓索引里该 path 下的文件数
+ * ignored:  Map<name, {ignored, rule}>                 根 ignore 规则命中情况
+ * separate: Map<name, {exists, isRepo, gitDir}>        path 是否自成 git 仓
+ * docNames: string[]
  */
-export function evaluate({ projects, tracked, ignored, docNames }) {
+export function evaluate({ projects, tracked, ignored, separate, docNames }) {
   const names = Object.keys(projects)
+  const factOf = (map, name, fallback) => (map instanceof Map ? map.get(name) : undefined) ?? fallback
 
-  const rowsTracked = names
+  const rowsInRepo = names
     .filter((name) => projects[name].tracking === 'in-repo')
     .map((name) => {
-      const count = tracked.get(name) ?? 0
+      const count = factOf(tracked, name, 0)
       return {
         name,
         path: projects[name].path,
@@ -195,10 +238,22 @@ export function evaluate({ projects, tracked, ignored, docNames }) {
         detail: count > 0 ? `git 索引 ${count} 个文件` : '目录下没有任何文件在 git 索引里',
       }
     })
+
+  const rowsSeparate = names
+    .filter((name) => projects[name].tracking === 'separate')
+    .map((name) => {
+      const entry = projects[name]
+      const repo = factOf(separate, name, { exists: false, isRepo: false, gitDir: '' })
+      const count = factOf(tracked, name, 0)
+      const hit = factOf(ignored, name, { ignored: false, rule: '' })
+      const verdict = describeSeparate(entry, repo, count, hit)
+      return { name, path: entry.path, ok: verdict.ok, detail: verdict.detail }
+    })
+
   const rowsIgnored = names
     .filter((name) => projects[name].tracking === 'ignored')
     .map((name) => {
-      const hit = ignored.get(name) ?? { ignored: false, rule: '' }
+      const hit = factOf(ignored, name, { ignored: false, rule: '' })
       return {
         name,
         path: projects[name].path,
@@ -219,18 +274,24 @@ export function evaluate({ projects, tracked, ignored, docNames }) {
       {
         id: ASSERTIONS[0].id,
         title: ASSERTIONS[0].title,
-        ok: rowsTracked.every((row) => row.ok),
-        items: rowsTracked,
+        ok: rowsInRepo.every((row) => row.ok),
+        items: rowsInRepo,
       },
       {
         id: ASSERTIONS[1].id,
         title: ASSERTIONS[1].title,
-        ok: rowsIgnored.every((row) => row.ok),
-        items: rowsIgnored,
+        ok: rowsSeparate.every((row) => row.ok),
+        items: rowsSeparate,
       },
       {
         id: ASSERTIONS[2].id,
         title: ASSERTIONS[2].title,
+        ok: rowsIgnored.every((row) => row.ok),
+        items: rowsIgnored,
+      },
+      {
+        id: ASSERTIONS[3].id,
+        title: ASSERTIONS[3].title,
         ok: docsOk,
         missing,
         extra,
@@ -244,18 +305,31 @@ export function evaluate({ projects, tracked, ignored, docNames }) {
 
 // ---------------------------------------------------------------- 真实运行
 
+function collectFacts(root, projects) {
+  const tracked = new Map()
+  const ignored = new Map()
+  const separate = new Map()
+  for (const name of Object.keys(projects)) {
+    const entry = projects[name]
+    if (entry.tracking === 'in-repo') {
+      tracked.set(name, gitTrackedCount(root, entry.path))
+    } else if (entry.tracking === 'separate') {
+      tracked.set(name, gitTrackedCount(root, entry.path))
+      separate.set(name, gitRepoAt(root, entry.path))
+      ignored.set(name, gitIgnoreRule(root, entry.path))
+    } else {
+      ignored.set(name, gitIgnoreRule(root, entry.path))
+    }
+  }
+  return { tracked, ignored, separate }
+}
+
 function run(root) {
   const { schema, updatedAt, projects } = readConfig(root)
   const names = Object.keys(projects)
-  const tracked = new Map()
-  const ignored = new Map()
-  for (const name of names) {
-    const entry = projects[name]
-    if (entry.tracking === 'in-repo') tracked.set(name, gitTrackedCount(root, entry.path))
-    else ignored.set(name, gitIgnoreRule(root, entry.path))
-  }
+  const { tracked, ignored, separate } = collectFacts(root, projects)
   const docNames = readDocNames(root)
-  const { assertions } = evaluate({ projects, tracked, ignored, docNames })
+  const { assertions } = evaluate({ projects, tracked, ignored, separate, docNames })
   return {
     schema,
     updatedAt,
@@ -263,6 +337,7 @@ function run(root) {
     projects: names.map((name) => ({
       name,
       role: projects[name].role,
+      kind: projects[name].kind,
       path: projects[name].path,
       tracking: projects[name].tracking,
     })),
@@ -316,41 +391,117 @@ function fixtureProjects(overrides = {}) {
   }
 }
 
-function selfTest() {
+const FIXTURE_SEP_ENTRY = {
+  name: 'sep',
+  role: 'packaging',
+  kind: 'internal',
+  path: 'sep',
+  tracking: 'separate',
+  summary: 'self-test fixture: separate 条目',
+  entry: ['deveco-*/PKGBUILD'],
+  test: null,
+  docs: ['sep/README.md'],
+  remote: null,
+  status: 'active',
+}
+
+const FIXTURE_DOCS = [
+  '# fixture',
+  '',
+  '| 名字 | 类型 | 路径 |',
+  '|---|---|---|',
+  '| `sep` | 独立仓 | `sep/` |',
+  '',
+].join('\n')
+
+/** 在 os.tmpdir() 下造一个真 git 仓夹具根：根仓 + sep 子目录，可选 sep 自带 .git / 根索引跟踪它。 */
+function makeRepoFixture({ withOwnGit, rootIndexTracks }) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-projects-'))
+  const git = (cwd, args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+    if (result.error) throw new UsageError(`自证夹具 git ${args.join(' ')} 无法执行：${result.error.message}`)
+    if (result.status !== 0) {
+      throw new UsageError(`自证夹具 git ${args.join(' ')} 失败：${String(result.stderr || '').trim() || `exit ${result.status}`}`)
+    }
+    return String(result.stdout || '')
+  }
+  git(dir, ['init', '-q'])
+  mkdirSync(join(dir, 'sep'), { recursive: true })
+  mkdirSync(join(dir, dirname(DOCS_FILE)), { recursive: true })
+  writeFileSync(join(dir, 'sep', 'a.txt'), 'fixture\n')
+  writeFileSync(join(dir, '.gitignore'), '/sep/\n')
+  writeFileSync(
+    join(dir, CONFIG_FILE),
+    JSON.stringify({ schema: 1, updated_at: 'self-test', note: 'fixture', projects: { sep: FIXTURE_SEP_ENTRY } }, null, 2),
+  )
+  writeFileSync(join(dir, DOCS_FILE), FIXTURE_DOCS)
+  if (rootIndexTracks) git(dir, ['add', '-f', join('sep', 'a.txt')])
+  if (withOwnGit) git(join(dir, 'sep'), ['init', '-q'])
+  return dir
+}
+
+/** 内存夹具：纯 evaluate 输入，覆盖基线 / 多一个 / 少一个 / 忽略失效 / 索引为空。 */
+function memoryCases() {
   const projects = fixtureProjects()
   const okTracked = new Map([['alpha', 3]])
   const okIgnored = new Map([['beta', { ignored: true, rule: '.gitignore:1:/beta/' }]])
-  const cases = [
+  const noneSeparate = new Map()
+  return [
     {
       name: '基线：三方一致时全部通过',
-      input: { projects, tracked: okTracked, ignored: okIgnored, docNames: ['alpha', 'beta'] },
-      expect: { ok: true, failed: [] },
+      input: { projects, tracked: okTracked, ignored: okIgnored, separate: noneSeparate, docNames: ['alpha', 'beta'] },
+      expect: { failed: [] },
     },
     {
       name: '多一个：docs 出现 json 里没有的名字',
-      input: { projects, tracked: okTracked, ignored: okIgnored, docNames: ['alpha', 'beta', 'gamma'] },
-      expect: { ok: false, failed: ['docs-names'], extra: ['gamma'] },
+      input: { projects, tracked: okTracked, ignored: okIgnored, separate: noneSeparate, docNames: ['alpha', 'beta', 'gamma'] },
+      expect: { failed: ['docs-names'], extra: ['gamma'] },
     },
     {
       name: '少一个：docs 漏登记 json 里的名字',
-      input: { projects, tracked: okTracked, ignored: okIgnored, docNames: ['alpha'] },
-      expect: { ok: false, failed: ['docs-names'], missing: ['beta'] },
+      input: { projects, tracked: okTracked, ignored: okIgnored, separate: noneSeparate, docNames: ['alpha'] },
+      expect: { failed: ['docs-names'], missing: ['beta'] },
     },
     {
       name: '忽略规则失效：ignored 路径未被 git 命中',
-      input: { projects, tracked: okTracked, ignored: new Map([['beta', { ignored: false, rule: '' }]]), docNames: ['alpha', 'beta'] },
-      expect: { ok: false, failed: ['ignored-rule'] },
+      input: {
+        projects,
+        tracked: okTracked,
+        ignored: new Map([['beta', { ignored: false, rule: '' }]]),
+        separate: noneSeparate,
+        docNames: ['alpha', 'beta'],
+      },
+      expect: { failed: ['ignored-rule'] },
     },
     {
       name: '索引为空：in-repo 路径没有文件在 git 里',
-      input: { projects, tracked: new Map([['alpha', 0]]), ignored: okIgnored, docNames: ['alpha', 'beta'] },
-      expect: { ok: false, failed: ['in-repo-tracked'] },
+      input: { projects, tracked: new Map([['alpha', 0]]), ignored: okIgnored, separate: noneSeparate, docNames: ['alpha', 'beta'] },
+      expect: { failed: ['in-repo-tracked'] },
     },
   ]
+}
 
+/** 真 git 仓夹具：覆盖新增的两条 separate 判红路径。 */
+function repoCases() {
+  return [
+    {
+      name: '判红①：separate 指向一个没有 .git 的目录',
+      options: { withOwnGit: false, rootIndexTracks: false },
+      expectReason: '缺 .git',
+    },
+    {
+      name: '判红②：separate 对应的路径被根索引跟踪',
+      options: { withOwnGit: true, rootIndexTracks: true },
+      expectReason: '根索引里有',
+    },
+  ]
+}
+
+function selfTest() {
   let failures = 0
   const lines = []
-  for (const testCase of cases) {
+
+  for (const testCase of memoryCases()) {
     const { assertions } = evaluate(testCase.input)
     const failed = assertions.filter((assertion) => !assertion.ok).map((assertion) => assertion.id).sort()
     const expected = [...testCase.expect.failed].sort()
@@ -363,8 +514,36 @@ function selfTest() {
     lines.push(`${checked ? 'PASS' : 'FAIL'}  ${testCase.name}`)
     lines.push(`      期望失败断言 [${expected.join(',') || '无'}] 实得 [${failed.join(',') || '无'}]`)
   }
+
+  for (const testCase of repoCases()) {
+    let dir = null
+    let checked = false
+    let observed = ''
+    try {
+      dir = makeRepoFixture(testCase.options)
+      const result = run(dir)
+      const assertion = result.assertions.find((item) => item.id === 'separate-self-contained')
+      const others = result.assertions.filter((item) => item.id !== 'separate-self-contained' && !item.ok).map((item) => item.id)
+      const detail = assertion?.items?.[0]?.detail ?? ''
+      observed = `separate-self-contained=${assertion?.ok ? 'ok' : 'fail'}；原因「${detail}」`
+      checked =
+        assertion !== undefined &&
+        assertion.ok === false &&
+        others.length === 0 &&
+        detail.includes(testCase.expectReason)
+    } catch (error) {
+      observed = `夹具异常：${error.message}`
+    } finally {
+      if (dir !== null) rmSync(dir, { recursive: true, force: true })
+    }
+    if (!checked) failures += 1
+    lines.push(`${checked ? 'PASS' : 'FAIL'}  ${testCase.name}`)
+    lines.push(`      期望判定红且原因含「${testCase.expectReason}」；实得 ${observed}`)
+  }
+
+  const total = memoryCases().length + repoCases().length
   lines.push('')
-  lines.push(`自证 ${failures === 0 ? '通过' : '失败'}：${cases.length - failures}/${cases.length} 个夹具符合预期（exit ${failures === 0 ? 0 : 1}）`)
+  lines.push(`自证 ${failures === 0 ? '通过' : '失败'}：${total - failures}/${total} 个夹具符合预期（exit ${failures === 0 ? 0 : 1}）`)
   return { ok: failures === 0, text: lines.join('\n') }
 }
 

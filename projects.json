@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-26",
+  "updated_at": "2026-11-29",
   "note": "子项目登记的唯一机器可读真源，由 scripts/check-projects.mjs 与 docs/projects.md 对账。新增子项目必须同时改本文件与 docs/projects.md 的登记表（名字集合必须相等）。",
   "projects": {
     "apk2hap-cli": {
@@ -16,16 +16,16 @@
       "remote": "git@github.com:Han-Haocheng/apk2hap.git",
       "status": "active"
     },
-    "apk2hap-plugin-kit": {
-      "name": "apk2hap-plugin-kit",
-      "role": "package",
+    "archlinux-install": {
+      "name": "archlinux-install",
+      "role": "packaging",
       "kind": "internal",
-      "path": "apk2hap-plugin-kit",
-      "tracking": "in-repo",
-      "summary": "插件适配共享层：tools-spec.json 是 18 个工具清单的唯一真源，src/ 提供 spawn 调用器、超时与退出码映射",
-      "entry": ["src/index.js", "src/spec.js", "src/run.js", "tools-spec.json"],
-      "test": "node --test tests/",
-      "docs": ["apk2hap-plugin-kit/README.md"],
+      "path": "archlinux-install",
+      "tracking": "separate",
+      "summary": "只保存 Arch 下安装 DevEco 所需 PKGBUILD 与构建/兼容脚本（deveco-* 五个包 + harmony-tools-url）；AUR 工作副本与推送在 ~/build 下进行，不在本仓。该目录自成一个独立 git 仓，本仓只在登记里写一行、不跟踪它的文件",
+      "entry": ["deveco-*/PKGBUILD"],
+      "test": null,
+      "docs": ["archlinux-install/README.md"],
       "remote": null,
       "status": "active"
     },
@@ -41,19 +41,6 @@
       "docs": ["dsh-apk2hap/README.md"],
       "remote": null,
       "status": "active"
-    },
-    "archlinux-install": {
-      "name": "archlinux-install",
-      "role": "external",
-      "kind": "external",
-      "path": "archlinux-install",
-      "tracking": "ignored",
-      "summary": "外部项目守着：deveco-linux-support 的 AUR 工作副本（四个 deveco 包），暂存于本目录，不属本仓",
-      "entry": [],
-      "test": null,
-      "docs": [],
-      "remote": "四个 AUR 仓（deveco-*），各自独立",
-      "status": "external"
     }
   }
 }
