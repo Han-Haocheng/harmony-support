@@ -34,7 +34,7 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 `port` 只编排 CLI 入口，不实现转换。它的第一个阶段是 `analyze-coupling`，其余阶段调更靠后的工具。prepare 链在 `port` **之外**：没有任何 `port` 参数能产出闭包、上下文包或 golden。
 
-**一切都从栈判定开始。** 跑任何阶段前，`port` 先在进程内判定输入栈（`apk2hap-cli/src/inventory/detect-stack.ts`，由 `apk2hap-cli/src/orchestration/port.ts:1811` 调用）。判定输入：给了 `--stack-input <dir|apk>` 就用它，否则用 `--src`；两者都没有时，闸门本身即用法错误。只有闸门退出 0（本工具执行转写）才进入九阶段。退出 2（判不出输入类型）、5（存在 external 路线：拒绝转写并写出交接包）与 6（全部不可迁移）都会在阶段 1 之前中止，因此不跑任何阶段、也不产生阶段日志。产物在 `<logs>/stack/`（`input.json`、`verdict.json`，退出 5 时另有 `handoff.json`），外加 `<logs>/stack-gate.log` 与 `<logs>/stack-gate.json`；报告新增可选 `stackGate` 字段。契约：`docs/contracts/stack-input.md`、`stack-verdict.md`、`handoff-pack.md`、`gate-exit-codes.md`。`STAGE_ORDER` 与 `--stages` 语义未变，`--skip-stack-gate` 仅调试用。
+**一切都从栈判定开始。** 跑任何阶段前，`port` 先在进程内判定输入栈（`apk2hap-cli/src/inventory/detect-stack.ts`，由 `apk2hap-cli/src/orchestration/port.ts:1811` 调用）。判定输入：给了 `--stack-input <dir|apk>` 就用它，否则用 `--src`；两者都没有时，闸门本身即用法错误。只有闸门退出 0（本工具执行转写）才进入九阶段。退出 2（判不出输入类型）、5（存在 external 路线：拒绝转写并写出交接包）与 6（全部不可迁移）都会在阶段 1 之前中止，因此不跑任何阶段、也不产生阶段日志。产物在 `<logs>/stack/`（`input.json`、`verdict.json`，退出 5 时另有 `handoff.json`），外加 `<logs>/stack-gate.log` 与 `<logs>/stack-gate.json`；报告新增可选 `stackGate` 字段。契约：`docs/contracts/stack-input.md`、`stack-verdict.md`、`apk2hap-cli/docs/contracts/handoff-pack.md`、`gate-exit-codes.md`。`STAGE_ORDER` 与 `--stages` 语义未变，`--skip-stack-gate` 仅调试用。
 
 | prepare 步骤 | 入口 | 输入 | 输出 |
 |---|---|---|---|

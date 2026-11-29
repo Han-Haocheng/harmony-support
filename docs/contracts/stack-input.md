@@ -2,7 +2,7 @@
 
 契约版本: 6
 
-> 2026-11-22（Lead 裁决 R1/C1/C2/H2/I1/I2：kind 只描述输入形态、作用域按栈解析；`stacks` 增加 `web`/`cordova`/`ionic`；`scope.excluded[].reason` 扩为四类（补 `not-in-include-closure`/`symlink-skipped`），登记排除优先级与同路径唯一）。依据：out/verify/report.md、out/verify/results.json、docs/migration-routes.md。判定入口已落地；实现侧需接受 `stack-input/6`（此前 `/2` 兼容 `/1`，`/3`–`/5` 已登记）。
+> 2026-11-22（Lead 裁决 R1/C1/C2/H2/I1/I2：kind 只描述输入形态、作用域按栈解析；`stacks` 增加 `web`/`cordova`/`ionic`；`scope.excluded[].reason` 扩为四类（补 `not-in-include-closure`/`symlink-skipped`），登记排除优先级与同路径唯一）。依据：out/verify/report.md、out/verify/results.json、apk2hap-cli/docs/migration-routes.md。判定入口已落地；实现侧需接受 `stack-input/6`（此前 `/2` 兼容 `/1`，`/3`–`/5` 已登记）。
 
 ## 1. 契约目的
 

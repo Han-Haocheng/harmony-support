@@ -14,13 +14,13 @@ The root README only lists entry points; the complete documentation lives here. 
 | 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 33 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 33 entrypoints. |
 | 流程 / Workflow | [workflow.md](workflow.md) | [workflow.zh-CN.md](workflow.zh-CN.md) | 端到端可执行流程：prepare 与 port 的边界、阶段与门禁的失败处置、人工介入点、签名与装机链。 / Executable end-to-end procedure: prepare/port boundary, stage and gate failure handling, intervention points, signing and install chain. |
 | 案例证据 / Case evidence | [cases.md](cases.md) | [cases.zh-CN.md](cases.zh-CN.md) | 三个案例的可复跑证据与许可边界。 / Reproducible evidence and licensing boundaries for the three cases. |
-| 迁移路线表 / Migration routes | — | [migration-routes.md](migration-routes.md) | 八条 APK→HAP 路线的判定口径、交接与验收边界。 / Judgment, handoff, and acceptance boundaries for the eight APK-to-HAP routes. |
+| 迁移路线表 / Migration routes | — | [migration-routes.md](../apk2hap-cli/docs/migration-routes.md) | 八条 APK→HAP 路线的判定口径、交接与验收边界。 / Judgment, handoff, and acceptance boundaries for the eight APK-to-HAP routes. |
 
 ## 契约 / Contracts
 
 | 文档 / Doc | English | 中文 | 讲什么 / What it covers |
 |---|---|---|---|
-| 契约集 / Contracts | — | [exit-codes](contracts/gate-exit-codes.md) · [handoff-pack](contracts/handoff-pack.md) · [migration-route](contracts/migration-route.md) · [stack-input](contracts/stack-input.md) · [stack-verdict](contracts/stack-verdict.md) · [translation-policy](contracts/translation-policy.md) | 闸门退出码、交接包、路线注册表、栈判定输入/输出与翻译政策的契约正文与版本。 / Contract texts and versions for gate exit codes, handoff packs, the route registry, stack input/verdict, and translation policy. |
+| 契约集 / Contracts | — | [exit-codes](contracts/gate-exit-codes.md) · [handoff-pack](../apk2hap-cli/docs/contracts/handoff-pack.md) · [migration-route](../apk2hap-cli/docs/contracts/migration-route.md) · [stack-input](contracts/stack-input.md) · [stack-verdict](contracts/stack-verdict.md) · [translation-policy](contracts/translation-policy.md) | 闸门退出码、交接包、路线注册表、栈判定输入/输出与翻译政策的契约正文与版本。 / Contract texts and versions for gate exit codes, handoff packs, the route registry, stack input/verdict, and translation policy. |
 
 ## 设计与分析（内部）/ Design & analysis (internal)
 

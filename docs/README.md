@@ -2,6 +2,7 @@
 
 > **路径约定**：本文档代码路径均相对 `apk2hap-cli/`，实际运行需先 `cd apk2hap-cli`。
 > 仓库级文件（`README.md`、`HANDOFF.md`、`LICENSE`、`THIRD_PARTY_LICENSES`）与 `docs/` 在项目根；
+> 例外：迁移路线表与 migration-route / handoff-pack 两份随包契约在包内 `apk2hap-cli/docs/`（见 §2）；
 > 代码、规则、案例、测试在 `apk2hap-cli/`。代码块里的命令示例保持原样，按上面的 `cd` 前提执行。
 
 本仓（harmony-support）自 2026-11-26 起把 git 元数据、文档与仓库级公共文件提到项目根，
@@ -40,8 +41,8 @@
 
 - **登记与治理**：[projects.md](projects.md)（子项目登记表与三方真源规则）、[../AGENTS.md](../AGENTS.md)（全局约定）
 - **定位与架构**：[positioning.md](positioning.md)、[architecture.md](architecture.md) / [architecture.zh-CN.md](architecture.zh-CN.md)、[project-structure.md](project-structure.md)
-- **流程与工具**：[workflow.md](workflow.md) / [workflow.zh-CN.md](workflow.zh-CN.md)、[tools.md](tools.md) / [tools.zh-CN.md](tools.zh-CN.md)、[case-runner.md](case-runner.md)、[migration-routes.md](migration-routes.md)、[cases.md](cases.md) / [cases.zh-CN.md](cases.zh-CN.md)
-- **契约**：[contracts/](contracts/)（gate-exit-codes、handoff-pack、migration-route、stack-input、stack-verdict、translation-policy）
+- **流程与工具**：[workflow.md](workflow.md) / [workflow.zh-CN.md](workflow.zh-CN.md)、[tools.md](tools.md) / [tools.zh-CN.md](tools.zh-CN.md)、[case-runner.md](case-runner.md)、[migration-routes.md](../apk2hap-cli/docs/migration-routes.md)、[cases.md](cases.md) / [cases.zh-CN.md](cases.zh-CN.md)
+- **契约**：[contracts/](contracts/)（gate-exit-codes、stack-input、stack-verdict、translation-policy）＋随包走 [apk2hap-cli/docs/contracts/](../apk2hap-cli/docs/contracts/)（migration-route、handoff-pack）
 - **设计与分析（内部，中文）**：[modules.md](modules.md)、[measurements.md](measurements.md)、[review-report.md](review-report.md)、[tooling-backlog.md](tooling-backlog.md)、[language-adapters.md](language-adapters.md)、[ui-semantic-mapping.md](ui-semantic-mapping.md)、[ohpm-equivalence.md](ohpm-equivalence.md)、[js-ts-candidates.md](js-ts-candidates.md)、[js-ts-scale-candidates.md](js-ts-scale-candidates.md)、[manual-reduction.md](manual-reduction.md)、[agent-slot-reduction.md](agent-slot-reduction.md)、[ui-headroom.md](ui-headroom.md)、[automation-headroom.md](automation-headroom.md)
 
 数据文件：[module-domain.json](module-domain.json)（模块-域映射，被 `cli/docs-metrics.ts` 等读取）。

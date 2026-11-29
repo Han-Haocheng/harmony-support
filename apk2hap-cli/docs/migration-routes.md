@@ -1,6 +1,8 @@
 # 十条迁移路线表（APK → HAP）
 
-[文档索引](README.md)
+[文档索引](../../docs/README.md)
+
+> 位置：本文件与同目录 [contracts/](contracts/)（migration-route、handoff-pack）随 `apk2hap-cli` 包走（独立仓形态仍是包内 `docs/`）；其余文档在容器根 [docs/](../../docs/)。
 
 > 用途：给人和 Agent 同一份可查的路线判定与交接口径；只描述「怎么判、交给谁、怎么算成功、不覆盖什么」，不描述实现。
 > 骨架：每条路线固定十项，缺一项即不合格（§6 有机械校验）。
@@ -11,14 +13,14 @@
 
 1. 拿输入形态（源码树 / APK zip 列表）先过 §4 总表，筛出候选路线。
 2. 打开候选路线第 3 行「检测判据」，逐项对照源码文件与 zip 内路径；判据是"与"关系，不是看到关键词就算命中。
-3. 命中后按 §2 写 verdict：`projectRoute` + `moduleRoutes[]` + `residual`（三键必填；形状以 [docs/contracts/stack-verdict.md](contracts/stack-verdict.md) 为准）。
+3. 命中后按 §2 写 verdict：`projectRoute` + `moduleRoutes[]` + `residual`（三键必填；形状以 [docs/contracts/stack-verdict.md](../../docs/contracts/stack-verdict.md) 为准）。
 4. 任一判定层 `confidence=low` 或 `ambiguous` 非空 → 该层 `route=null`、`requiresHuman=true`（规则 C），不得挑"最接近的路线"。
 5. 按第 5 行交接：`null` 表示本工具执行（退出码 0），否则交外部工具链并附交接包（退出码 5）。
 6. 按第 6 行验收；确认无法源码级迁移才落 `cannot-recover`，且必须带证据。
 
 ## 2. 路由记录：字段以契约定义，本表只定路线
 
-判定输出（verdict）的字段、层级与低置信度约束**不在本文档定义**，一律以 [stack-verdict.md](contracts/stack-verdict.md) 为准；交接包见 [handoff-pack.md](contracts/handoff-pack.md)，退出码见 [gate-exit-codes.md](contracts/gate-exit-codes.md)。本节只写三条与「路线」直接相关的规则。
+判定输出（verdict）的字段、层级与低置信度约束**不在本文档定义**，一律以 [stack-verdict.md](../../docs/contracts/stack-verdict.md) 为准；交接包见 [handoff-pack.md](contracts/handoff-pack.md)，退出码见 [gate-exit-codes.md](../../docs/contracts/gate-exit-codes.md)。本节只写三条与「路线」直接相关的规则。
 
 | 规则 | 内容 | 落到契约 |
 |---|---|---|
@@ -39,14 +41,14 @@
 | 6 | 本次运行没有任何可执行部分（terminal，无交接） | **全部**模块均 `cannot-recover`，且无 external | verdict（`projectRoute.route="cannot-recover"` + 证据），不产交接包、不执行 |
 | 2 | 输入不合法，或无法判定 | 缺/坏输入、`low`、`ambiguous` 非空、`kind=unknown`；此时 `projectRoute.route=null` | 可无 verdict；必须带 reason，人工确认 |
 | 1 | 执行失败 | 判定完成但读写/写包/内部异常 | 错误信息 + 已落盘部分产物 |
-| 3 | **已占用**：adapt-arkts 残留、gen-golden 输出不稳定、diff-gate needs-review、case 必需 stage SKIP | 四个既有工具 | 不得复用（[gate-exit-codes](contracts/gate-exit-codes.md) §2.2） |
+| 3 | **已占用**：adapt-arkts 残留、gen-golden 输出不稳定、diff-gate needs-review、case 必需 stage SKIP | 四个既有工具 | 不得复用（[gate-exit-codes](../../docs/contracts/gate-exit-codes.md) §2.2） |
 | 4 | **已占用**：gen-golden 缺 harness | gen-golden | 不得复用（同表 §2.2） |
 
 > 判定/路由入口永不返回 3/4。优先级 **2 > 1 > 5 > 0 > 6**：6 只在"没有任何可执行部分"时出现；部分模块 blocked 不是失败，按 0 处理并把 blocked 模块写进 `verdict.blockers`（必须打印）；external 永远是 5。
 
 > 例子（legado）：`modules:rhino` 带 Rhino 动态脚本，落 `cannot-recover`；app、modules:book 仍可迁移 → 整体退出码 **0**，`verdict.blockers` 含 rhino 并打印，**不是 6**。这是"部分可执行 + 部分 blocked"的标准形态。
 
-> 现有工具口径：[tools.md](tools.md):35（adapt 0/1/2/3）、`apk2hap-cli/src/orchestration/port.ts:89`（port 0/1/2）。
+> 现有工具口径：[tools.md](../../docs/tools.md):35（adapt 0/1/2/3）、`apk2hap-cli/src/orchestration/port.ts:89`（port 0/1/2）。
 
 ## 4. 路线总表
 
@@ -92,11 +94,11 @@
 | 3 | 检测判据（源码 / APK） | 源码：`apk2hap-cli/src/main/java` 或 `apk2hap-cli/src/main/kotlin`、`build.gradle(.kts)`、`AndroidManifest.xml`，逻辑能抽出闭包；**无**第 5.2–5.9 的框架标记。APK：`classes.dex`（可多 dex）、`resources.arsc`、普通 JNI `lib/*/lib*.so`；**无** `libflutter.so`、`libhermes*.so`、`libreactnativejni.so`、`resources/app.asar`；APK 侧只能排除指纹、不能证明源码可迁（源码路线不适用于纯 APK 输入；纯 APK 另走 apk 分支判据）。 |
 | 4 | 前置条件 | Node >= 22（[package.json](../package.json) `engines`）；闭包 + golden（`gen-golden` 缺 harness 时 exit 4，[apk2hap-cli/skills/apk2hap-cli/SKILL.md](../skills/apk2hap-cli/SKILL.md)）；JVM 目标需 `javac`/`java`；必须有源码，纯 APK 不适用。 |
 | 5 | 交接方式 | null（本工具执行）：`node cli/port.ts`（L2–L6 九阶段）、`apk2hap-cli/cli/adapt-arkts.ts`、`apk2hap-cli/cli/transcribe-pack.ts`。 |
-| 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`apk2hap-cli/src/arkts/reachability-probe.ts:17`）。 |
-| 7 | 能力边界 limits | ① 不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（[manual-reduction](manual-reduction.md):153）；② 不保证跨文件类型语义自动闭合（[positioning](positioning.md):61），靠 residual 人工；③ 只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（[js-ts-candidates](js-ts-candidates.md):151）；④ N 类（Rhino/JNI/Cronet/libarchive）不进本路线（[manual-reduction](manual-reduction.md) §1：65 文件 / 10,263 行 / 2.54%）；⑤ 可机械化率按行 3.7%（A 类 588/15,798 行，100 槽）、需语义 80.3%（12,680/15,798 行）：**分母是闭包内 agent 可写行（15,798 行）**，本轮实测，脚本在 `out/verify/`（未入库）；与 manual-reduction §1 的 A 类 6.82%（分母全仓 404,343 行）不可直接比较。 |
+| 6 | 验收方式 | `verify-fidelity` 100% 且无缺失场景（[docs/workflow.md](../../docs/workflow.md):107）；`adapt` 残留 0，或书面 `--allow-residuals` 例外（[docs/workflow.md](../../docs/workflow.md):93、:108）；`reachability-probe` 0 个 ArkTS 错误（`apk2hap-cli/src/arkts/reachability-probe.ts:17`）。 |
+| 7 | 能力边界 limits | ① 不迁移 UI：Canvas、自定义 Layout、动画、手势、WebView、AndroidView 不自动转写（[manual-reduction](../../docs/manual-reduction.md):153）；② 不保证跨文件类型语义自动闭合（[positioning](../../docs/positioning.md):61），靠 residual 人工；③ 只接受能建 golden 的行为——legado web 案例 95.4% 代码建不出 golden（[js-ts-candidates](../../docs/js-ts-candidates.md):151）；④ N 类（Rhino/JNI/Cronet/libarchive）不进本路线（[manual-reduction](../../docs/manual-reduction.md) §1：65 文件 / 10,263 行 / 2.54%）；⑤ 可机械化率按行 3.7%（A 类 588/15,798 行，100 槽）、需语义 80.3%（12,680/15,798 行）：**分母是闭包内 agent 可写行（15,798 行）**，本轮实测，脚本在 `out/verify/`（未入库）；与 manual-reduction §1 的 A 类 6.82%（分母全仓 404,343 行）不可直接比较。 |
 | 8 | 证据级别 / verificationDepth | self；verificationDepth：repo-read（读本仓文档/代码，未跑真实样本） |
-| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[docs/workflow.md](workflow.md):93,107–108、[docs/tools.md](tools.md):35、[docs/manual-reduction.md](manual-reduction.md)、[docs/positioning.md](positioning.md):61、[docs/js-ts-candidates.md](js-ts-candidates.md):151。 |
-| 10 | 未验证项 | ① 3.7% / 80.3% / 588 行只能在本机 `out/verify/` 存在时复算，入库文档标注「本轮实测、跨环境不可复算」；② 22 文件基线（[review-report.md](review-report.md)）本轮未重跑，标注「本轮实测、跨环境不可复算」；③ UI 等价无验证方法（不在范围）；④ 未建立"哪些 Android 依赖会自动断"的识别清单。 |
+| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[docs/workflow.md](../../docs/workflow.md):93,107–108、[docs/tools.md](../../docs/tools.md):35、[docs/manual-reduction.md](../../docs/manual-reduction.md)、[docs/positioning.md](../../docs/positioning.md):61、[docs/js-ts-candidates.md](../../docs/js-ts-candidates.md):151。 |
+| 10 | 未验证项 | ① 3.7% / 80.3% / 588 行只能在本机 `out/verify/` 存在时复算，入库文档标注「本轮实测、跨环境不可复算」；② 22 文件基线（[review-report.md](../../docs/review-report.md)）本轮未重跑，标注「本轮实测、跨环境不可复算」；③ UI 等价无验证方法（不在范围）；④ 未建立"哪些 Android 依赖会自动断"的识别清单。 |
 
 ### 5.2 kmp-logic-reuse
 
@@ -135,12 +137,12 @@
 | 1 | route id / 定义 | **recompile-flutter**：Dart/Flutter 代码不动，用 OpenHarmony 版 Flutter SDK 重新编译成 HAP。 |
 | 2 | 适用技术栈与 UI 范式 | Flutter（Dart）+ Flutter 插件；UI 范式为 Flutter widget。 |
 | 3 | 检测判据（源码 / APK） | 源码：`pubspec.yaml` 含 `flutter:` sdk 依赖、`lib/main.dart`、`android/`+`ios/`、`.metadata`。APK：`lib/*/libflutter.so`、`assets/flutter_assets/**`（`AssetManifest.json`、`kernel_blob.bin`）；release 包另有 `lib/*/libapp.so`（AOT）。 |
-| 4 | 前置条件 | [gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter)；OpenHarmony SDK API12；DevEco Studio 或 command-line-tools 5.0；JDK17；需源码（Dart）。本项目机器当前没有 flutter（[docs/language-adapters.md](language-adapters.md):13，2026-11-10）。 |
+| 4 | 前置条件 | [gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter)；OpenHarmony SDK API12；DevEco Studio 或 command-line-tools 5.0；JDK17；需源码（Dart）。本项目机器当前没有 flutter（[docs/language-adapters.md](../../docs/language-adapters.md):13，2026-11-10）。 |
 | 5 | 交接方式 | 外部 Flutter-OHOS 工具链：`flutter create --platforms ohos` 生成 `ohos/` 工程，`flutter build hap --release` 出包；产物 `ohos/entry/build/default/outputs/default/entry-default-signed.hap`。 |
 | 6 | 验收方式 | `flutter build hap --release` exit 0 且产出 signed hap；安装启动；主要页面 smoke（不做像素等价承诺）。 |
 | 7 | 能力边界 limits | ① 不覆盖无 ohos 实现的 plugin、自写 Platform Channel、依赖 Google 服务的插件；② 不覆盖从已发 APK 反推 Dart（无源码即不可用）；③ 不保证 UI/性能等价；④ 已核实的组合只有 API12 + 工具链 5.0（据 Lead 证据），其它版本未核实。 |
 | 8 | 证据级别 / verificationDepth | ecosystem；verificationDepth：entry-level（只查到仓库条目与工具链版本，未本地复现） |
-| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter)、[docs/language-adapters.md](language-adapters.md):13/141（本机无 flutter、0 个 dart 文件）。 |
+| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter)、[docs/language-adapters.md](../../docs/language-adapters.md):13/141（本机无 flutter、0 个 dart 文件）。 |
 | 10 | 未验证项 | ① 本机未装该 SDK、0 个 Dart 文件，未跑通 `build hap`；② 插件覆盖率无数据；③ API12 之外的兼容性；④ signed hap 的签名链与装机流程未核实。 |
 
 ### 5.5 recompile-rn
@@ -211,7 +213,7 @@
 | 2 | 适用技术栈与 UI 范式 | HTML/JS/CSS 任意前端框架（Vue/React/原生）；宿主 ArkTS/ArkUI + `@kit.ArkWeb`；UI 范式是 Web 页面 + 原生壳。 |
 | 3 | 检测判据（源码 / APK） | 源码：前端工程 `index.html` + 构建产物 `dist/`（或 `www/`），`package.json` 无 `react-native`/`electron`；或有 `@tauri-apps/api` / `src-tauri`；或 Capacitor/Cordova 工程。arkweb-host 需 ≥3 分：web 栈成立 2 分；若同时有 index.html 与 vite/webpack/rollup 构建配置再 +1（两条独立证据）；tauri 依赖 +2；capacitor/cordova 或 assets/www +2。仅 index.html 无构建器 = 2 分 → low → route=null、exit 2（规则不放宽）。APK：zip 内 `assets/public/index.html`（Capacitor）、`assets/www/**`（Cordova/Ionic）、`res/raw/**`，dex 含 `android/webkit/WebView`。样例：lx-music-rev 实测 arkweb-host / high / 5 分 / exit 5。 |
 | 4 | 前置条件 | ArkWeb 为平台内置，无需额外 SDK 组件；DevEco/HarmonyOS SDK 版本门槛未核实；需 Web 资产（源码或 dist），不强制 Android 源码。 |
-| 5 | 交接方式 | 外部：本工具无 ArkWeb 执行实现 → 交接包（资产清单 + JSBridge 骨架 + 域名/权限白名单），由 HAP 工程（DevEco/hvigor）执行；退出码 5（external，[docs/contracts/gate-exit-codes.md](contracts/gate-exit-codes.md) §2.3）。 |
+| 5 | 交接方式 | 外部：本工具无 ArkWeb 执行实现 → 交接包（资产清单 + JSBridge 骨架 + 域名/权限白名单），由 HAP 工程（DevEco/hvigor）执行；退出码 5（external，[docs/contracts/gate-exit-codes.md](../../docs/contracts/gate-exit-codes.md) §2.3）。 |
 | 6 | 验收方式 | HAP 内 Web 组件加载资产，无白屏/跨域错误；`registerJavaScriptProxy`（或替代接口 `registerJavaScriptProxyEx`）/ `javaScriptProxy` 注入的对象能被页面同步调用；NDK JSBridge（如需）通。 |
 | 7 | 能力边界 limits | ① 不做 Web API→原生能力的等价映射，逐 API 手写；② 不覆盖 Android WebView 私有行为差异（`addJavascriptInterface` 语义、`file://` 访问、WebSQL/Service Worker），差异清单未建立；③ 不覆盖需 ACL 的系统权限；④ 不保证性能/离线缓存等价；⑤ 本工具当前不产出可编译 HAP 骨架；⑥ Rust/原生核心不可复用，只复用 web 资产（[docs/contracts/migration-route.md](contracts/migration-route.md) §5.5）。 |
 | 8 | 证据级别 / verificationDepth | official（平台官方文档）；verificationDepth：entry-level（官方条目，未真机） |
@@ -230,7 +232,7 @@
 | 6 | 验收方式 | 报告给出可复核证据（zip 路径、许可条款、加固特征），且没有产出转写代码；人工确认结论。 |
 | 7 | 能力边界 limits | ① 不处理"部分可恢复"：混合包必须拆 `moduleRoutes` 逐模块判定，不许整包 cannot-recover；② 不做法律意见，许可判断需人/法务；③ 不能证明"绝对不可恢复"，只能证明"当前证据下不可恢复"；④ 加固特征清单是经验集合，未系统核验。 |
 | 8 | 证据级别 / verificationDepth | self；verificationDepth：repo-read（本仓文档与判定流程） |
-| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[migration-route](contracts/migration-route.md) §2.4、[gate-exit-codes](contracts/gate-exit-codes.md)、[positioning](positioning.md):45、本文件 §2 规则 C。 |
+| 9 | 最后核实日期 + 依据链接 | 2026-11-21；[migration-route](contracts/migration-route.md) §2.4、[gate-exit-codes](../../docs/contracts/gate-exit-codes.md)、[positioning](../../docs/positioning.md):45、本文件 §2 规则 C。 |
 | 10 | 未验证项 | ① 加固特征与厂商的对应关系未核验；② "无源码即不可恢复"是政策判断，不是技术定理；③ 与 moduleRoutes 混用时的报告格式未定义；④ "已判定但不可迁移"的证据门槛未量化。 |
 
 > **职责边界（2026-11-22 用户裁定）**：纯 APK（无源码）在本工具内的终局是 `cannot-recover`——本工具不内置 dex/arsc/manifest 反编译，只做指纹判定与原因说明。
@@ -255,7 +257,7 @@
 机械自检（在仓库根执行，只读；只统计 §5，避免 §3/§4/§6 的数字行干扰）：
 
 ```bash
-node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");const sec=s.split("## 5. ")[1].split("## 6. ")[0];const r=sec.split("\n").filter(l=>/^\| (10|[1-9]) \| /.test(l));console.log("fieldRows",r.length,"emptyCells",r.filter(l=>l.split("|").slice(2,-1).some(c=>!c.trim())).length)'
+node -e 'const s=require("fs").readFileSync("apk2hap-cli/docs/migration-routes.md","utf8");const sec=s.split("## 5. ")[1].split("## 6. ")[0];const r=sec.split("\n").filter(l=>/^\| (10|[1-9]) \| /.test(l));console.log("fieldRows",r.length,"emptyCells",r.filter(l=>l.split("|").slice(2,-1).some(c=>!c.trim())).length)'
 ```
 
 期望：`fieldRows 100 emptyCells 0`。
@@ -284,7 +286,7 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 | D1 | `kmp-cmp-reuse` 置信度 | 不采用 low+null 或 medium+blocking；新增注册表 `selectable`，本条设 false：已登记、文档可查，判定器不得自动选中，遇到时 `projectRoute.route=null`、requiresHuman=true、`ambiguous.candidates` 列出 | 已落地（契约 schema 3） |
 | D2 | 契约文本（`route`、`projectRoute` 对象形态、退出码 6） | 已按裁决落地；本表只引用契约、不复述字段 | 已落地（契约 schema 3 定稿） |
 | D3 | 3.7% / 80.3% / 588 行口径 | 两个口径都保留但写清分母：我们 = 闭包内 agent 可写行 15,798，本轮实测，`out/verify/` 未入库，跨环境不可复算；manual-reduction = 全仓 404,343 行 | 本表已写 |
-| D4 | [README.md](README.md) 索引 | 另开小卡处理，本卡不动 README | 待小卡 |
+| D4 | [README.md](../../docs/README.md) 索引 | 另开小卡处理，本卡不动 README | 待小卡 |
 | D5 | 注册表字段 | 补 `verify`（验收）与 `unverified`（未验证）为必填；映射表加 `selectable` | 已落地（schema 3），本表映射已更新 |
 | D6 | 注册表 id 集合 | 新增 `recompile-cordova` / `recompile-ionic`，注册表应从 8 条升到 10 条；契约第 1 条要求「改 id 集合必须升 major」，故需升 major 并同步 0/5/6 归属 | 本表已加 10 条；契约线需升 major 后联检（当前 migration-route 仍写 8 个） |
 
@@ -292,15 +294,15 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 
 | 来源 | 级别 | 用途 | 本轮复核深度 |
 |---|---|---|---|
-| [docs/contracts/](contracts/)（migration-route / stack-verdict / gate-exit-codes / handoff-pack / translation-policy） | self | 路由字段、verdict 形状、退出码、交接包 | 读原文（同批 v1，2026-11-21） |
-| [docs/workflow.md](workflow.md):93,107–108 | self | source-translate 的验收与残留口径 | 读原文 |
-| [docs/tools.md](tools.md):35 | self | adapt-arkts 退出码 0/1/2/3 | 读原文 |
+| [docs/contracts/](../../docs/contracts/)（stack-verdict / gate-exit-codes / stack-input / translation-policy）与同目录 [contracts/](contracts/)（migration-route / handoff-pack，随本文件在包内） | self | 路由字段、verdict 形状、退出码、交接包 | 读原文（同批 v1，2026-11-21） |
+| [docs/workflow.md](../../docs/workflow.md):93,107–108 | self | source-translate 的验收与残留口径 | 读原文 |
+| [docs/tools.md](../../docs/tools.md):35 | self | adapt-arkts 退出码 0/1/2/3 | 读原文 |
 | [apk2hap-cli/src/orchestration/port.ts](../src/orchestration/port.ts):89 | self | port 退出码 0/1/2 | 读原文 |
 | [apk2hap-cli/skills/apk2hap-cli/SKILL.md](../skills/apk2hap-cli/SKILL.md) | self | gen-golden exit 4 = 缺 harness（读原文，不带行号） | 读原文 |
-| [docs/manual-reduction.md](manual-reduction.md) | self | N 类规模、UI 不自动转写 | 读原文 |
-| [docs/positioning.md](positioning.md):45,61 | self | fail-closed、跨文件类型不保证 | 读原文 |
-| [docs/js-ts-candidates.md](js-ts-candidates.md):151 | self | legado web 95.4% 建不出 golden | 读原文 |
-| [docs/language-adapters.md](language-adapters.md):13,141 | self | 本机无 flutter、0 个 Dart 文件（2026-11-10） | 读原文 |
+| [docs/manual-reduction.md](../../docs/manual-reduction.md) | self | N 类规模、UI 不自动转写 | 读原文 |
+| [docs/positioning.md](../../docs/positioning.md):45,61 | self | fail-closed、跨文件类型不保证 | 读原文 |
+| [docs/js-ts-candidates.md](../../docs/js-ts-candidates.md):151 | self | legado web 95.4% 建不出 golden | 读原文 |
+| [docs/language-adapters.md](../../docs/language-adapters.md):13,141 | self | 本机无 flutter、0 个 Dart 文件（2026-11-10） | 读原文 |
 | [gitcode.com/CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter) | ecosystem | Flutter-OHOS 工具链、命令、产物路径 | 条目级（Lead 证据，未直连） |
 | [gitcode.com/CPF-RN/ohos_react_native](https://gitcode.com/CPF-RN/ohos_react_native) / [usage-docs](https://gitcode.com/CPF-RN/usage-docs) | ecosystem | RN-OHOS 适配层与清单 | 条目级（Lead 证据，未直连） |
 | [gitcode.com/CPF-Cordova](https://gitcode.com/CPF-Cordova) | ecosystem | Cordova-OHOS 工具链、插件与版本 | 条目级（只读 README/包元数据，未跑通构建） |
@@ -315,4 +317,4 @@ node -e 'const s=require("fs").readFileSync("docs/migration-routes.md","utf8");c
 
 - 本文件是本卡唯一新增文件；未改任何其它文件、未执行 git 写操作。
 - 新增路线、改十项骨架、改退出码语义，都要先改 §2/§3 再改 §5，避免路线表与规则脱节。
-- 与 [docs/contracts/](contracts/) 冲突时以契约为准，并在 §7.2 登记；不得静默改契约或本表之一。
+- 与契约（[docs/contracts/](../../docs/contracts/)、[contracts/](contracts/)）冲突时以契约为准，并在 §7.2 登记；不得静默改契约或本表之一。

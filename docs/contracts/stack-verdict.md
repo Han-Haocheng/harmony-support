@@ -45,7 +45,7 @@
 
 `stacks` / `scope`：顶层必填，直接复制 stack-input 的 `stacks` 与 `scope`；`moduleRoutes[].module` 必须与 `scope.modules[].name` 对齐（C3）。`scope.excluded[].reason` 的取值与优先级见 stack-input.md §2.6。
 
-`handoffPack.path` 有两个口径，并存是有意的：JSON 里的 `handoffPack.path` 是**相对 cwd** 的路径（机器读、可迁移）；stdout 的 `handoff-pack:` 行是**绝对路径**（人看、可直接复制）。见 handoff-pack.md §2.1（E3）。
+`handoffPack.path` 有两个口径，并存是有意的：JSON 里的 `handoffPack.path` 是**相对 cwd** 的路径（机器读、可迁移）；stdout 的 `handoff-pack:` 行是**绝对路径**（人看、可直接复制）。见 apk2hap-cli/docs/contracts/handoff-pack.md §2.1（E3）。
 
 `residual`：
 
@@ -66,7 +66,7 @@
 3. `projectRoute.route == null` ⇒ 所有 `moduleRoutes[].route` 必须为 null（禁止从模块层绕过「判不出」）。
 4. **零栈证据**（`kind=unknown` 且无任何指纹）⇒ `projectRoute={route:null, confidence:"low", ambiguous:{candidates:[]}, requiresHuman:true}`，`moduleRoutes` 仍给一条 `{module:"." , route:null}`，退出码 **2**。
 5. 歧义判据：首选与次选分差 ≤2 判 ambiguous（report.md:39）；source-translate 与 arkweb-host 并列时按「自有 kt/java 文件数 <30 且存在 web 资产 → arkweb-host，否则 source-translate」决胜（report.md:39），决胜写进 `tiebreak`。
-6. 候选里出现 `selectable=false` 的路线（migration-route.md §2.5）时按「判不出」处理：`route=null`、`requiresHuman=true`，并在 `ambiguous.candidates` 同时列出它与默认可裁决候选。
+6. 候选里出现 `selectable=false` 的路线（apk2hap-cli/docs/contracts/migration-route.md §2.5）时按「判不出」处理：`route=null`、`requiresHuman=true`，并在 `ambiguous.candidates` 同时列出它与默认可裁决候选。
 7. **作用域无法解析**（`kind=source-tree` + android 栈、`settings.gradle(.kts)` 存在但 include 为空，见 stack-input.md §2.2 第 9 条）⇒ `projectRoute={route:null, confidence:"low", ambiguous:{candidates:[]}, requiresHuman:true}`、`moduleRoutes=[]`、`blockers=[]`、reason「android 作用域为空」、退出码 **2**。这是 `moduleRoutes` 非空（§3 第 3 条）的唯一例外：作用域本身无法解析时不给模块条目，也不得用 `["."]` 造一条。
 
 ### 2.4 cannot-recover 与 6 的收窄（R2/R6）
@@ -183,5 +183,5 @@
 6. `evidenceRefs` 指向的 file:line 会随仓库演进漂移；目前没有自动失效检查。
 7. 没有 JSON Schema 文件落地；§4 的断言需在实现时转成测试。
 8. kmp 两级路线的「UI 是否也可复用」量化判据未定义（report.md:54b）。
-9. 命名以本契约为准；docs/migration-routes.md 的路线记录需改用同一对象形态（`projectRoute.route=null`；不得把整个 `projectRoute` 置 null）。
+9. 命名以本契约为准；apk2hap-cli/docs/migration-routes.md 的路线记录需改用同一对象形态（`projectRoute.route=null`；不得把整个 `projectRoute` 置 null）。
 10. **`input` 内嵌与 `inputRef` 的一致性未实现**：契约要求 contentHash 一致，但当前实现只写 `inputRef`（C3）；两者并存时的产物比对需补测试。
