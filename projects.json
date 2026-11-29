@@ -20,7 +20,7 @@
         "docs/architecture.md",
         "docs/tools.md"
       ],
-      "remote": "git@github.com:Han-Haocheng/apk2hap.git",
+      "remote": "https://github.com/Han-Haocheng/apk2hap-cli.git",
       "status": "active"
     },
     "archlinux-install": {
@@ -37,7 +37,7 @@
       "docs": [
         "archlinux-install/README.md"
       ],
-      "remote": null,
+      "remote": "https://github.com/Han-Haocheng/archlinux-install.git",
       "status": "active"
     },
     "dsh-apk2hap": {
@@ -55,7 +55,7 @@
       "docs": [
         "dsh-apk2hap/README.md"
       ],
-      "remote": null,
+      "remote": "https://github.com/Han-Haocheng/dsh-apk2hap.git",
       "status": "active"
     }
   }
