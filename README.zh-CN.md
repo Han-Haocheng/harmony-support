@@ -19,16 +19,16 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 
 ## 仓库布局
 
-`harmony-support` 是 npm workspace 容器仓：根只放登记、门禁与跨包文档，每个 workspace 包自己管代码与测试。
+`harmony-support` 是聚合仓，用它组织三个独立 git 仓。根只跟踪自己的管理面——44 个文件：`AGENTS.md`、`README*`、`LICENSE`、`THIRD_PARTY_LICENSES`、`HANDOFF.md`、`.gitignore`、`package.json`、`projects.json`、`docs/`、`scripts/`；`apk2hap-cli/`、`dsh-apk2hap/`、`archlinux-install/` 被根忽略，各自在自己的仓里提交。
 登记有两面——机器可读的 [`projects.json`](projects.json) 与人读的 [docs/projects.md](docs/projects.md)，
 `node scripts/check-projects.mjs` 保证两者与 git 索引一致。
 
-| 包 | 职责 | 入口 | 测试（包内执行） |
+| 子项目仓 | 职责 | 入口 | 测试（在各自仓根执行） |
 |---|---|---|---|
 | `apk2hap-cli` | 迁移流水线：命令门面、`src/` 各域实现，以及 `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`、`cli/*.ts` | `node --test tests/` |
 | `dsh-apk2hap` | DSH 插件适配层：把工具清单注册成 dsh-plugin，调用一律走进程边界 | `index.js`、`dsh-plugin.json` | `node --test tests/` |
 
-根上 `npm test --workspaces --if-present` 依次跑两个包。`archlinux-install/` 是本仓内的独立 git 仓（登记为 `tracking: separate`）：根忽略它、其文件不进本仓提交，AUR 工作副本与推送在 `~/build` 下进行。
+测试在各自仓根自跑（`cd apk2hap-cli && npm test`）：根没有 `test` 脚本、不代跑子项目测试；要一次跨仓跑完用容器仓的手动聚合 `node scripts/run-all-tests.mjs`。`archlinux-install/` 是容器仓目录下的独立 git 仓（登记为 `tracking: separate`）：根忽略它、不跟踪其文件，AUR 工作副本与推送在 `~/build` 下进行。
 
 ## 提供什么
 
@@ -127,7 +127,7 @@ legado 的上游 triage 覆盖 2,108 文件 / 404,343 行，其中 13.1% 可自�
 ## 状态与边界
 
 - 需要 Node >= 22（已在 26.13.0 验证）；CLI 无运行时依赖。
-- 23 个入口（21 个 `apk2hap-cli/cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试跑 `npm test`（条目数随套件变化，不在此写死），其中 2 项为环境跳过（缺设备/SDK）；`docs-metrics --check` 报 0 不一致。
+- 23 个入口（21 个 `apk2hap-cli/cli/*.ts` + 2 个脚本）、20 个 npm 脚本、17 个 MCP 工具；测试在 `apk2hap-cli/` 里跑 `npm test`（条目数随套件变化，不在此写死），其中 2 项为环境跳过（缺设备/SDK）；`docs-metrics --check` 报 0 不一致。
 - JVM legado 跑通全链；JS/TS 有机制案例（`apk2hap-cli/cases/js-ts`）与 3.3k 行规模化案例（`apk2hap-cli/cases/js-ts-yoga`）；Dart、C/C++、Swift 只有适配器契约，未跑通真实模块；C/C++ 仅建议纯算法库。
 - 只处理能产出可运行 golden 的模块；UI 层走整页模板替换：9 个实测模式（覆盖 96.1% 页面）按先组件后模板的顺序落地。`ui-skeleton` 只对单个 Compose `.kt` 出结构骨架与 `manualPoints`，不承诺整页生成，也不承诺布局、手势与渲染等价。
 - ArkTS 侧只做编译门禁；语义等价在 TypeScript 侧证明。真机阶段验证安装、启动与界面，不验证渲染等价。

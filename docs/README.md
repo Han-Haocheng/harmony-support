@@ -2,11 +2,11 @@
 
 > **路径约定**：本文档代码路径均相对 `apk2hap-cli/`，实际运行需先 `cd apk2hap-cli`。
 > 仓库级文件（`README.md`、`HANDOFF.md`、`LICENSE`、`THIRD_PARTY_LICENSES`）与 `docs/` 在项目根；
-> 例外：迁移路线表与 migration-route / handoff-pack 两份随包契约在包内 `apk2hap-cli/docs/`（见 §2）；
+> 例外：迁移路线表与 migration-route / handoff-pack 两份契约随 CLI 走，在 `apk2hap-cli/docs/`（见 §2）；
 > 代码、规则、案例、测试在 `apk2hap-cli/`。代码块里的命令示例保持原样，按上面的 `cd` 前提执行。
 
-本仓（harmony-support）自 2026-11-26 起把 git 元数据、文档与仓库级公共文件提到项目根，
-根仓 = 原 apk2hap 仓（100+ 提交不断），`apk2hap-cli/` 只保留代码、规则、测试与案例。
+本仓（harmony-support）是聚合仓：2026-11-26 把 git 元数据、文档与仓库级公共文件提到项目根，2026-11-29 进一步拆仓——
+`apk2hap-cli/`、`dsh-apk2hap/`、`archlinux-install/` 各自独立成仓，根只跟踪 44 个管理面文件（`AGENTS.md`、`README*`、`LICENSE`、`THIRD_PARTY_LICENSES`、`HANDOFF.md`、`.gitignore`、`package.json`、`projects.json`、`docs/`、`scripts/`）。
 本文档是根级文档的总入口；apk2hap-cli 的中英双语细分索引在 [index-apk2hap-cli.md](index-apk2hap-cli.md)。
 
 ## 1 五条能力线
@@ -35,7 +35,9 @@
 | [../LICENSE](../LICENSE) · [../THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES) | 许可证与第三方许可 |
 | [../projects.json](../projects.json) | 子项目登记（机器可读真源） |
 | [../scripts/check-projects.mjs](../scripts/check-projects.mjs) | 子项目登记一致性校验（门禁 `projects-sync`，支持 `--json` / `--self-test`） |
-| [../package.json](../package.json) | npm workspace 声明与根脚本 |
+| [../scripts/sync-projects.mjs](../scripts/sync-projects.mjs) | 跨仓同步观测：每个独立仓的 HEAD 是否停在登记位置（只有 `--checkout` 才写盘） |
+| [../scripts/run-all-tests.mjs](../scripts/run-all-tests.mjs) | 跨仓测试汇总：只跑登记了 `test` 的独立仓，容器仓自己不跑测试 |
+| [../package.json](../package.json) | 容器仓根元数据（不声明成员仓、无 `test` 脚本） |
 
 `docs/` 正文（按用途分四组）：
 
@@ -55,8 +57,10 @@
 
 | 项目 | 类型 | 位置 | 职责 | 测试 |
 |---|---|---|---|---|
-| `apk2hap-cli` | workspace 包（本仓） | `apk2hap-cli/` | 迁移流水线：命令门面 + 11 域实现 + 规则/模板/案例 | `node --test tests/` |
-| `dsh-apk2hap` | workspace 包（本仓） | `dsh-apk2hap/` | DSH 插件适配层（18 个工具走进程边界） | `node --test tests/` |
+| `apk2hap-cli` | 独立 git 仓（separate） | `apk2hap-cli/` | 迁移流水线：命令门面 + 11 域实现 + 规则/模板/案例 | `node --test tests/`（仓根自跑） |
+| `dsh-apk2hap` | 独立 git 仓（separate） | `dsh-apk2hap/` | DSH 插件适配层（18 个工具走进程边界） | `node --test tests/`（仓根自跑） |
 | `archlinux-install` | 独立 git 仓（separate） | `archlinux-install/` | deveco-linux-support 的 PKGBUILD 与构建脚本；根不跟踪其内容，AUR 工作副本与推送在 `~/build` | 不在此登记 |
+
+三项 `tracking` 全为 `separate`；容器仓不跑子项目测试，只做登记、跨仓对账与文档。
 
 新增或改名子项目的两处更新（`projects.json` + `docs/projects.md`）与三方校验规则见 [projects.md](projects.md) 与 [../AGENTS.md](../AGENTS.md)。

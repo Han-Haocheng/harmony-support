@@ -19,14 +19,14 @@ The pipeline still makes every step executable and checkable: the original imple
 
 ## Repository layout
 
-`harmony-support` is an npm workspace container: the root holds the registry, the gates and the cross-package docs, while every workspace package owns its own code and tests. The registry has two faces — machine-readable [`projects.json`](projects.json) and human-readable [docs/projects.md](docs/projects.md) — and `node scripts/check-projects.mjs` keeps both in sync with the git index.
+`harmony-support` is an aggregation repository over three independent git repositories. The root tracks only its own management surface — 44 files: `AGENTS.md`, `README*`, `LICENSE`, `THIRD_PARTY_LICENSES`, `HANDOFF.md`, `.gitignore`, `package.json`, `projects.json`, `docs/`, `scripts/` — while `apk2hap-cli/`, `dsh-apk2hap/` and `archlinux-install/` are ignored by the root and committed in their own repositories. The registry has two faces — machine-readable [`projects.json`](projects.json) and human-readable [docs/projects.md](docs/projects.md) — and `node scripts/check-projects.mjs` keeps both in sync with the git index.
 
-| Package | Role | Entry | Test (run inside the package) |
+| Sub-project repository | Role | Entry | Test (run inside that repository) |
 |---|---|---|---|
 | `apk2hap-cli` | Migration pipeline: command front ends, implementation domains under `src/`, plus `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`, `cli/*.ts` | `node --test tests/` |
 | `dsh-apk2hap` | DSH plugin adapter: registers that tool list as a dsh-plugin, all calls cross a process boundary | `index.js`, `dsh-plugin.json` | `node --test tests/` |
 
-From the root, `npm test --workspaces --if-present` runs both. `archlinux-install/` is its own git repository inside this workspace (`tracking: separate` in the registry): the root ignores it and tracks none of its files, and AUR work plus pushes happen in `~/build`, not here.
+Tests run inside each repository (`cd apk2hap-cli && npm test`): the root has no `test` script and never runs sub-project tests; for one cross-repo pass use the manual aggregator `node scripts/run-all-tests.mjs`. `archlinux-install/` is its own git repository under this aggregate root (`tracking: separate` in the registry): the root ignores it and tracks none of its files, and AUR work plus pushes happen in `~/build`, not here.
 
 ## What you get
 
@@ -124,7 +124,7 @@ The case READMEs under [apk2hap-cli/cases/](apk2hap-cli/cases/) are Chinese-only
 ## Status and boundaries
 
 - Node >= 22 is required (validated on 26.13.0); the CLIs have no runtime dependencies.
-- 23 entrypoints (21 `apk2hap-cli/cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: run `npm test` (the count changes with the suite and is not pinned here); 2 environment skips (missing device/SDK). `docs-metrics --check` reports 0 mismatches.
+- 23 entrypoints (21 `apk2hap-cli/cli/*.ts` + 2 scripts), 20 npm scripts, 17 MCP tools. Test suite: run `npm test` inside `apk2hap-cli/` (the count changes with the suite and is not pinned here); 2 environment skips (missing device/SDK). `docs-metrics --check` reports 0 mismatches.
 - The JVM legado case exercises the full chain end to end. JS/TS is validated at mechanism scale (`apk2hap-cli/cases/js-ts`) and at 3.3k-line scale (`apk2hap-cli/cases/js-ts-yoga`). Dart, C/C++, and Swift have adapter contracts but no end-to-end module validation; C/C++ is restricted to pure algorithm libraries.
 - Only modules that can produce a runnable golden baseline are in scope. UI is replaced page-by-page: 9 measured patterns (covering 96.1% of pages) are applied component-first, template-second. `ui-skeleton` only emits a structural skeleton plus `manualPoints` for one Compose `.kt`; whole-page generation and layout/gesture/rendering equivalence are not claimed.
 - ArkTS behavior is compile-gated on the ArkTS side; semantic equivalence is proven on the TypeScript side. The device stage verifies installation, launch, and screens on a real device, not rendering equivalence.
