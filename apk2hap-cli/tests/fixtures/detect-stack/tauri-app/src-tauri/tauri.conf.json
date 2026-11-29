@@ -1,4 +1,0 @@
-{
-  "productName": "fixture",
-  "build": { "frontendDist": "../dist" }
-}

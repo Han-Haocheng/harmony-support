@@ -1,5 +1,0 @@
-# dsh-apk2hap 的 cordis 挂载行：把本包作为插件行插入宿主 profile。
-# 只有当本包已作为 bundle 装进 profile（package.json 的 dsh.bundle.patch 指向本文件）时才生效。
- - insert:
-    - id: dsh-apk2hap
-      name: 'dsh-apk2hap'

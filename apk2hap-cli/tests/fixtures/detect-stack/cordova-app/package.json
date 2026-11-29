@@ -1,5 +1,0 @@
-{
-  "name": "cordova-fixture",
-  "private": true,
-  "devDependencies": { "cordova": "^13.0.0" }
-}

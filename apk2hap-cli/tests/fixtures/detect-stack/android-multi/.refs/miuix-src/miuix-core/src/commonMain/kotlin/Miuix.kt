@@ -1,3 +1,0 @@
-package miuix
-
-class VendoredCommon
