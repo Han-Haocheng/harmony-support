@@ -7,18 +7,17 @@
 
 ## 0.0 仓库级结构（2026-11-26 现状）
 
-本文余下部分描述的是 **`apk2hap-cli` 包内部**的文件与功能层次。仓库级结构自 2026-11-26 拆包后是「三包 + 一个外部项目」，根只留管理面：
+本文余下部分描述的是 **`apk2hap-cli` 包内部**的文件与功能层次。仓库级结构自 2026-11-26 拆包后是「两包 + 一个独立仓」，根只留管理面：
 
 | 层 | 路径 | 内容 |
 |---|---|---|
 | 管理面（根） | `AGENTS.md`、`projects.json`、`docs/`、`scripts/`、`package.json`、`README*.md` | 全局约定、子项目登记、跨包文档、一致性校验脚本、workspace 声明 |
 | workspace 包 | `apk2hap-cli/` | 迁移流水线（本文描述的对象） |
-| workspace 包 | `apk2hap-plugin-kit/` | 工具清单唯一真源（`tools-spec.json`）+ 子进程调用器 |
 | workspace 包 | `dsh-apk2hap/` | DSH 插件适配层（工具调用走进程边界） |
-| 外部项目 | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本，被忽略、不属本仓 |
+| 独立 git 仓 | `archlinux-install/` | deveco-linux-support 的 PKGBUILD 与构建脚本；跟踪口径 `separate`，根忽略且不跟踪其文件，AUR 工作在 `~/build` |
 
 - 登记与校验：[`projects.json`](../projects.json) × [`projects.md`](projects.md) × git 索引/忽略规则，由 `node scripts/check-projects.mjs` 断言（门禁 `projects-sync`）。
-- 根上 `npm test --workspaces --if-present` 依次跑三包测试；每包的测试命令登记在 `projects.json`。
+- 根上 `npm test --workspaces --if-present` 依次跑两个包测试；每包的测试命令登记在 `projects.json`。
 - 本文表格里的 `apk2hap-cli/...` 前缀都相对仓库根；在包根执行命令时对应去掉该前缀。
 
 ## 0. 结论

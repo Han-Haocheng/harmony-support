@@ -24,10 +24,9 @@ The pipeline still makes every step executable and checkable: the original imple
 | Package | Role | Entry | Test (run inside the package) |
 |---|---|---|---|
 | `apk2hap-cli` | Migration pipeline: command front ends, implementation domains under `src/`, plus `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`, `cli/*.ts` | `node --test tests/` |
-| `apk2hap-plugin-kit` | Shared plugin adapter layer: `tools-spec.json` is the single source of the tool list, `src/` provides the spawn caller plus timeout and exit-code mapping | `src/index.js`, `tools-spec.json` | `node --test tests/` |
 | `dsh-apk2hap` | DSH plugin adapter: registers that tool list as a dsh-plugin, all calls cross a process boundary | `index.js`, `dsh-plugin.json` | `node --test tests/` |
 
-From the root, `npm test --workspaces --if-present` runs all three. `archlinux-install/` is an external project kept in place and git-ignored; it is not part of this repository.
+From the root, `npm test --workspaces --if-present` runs both. `archlinux-install/` is its own git repository inside this workspace (`tracking: separate` in the registry): the root ignores it and tracks none of its files, and AUR work plus pushes happen in `~/build`, not here.
 
 ## What you get
 

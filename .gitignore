@@ -38,7 +38,7 @@ out/
 # 迁移回退件与被迁出的容器仓元数据，只留本地
 /.migration/
 
-# 暂存于此的另一个项目（deveco-linux-support 工作副本），不属本仓
+# 本仓内的独立 git 仓（projects.json tracking=separate）：根不跟踪、根忽略；AUR 工作副本与推送在 ~/build 下进行
 /archlinux-install/
 
 # 全局台账（本地流程数据，不入库、不同步）

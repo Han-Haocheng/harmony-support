@@ -18,8 +18,8 @@
 | L4 | 映射与转写规则 | Android / JVM / JS-TS / Dart / Swift / C-C++ 到 ArkTS·ArkUI 的映射、语言适配、ohpm 等价与工程模板 | `rules/`、`adapters/`、`templates/`、`cli/resource-map.ts`、`cli/adapt-arkts.ts` |
 | L5 | 平台与门禁 | 让「迁移做对了」可判定：金样对拍、差分门禁、静态检查、度量与台账 | `cli/verify-fidelity.ts`、`cli/gen-golden.ts`、`cli/diff-gate.ts`、`cli/check.ts`、`cli/lint-arkts.ts`、`tests/` |
 
-外部项目 `archlinux-install/`（deveco-linux-support 工作副本，四个 deveco AUR 包）只是暂存于本目录，
-不属于本仓；它在 `.gitignore` 中被忽略，本仓不对它做任何 git 写。
+`archlinux-install/`（deveco-linux-support 的 PKGBUILD 与构建脚本）是本仓内的独立 git 仓（登记 `tracking: separate`）：
+根忽略它、不跟踪它的文件；AUR 工作副本与推送在 `~/build` 下进行，本仓不对它做任何 git 写。
 
 ## 2 本轮文档目录
 
@@ -55,8 +55,7 @@
 | 项目 | 类型 | 位置 | 职责 | 测试 |
 |---|---|---|---|---|
 | `apk2hap-cli` | workspace 包（本仓） | `apk2hap-cli/` | 迁移流水线：命令门面 + 11 域实现 + 规则/模板/案例 | `node --test tests/` |
-| `apk2hap-plugin-kit` | workspace 包（本仓） | `apk2hap-plugin-kit/` | 工具清单唯一真源 + 子进程调用器 | `node --test tests/` |
 | `dsh-apk2hap` | workspace 包（本仓） | `dsh-apk2hap/` | DSH 插件适配层（18 个工具走进程边界） | `node --test tests/` |
-| `archlinux-install` | 外部项目（忽略） | `archlinux-install/` | deveco-linux-support 的 AUR 工作副本，不属本仓 | 不在此登记 |
+| `archlinux-install` | 独立 git 仓（separate） | `archlinux-install/` | deveco-linux-support 的 PKGBUILD 与构建脚本；根不跟踪其内容，AUR 工作副本与推送在 `~/build` | 不在此登记 |
 
 新增或改名子项目的两处更新（`projects.json` + `docs/projects.md`）与三方校验规则见 [projects.md](projects.md) 与 [../AGENTS.md](../AGENTS.md)。

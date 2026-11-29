@@ -26,10 +26,9 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 | 包 | 职责 | 入口 | 测试（包内执行） |
 |---|---|---|---|
 | `apk2hap-cli` | 迁移流水线：命令门面、`src/` 各域实现，以及 `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`、`cli/*.ts` | `node --test tests/` |
-| `apk2hap-plugin-kit` | 插件适配共享层：`tools-spec.json` 是工具清单唯一真源，`src/` 提供 spawn 调用器与超时/退出码映射 | `src/index.js`、`tools-spec.json` | `node --test tests/` |
 | `dsh-apk2hap` | DSH 插件适配层：把工具清单注册成 dsh-plugin，调用一律走进程边界 | `index.js`、`dsh-plugin.json` | `node --test tests/` |
 
-根上 `npm test --workspaces --if-present` 依次跑三包。`archlinux-install/` 是暂存于此的外部项目（已忽略），不属本仓。
+根上 `npm test --workspaces --if-present` 依次跑两个包。`archlinux-install/` 是本仓内的独立 git 仓（登记为 `tracking: separate`）：根忽略它、其文件不进本仓提交，AUR 工作副本与推送在 `~/build` 下进行。
 
 ## 提供什么
 
