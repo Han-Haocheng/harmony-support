@@ -1,5 +1,7 @@
 # Workflow
 
+> **Two run forms**: published `apk2hap <cmd> …` (npm install; the second `--version` line is the build sha, traceable to a commit) and source-tree dev `node cli/<cmd>.ts …` with identical flags. Commands below use the published form.
+
 [Documentation index](README.md) · [简体中文](workflow.zh-CN.md)
 
 An executable end-to-end procedure: Android sources in, signed and installed HAP out. It names every command with its real arguments, states which steps are mechanical and which require an agent or a human, and gives the next action after every gate failure. Architecture narration lives in [architecture.md](architecture.md); this file is the runbook.
@@ -8,7 +10,7 @@ An executable end-to-end procedure: Android sources in, signed and installed HAP
 
 | Requirement | Checked by | Notes |
 |---|---|---|
-| Node >= 22 | `package.json` `engines` | CLIs use Node type stripping; there is no build step |
+| Node >= 22 | `package.json` `engines` | Source tree runs `.ts` via Node type stripping; the published package ships a prebuilt `dist/` built by `scripts/build-dist.mjs` in `prepack` (no bundler, no tsconfig) |
 | OpenHarmony SDK with `<sdk>/26.0.0/ets` | `port` stage prereq, `build-hap` | `apk2hap-cli/src/orchestration/port.ts:578` (version constant at `49`), `apk2hap-cli/src/build/build-hap.ts:143` |
 | hvigor node_modules containing `@ohos/hvigor/bin/hvigor.js` | `port` stage prereq | `apk2hap-cli/src/orchestration/port.ts:51` |
 | HarmonyOS project skeleton (`--project`) with an entry page | `reach` stage prereq | Default `entry/src/main/ets/pages/Index.ets` |
@@ -66,15 +68,15 @@ Each row is what `port` actually spawns. "Failure" is the child's non-zero exit;
 
 | # | Stage | Command (arguments as spawned) | Input | Output | Failure handling | Failure exit code |
 |---|---|---|---|---|---|---|
-| 1 | `analyze` | `node cli/analyze-coupling.ts --root <src> --json [--lang <id>]` | `--src` | Stage log; metrics `files`, `totalLoc`, `autoConvertiblePct`, `verdict` | `SKIP` without `--src`; `FAIL` stops the run unless `--continue` | 1 (any non-zero) |
-| 2 | `adapt` | `node cli/adapt-arkts.ts --src <adapt-src> --out <adapted> --report <logs>/adapt-report.json [--ets] [--fail-on-residual]` | `--adapt-src` or `--src` | `.ts`/`.ets` copy plus `adapt-report.json` | Residual > 0 is `FAIL` (the stage passes `--fail-on-residual` by default); zero files scanned is `FAIL`; `SKIP` when the tool or inputs are missing | 3 with residue, 1 otherwise |
-| 3 | `autofix` | `node cli/arkts-fix.ts --src <adapted> --out <logs>/autofix --json --report <logs>/autofix-report.json` | `--adapted` | Fixed copy plus report | Opt-in; `FAIL` when the stage is enabled and the CLI is absent; 0 transforms still passes | 2 (usage), 1 (failure) |
-| 4 | `diff` | `node cli/diff-gate.ts --before <adapt-src> --after <adapted or fixed> --json` | Both trees | `counts.typeOnly/importPath/needsReview/cannotPair` | Exit 3 is `WARN` and never blocks; `--strict-diff` promotes it to `FAIL`; `SKIP` when inputs are missing | 3 (warn), 1 (read error) |
-| 5 | `fidelity` | `node cli/verify-fidelity.ts --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | Golden, plus `--actual`, else replay, else `<case>/actual.json` | Fidelity percentage, missing-scenario count | `FAIL` unless fidelity is 100% **and** no scenario is missing; a missing golden or actual is `SKIP`, not `FAIL` | 1 |
-| 6 | `lint` | `node cli/lint-arkts.ts --project <project> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Project build plus rule counts | `0 ERROR + 0 WARN-level arkts-*` is required; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
-| 7 | `reach` | `node cli/reachability-probe.ts --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Probe build over all reachable modules | Same counting rule; `SKIP` without prerequisites or entry page | 1 (2 for prerequisites) |
-| 8 | `build` | `node cli/build-hap.ts --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`, full log, unsigned HAP | `FAIL` on build error; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
-| 9 | `device` | `node cli/device-test.ts --target <ip:port> --json --log <logs>/device-test.log` + `--check` or `--hap/--install/--bundle/--ability/--screenshot` | `--device`; `--signed-hap` for install | JSON report, log, screenshot | Stage exists only with `--device`; check-only without `--signed-hap`; any failed requested step is `FAIL` | 1 (2 for missing `hdc`) |
+| 1 | `analyze` | `apk2hap analyze-coupling --root <src> --json [--lang <id>]` | `--src` | Stage log; metrics `files`, `totalLoc`, `autoConvertiblePct`, `verdict` | `SKIP` without `--src`; `FAIL` stops the run unless `--continue` | 1 (any non-zero) |
+| 2 | `adapt` | `apk2hap adapt-arkts --src <adapt-src> --out <adapted> --report <logs>/adapt-report.json [--ets] [--fail-on-residual]` | `--adapt-src` or `--src` | `.ts`/`.ets` copy plus `adapt-report.json` | Residual > 0 is `FAIL` (the stage passes `--fail-on-residual` by default); zero files scanned is `FAIL`; `SKIP` when the tool or inputs are missing | 3 with residue, 1 otherwise |
+| 3 | `autofix` | `apk2hap arkts-fix --src <adapted> --out <logs>/autofix --json --report <logs>/autofix-report.json` | `--adapted` | Fixed copy plus report | Opt-in; `FAIL` when the stage is enabled and the CLI is absent; 0 transforms still passes | 2 (usage), 1 (failure) |
+| 4 | `diff` | `apk2hap diff-gate --before <adapt-src> --after <adapted or fixed> --json` | Both trees | `counts.typeOnly/importPath/needsReview/cannotPair` | Exit 3 is `WARN` and never blocks; `--strict-diff` promotes it to `FAIL`; `SKIP` when inputs are missing | 3 (warn), 1 (read error) |
+| 5 | `fidelity` | `apk2hap verify-fidelity --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | Golden, plus `--actual`, else replay, else `<case>/actual.json` | Fidelity percentage, missing-scenario count | `FAIL` unless fidelity is 100% **and** no scenario is missing; a missing golden or actual is `SKIP`, not `FAIL` | 1 |
+| 6 | `lint` | `apk2hap lint-arkts --project <project> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Project build plus rule counts | `0 ERROR + 0 WARN-level arkts-*` is required; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
+| 7 | `reach` | `apk2hap reachability-probe --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | Probe build over all reachable modules | Same counting rule; `SKIP` without prerequisites or entry page | 1 (2 for prerequisites) |
+| 8 | `build` | `apk2hap build-hap --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`, full log, unsigned HAP | `FAIL` on build error; `SKIP` without project/SDK/hvigor | 1 (2 for prerequisites) |
+| 9 | `device` | `apk2hap device-test --target <ip:port> --json --log <logs>/device-test.log` + `--check` or `--hap/--install/--bundle/--ability/--screenshot` | `--device`; `--signed-hap` for install | JSON report, log, screenshot | Stage exists only with `--device`; check-only without `--signed-hap`; any failed requested step is `FAIL` | 1 (2 for missing `hdc`) |
 
 > Note: if the project's CMake depends on targets injected via `oh_modules` (the probe copy then fails at configure time with `was not found`), add `--include-oh-modules` to the `reach` probe command above.
 
@@ -135,27 +137,27 @@ export HDC="<sdk>/26.0.0/toolchains/hdc"
 export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 # 1. Preflight — do not run gates on a broken environment
-node cli/doctor.ts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --case cases/legado
+apk2hap doctor --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --case cases/legado
 
 # 2. Triage — decide whether automation is worth it at all
-node cli/analyze-coupling.ts --list-langs
-node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
+apk2hap analyze-coupling --list-langs
+apk2hap analyze-coupling --root <android-src> --lang jvm --json --top 15
 ```
 
 **MANUAL #1:** `verdict=low` does not stop the whole project; decide per slice by ROI (`autoLines ≥ setupCost`, `closureFiles ≤ 20`; `setupCost = harnessLines + 20×stubCount + 15×manualPointCount`) which slices are transcribed and which stay manual — see `apk2hap-cli/skills/apk2hap-cli/references/decision-rules.md`. Project-level coverage (e.g. legado 13.1% low) is background, not a stop condition.
 
 ```bash
 # 3. Closure and context pack
-node cli/extract-closure.ts --root <android-src> \
+apk2hap extract-closure --root <android-src> \
   --entry app/src/main/java/.../Main.kt --lang jvm \
   --out out/closure --report out/closure.json --json --closure-mode minimal
-node cli/pack-context.ts --closure out/closure --lang jvm \
+apk2hap pack-context --closure out/closure --lang jvm \
   --out out/context.md --json --report out/context.json
 ```
 
 ```bash
 # 4. Golden — compile and run the original twice
-node cli/gen-golden.ts --lang jvm --src out/closure --main out/closure/Main.kt \
+apk2hap gen-golden --lang jvm --src out/closure --main out/closure/Main.kt \
   --out out/golden --json --report out/golden-report.json
 # exit 4 means the harness scaffold was copied and no golden was written
 ```
@@ -164,11 +166,11 @@ node cli/gen-golden.ts --lang jvm --src out/closure --main out/closure/Main.kt \
 
 ```bash
 # 5. Semantic transcription: agent fills the edit plan's agentSlots, then produce actual.json
-node cli/transcribe-pack.ts --closure out/closure --lang jvm --out out/transcription --json
+apk2hap transcribe-pack --closure out/closure --lang jvm --out out/transcription --json
 node cases/<case>/replay.ts > out/actual.json          # MANUAL #3: write replay.ts first
 
 # 6. Fidelity — iterate until 100%
-node cli/verify-fidelity.ts --golden out/golden/golden.json --actual out/actual.json \
+apk2hap verify-fidelity --golden out/golden/golden.json --actual out/actual.json \
   --key scenario --items pages --field text --json
 ```
 
@@ -176,16 +178,16 @@ node cli/verify-fidelity.ts --golden out/golden/golden.json --actual out/actual.
 
 ```bash
 # 7. ArkTS adaptation, optional repair, and the type-level diff gate
-node cli/adapt-arkts.ts --src <ts-dir> --out out/adapted --ets \
+apk2hap adapt-arkts --src <ts-dir> --out out/adapted --ets \
   --report out/logs/adapt-report.json --fail-on-residual --json
-node cli/arkts-fix.ts --src out/adapted --out out/fixed --json --report out/logs/autofix-report.json
-node cli/diff-gate.ts --before <ts-dir> --after out/fixed --json --report out/diff.json
+apk2hap arkts-fix --src out/adapted --out out/fixed --json --report out/logs/autofix-report.json
+apk2hap diff-gate --before <ts-dir> --after out/fixed --json --report out/diff.json
 
 # 8. ArkTS gates and build (0 ERROR + 0 WARN-level arkts-*)
-node cli/lint-arkts.ts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
-node cli/reachability-probe.ts --project <project> --src entry/src/main/ets \
+apk2hap lint-arkts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
+apk2hap reachability-probe --project <project> --src entry/src/main/ets \
   --entry pages/Index.ets --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
-node cli/build-hap.ts --project <project> --mode debug \
+apk2hap build-hap --project <project> --mode debug \
   --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --log out/logs/build-hap.log
 
 # Locate the unsigned HAP (the build log does not always print the path)
@@ -195,7 +197,7 @@ find <project> -name '*.hap' -newermt '-10 minutes'
 
 ```bash
 # 9. Sign with AGC debug materials — MANUAL #10 supplies the files and passwords
-node cli/sign-hap.ts --hap <unsigned.hap> \
+apk2hap sign-hap --hap <unsigned.hap> \
   --profile <profile.p7b> --keystore <keystore.p12> \
   --keystore-password env:KS_PASS --key-alias <alias> --key-password env:KEY_PASS \
   --cert <app.cer> --out out/signed/app-signed.hap \
@@ -204,21 +206,21 @@ node cli/sign-hap.ts --hap <unsigned.hap> \
   --launch --ability EntryAbility --screenshot out/device.jpeg --json
 
 # 10. Or verify the device step separately
-node cli/device-test.ts --target <ip:port> --check --hdc "$HDC"
-node cli/device-test.ts --target <ip:port> --hap out/signed/app-signed.hap --install \
+apk2hap device-test --target <ip:port> --check --hdc "$HDC"
+apk2hap device-test --target <ip:port> --hap out/signed/app-signed.hap --install \
   --bundle <bundleName> --ability EntryAbility \
   --screenshot out/device.jpeg --json --log out/logs/device-test.log
 ```
 
 ```bash
 # 11. Re-run everything through one machine, with every artifact on disk
-node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --adapted out/adapted \
+apk2hap port --project <project> --src <src-root> --adapt-src <ts-dir> --adapted out/adapted \
   --case cases/<case> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" \
   --stages all --autofix --report out/port-report.json \
   --device <ip:port> --signed-hap out/signed/app-signed.hap --bundle <bundleName> --ability EntryAbility
 ```
 
-**Progress rollup (L6c):** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` joins existing analyze/pack/case/fidelity artifacts only — it never rescans source. Structural coverage and fidelity are shown side by side, and a case without a golden/closure sha declaration is reported `unpaired` (mismatched sha → `stale`), never counted.
+**Progress rollup (L6c):** `apk2hap progress --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` joins existing analyze/pack/case/fidelity artifacts only — it never rescans source. Structural coverage and fidelity are shown side by side, and a case without a golden/closure sha declaration is reported `unpaired` (mismatched sha → `stale`), never counted.
 
 When only the compilation side is repeatable, use `--stages lint,reach,build`. The order never changes and a subset cannot reorder it (`apk2hap-cli/src/orchestration/port.ts:306`).
 

@@ -1,5 +1,7 @@
 # 流程
 
+> **两种运行形态**：发布态 `apk2hap <cmd> …`（npm 安装；`--version` 第二行是构建 sha，可对提交）；源码树开发态等价 `node cli/<cmd>.ts …`（参数不变）。本页命令默认给发布态写法。
+
 [文档索引](README.md) · [English](workflow.md)
 
 一份可直接照跑的端到端流程：Android 源码进，签名并安装好的 HAP 出。每条命令都带真实参数，明确哪些步骤是机械的、哪些必须由 agent 或人完成，并为每个门禁的失败给出下一步动作。架构叙述在 [architecture.zh-CN.md](architecture.zh-CN.md)，本文件是操作手册。
@@ -66,15 +68,15 @@ export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 | # | 阶段 | 命令（实际参数） | 输入 | 输出 | 失败处理 | 失败退出码 |
 |---|---|---|---|---|---|---|
-| 1 | `analyze` | `node cli/analyze-coupling.ts --root <src> --json [--lang <id>]` | `--src` | 阶段日志；metrics `files`、`totalLoc`、`autoConvertiblePct`、`verdict` | 无 `--src` → `SKIP`；`FAIL` 默认立即停止（`--continue` 才继续） | 1（任意非 0） |
-| 2 | `adapt` | `node cli/adapt-arkts.ts --src <adapt-src> --out <adapted> --report <logs>/adapt-report.json [--ets] [--fail-on-residual]` | `--adapt-src` 或 `--src` | `.ts`/`.ets` 副本 + `adapt-report.json` | 残留 > 0 即 `FAIL`（阶段默认传 `--fail-on-residual`）；扫描 0 文件也 `FAIL`；工具或输入缺失 → `SKIP` | 有残留 3，其余 1 |
-| 3 | `autofix` | `node cli/arkts-fix.ts --src <adapted> --out <logs>/autofix --json --report <logs>/autofix-report.json` | `--adapted` | 修复副本 + 报告 | 默认关闭；开启但缺 CLI → `FAIL`；0 处修复仍算通过 | 2（用法）、1（失败） |
-| 4 | `diff` | `node cli/diff-gate.ts --before <adapt-src> --after <adapted 或 fixed> --json` | 两棵目录树 | `counts.typeOnly/importPath/needsReview/cannotPair` | exit 3 为 `WARN`，不阻断；`--strict-diff` 才升为 `FAIL`；输入缺失 → `SKIP` | 3（告警）、1（读取错误） |
-| 5 | `fidelity` | `node cli/verify-fidelity.ts --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | golden，加 `--actual`，否则 replay，否则 `<case>/actual.json` | 保真度、缺失场景数 | 不足 100% 或有缺失场景即 `FAIL`；缺 golden 或缺 actual → `SKIP` | 1 |
-| 6 | `lint` | `node cli/lint-arkts.ts --project <project> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | 工程构建 + 规则计数 | 必须 0 ERROR 且 0 WARN 级 `arkts-*`；缺工程/SDK/hvigor → `SKIP` | 1（前置缺失为 2） |
-| 7 | `reach` | `node cli/reachability-probe.ts --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | 全量可达探针构建 | 同一计数口径；缺前置或入口页 → `SKIP` | 1（前置缺失为 2） |
-| 8 | `build` | `node cli/build-hap.ts --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`、完整日志、未签名 HAP | 构建错误 → `FAIL`；缺前置 → `SKIP` | 1（前置缺失为 2） |
-| 9 | `device` | `node cli/device-test.ts --target <ip:port> --json --log <logs>/device-test.log` + `--check` 或 `--hap/--install/--bundle/--ability/--screenshot` | `--device`；安装还需 `--signed-hap` | JSON 报告、日志、截图 | 只有给 `--device` 才有该阶段；无 `--signed-hap` 只做 check；任一请求步骤失败即 `FAIL` | 1（缺 `hdc` 为 2） |
+| 1 | `analyze` | `apk2hap analyze-coupling --root <src> --json [--lang <id>]` | `--src` | 阶段日志；metrics `files`、`totalLoc`、`autoConvertiblePct`、`verdict` | 无 `--src` → `SKIP`；`FAIL` 默认立即停止（`--continue` 才继续） | 1（任意非 0） |
+| 2 | `adapt` | `apk2hap adapt-arkts --src <adapt-src> --out <adapted> --report <logs>/adapt-report.json [--ets] [--fail-on-residual]` | `--adapt-src` 或 `--src` | `.ts`/`.ets` 副本 + `adapt-report.json` | 残留 > 0 即 `FAIL`（阶段默认传 `--fail-on-residual`）；扫描 0 文件也 `FAIL`；工具或输入缺失 → `SKIP` | 有残留 3，其余 1 |
+| 3 | `autofix` | `apk2hap arkts-fix --src <adapted> --out <logs>/autofix --json --report <logs>/autofix-report.json` | `--adapted` | 修复副本 + 报告 | 默认关闭；开启但缺 CLI → `FAIL`；0 处修复仍算通过 | 2（用法）、1（失败） |
+| 4 | `diff` | `apk2hap diff-gate --before <adapt-src> --after <adapted 或 fixed> --json` | 两棵目录树 | `counts.typeOnly/importPath/needsReview/cannotPair` | exit 3 为 `WARN`，不阻断；`--strict-diff` 才升为 `FAIL`；输入缺失 → `SKIP` | 3（告警）、1（读取错误） |
+| 5 | `fidelity` | `apk2hap verify-fidelity --golden <case>/golden.json --actual <actual> --json [--key/--items/--field]` | golden，加 `--actual`，否则 replay，否则 `<case>/actual.json` | 保真度、缺失场景数 | 不足 100% 或有缺失场景即 `FAIL`；缺 golden 或缺 actual → `SKIP` | 1 |
+| 6 | `lint` | `apk2hap lint-arkts --project <project> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | 工程构建 + 规则计数 | 必须 0 ERROR 且 0 WARN 级 `arkts-*`；缺工程/SDK/hvigor → `SKIP` | 1（前置缺失为 2） |
+| 7 | `reach` | `apk2hap reachability-probe --project <project> --src <ets-src> --entry <entry> --sdk <sdk> --hvigor <hvigor> --json` | `--project` | 全量可达探针构建 | 同一计数口径；缺前置或入口页 → `SKIP` | 1（前置缺失为 2） |
+| 8 | `build` | `apk2hap build-hap --project <project> --mode <debug\|release> --sdk <sdk> --hvigor <hvigor>` | `--project` | `BUILD SUCCESSFUL`、完整日志、未签名 HAP | 构建错误 → `FAIL`；缺前置 → `SKIP` | 1（前置缺失为 2） |
+| 9 | `device` | `apk2hap device-test --target <ip:port> --json --log <logs>/device-test.log` + `--check` 或 `--hap/--install/--bundle/--ability/--screenshot` | `--device`；安装还需 `--signed-hap` | JSON 报告、日志、截图 | 只有给 `--device` 才有该阶段；无 `--signed-hap` 只做 check；任一请求步骤失败即 `FAIL` | 1（缺 `hdc` 为 2） |
 
 > 注：若工程 CMake 依赖 `oh_modules` 注入的 target（探针副本会在配置阶段报 `was not found`），在上方 `reach` 的探针命令上加 `--include-oh-modules`。
 
@@ -135,27 +137,27 @@ export HDC="<sdk>/26.0.0/toolchains/hdc"
 export HAP_SIGN_TOOL="<sdk>/26.0.0/toolchains/lib/hap-sign-tool.jar"
 
 # 1. 环境预检——环境不健康就不要跑门禁
-node cli/doctor.ts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --case cases/legado
+apk2hap doctor --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --case cases/legado
 
 # 2. 分诊——先决定值不值得自动化
-node cli/analyze-coupling.ts --list-langs
-node cli/analyze-coupling.ts --root <android-src> --lang jvm --json --top 15
+apk2hap analyze-coupling --list-langs
+apk2hap analyze-coupling --root <android-src> --lang jvm --json --top 15
 ```
 
 **MANUAL #1：** `verdict` 为 `low` 不等于停整个工程；按切片级 ROI（`autoLines ≥ setupCost`、`closureFiles ≤ 20`；`setupCost = harnessLines + 20×stubCount + 15×manualPointCount`）决定哪些切片转写、哪些留人工，口径见 `apk2hap-cli/skills/apk2hap-cli/references/decision-rules.md`；工程级覆盖率（如 legado 13.1% low）是背景分布，不是停止条件。
 
 ```bash
 # 3. 抽闭包与上下文包
-node cli/extract-closure.ts --root <android-src> \
+apk2hap extract-closure --root <android-src> \
   --entry app/src/main/java/.../Main.kt --lang jvm \
   --out out/closure --report out/closure.json --json --closure-mode minimal
-node cli/pack-context.ts --closure out/closure --lang jvm \
+apk2hap pack-context --closure out/closure --lang jvm \
   --out out/context.md --json --report out/context.json
 ```
 
 ```bash
 # 4. 产 golden——编译并运行原实现两次
-node cli/gen-golden.ts --lang jvm --src out/closure --main out/closure/Main.kt \
+apk2hap gen-golden --lang jvm --src out/closure --main out/closure/Main.kt \
   --out out/golden --json --report out/golden-report.json
 # exit 4 表示只复制了 harness 骨架，没有写出 golden
 ```
@@ -164,11 +166,11 @@ node cli/gen-golden.ts --lang jvm --src out/closure --main out/closure/Main.kt \
 
 ```bash
 # 5. 语义转写：agent 填 edit plan 的 agentSlots，再产出 actual.json
-node cli/transcribe-pack.ts --closure out/closure --lang jvm --out out/transcription --json
+apk2hap transcribe-pack --closure out/closure --lang jvm --out out/transcription --json
 node cases/<case>/replay.ts > out/actual.json          # MANUAL #3：先写 replay.ts
 
 # 6. 保真度——迭代到 100%
-node cli/verify-fidelity.ts --golden out/golden/golden.json --actual out/actual.json \
+apk2hap verify-fidelity --golden out/golden/golden.json --actual out/actual.json \
   --key scenario --items pages --field text --json
 ```
 
@@ -176,16 +178,16 @@ node cli/verify-fidelity.ts --golden out/golden/golden.json --actual out/actual.
 
 ```bash
 # 7. ArkTS 机械适配、可选修复、类型层 diff 门禁
-node cli/adapt-arkts.ts --src <ts-dir> --out out/adapted --ets \
+apk2hap adapt-arkts --src <ts-dir> --out out/adapted --ets \
   --report out/logs/adapt-report.json --fail-on-residual --json
-node cli/arkts-fix.ts --src out/adapted --out out/fixed --json --report out/logs/autofix-report.json
-node cli/diff-gate.ts --before <ts-dir> --after out/fixed --json --report out/diff.json
+apk2hap arkts-fix --src out/adapted --out out/fixed --json --report out/logs/autofix-report.json
+apk2hap diff-gate --before <ts-dir> --after out/fixed --json --report out/diff.json
 
 # 8. ArkTS 门禁与构建（0 ERROR 且 0 WARN 级 arkts-*）
-node cli/lint-arkts.ts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
-node cli/reachability-probe.ts --project <project> --src entry/src/main/ets \
+apk2hap lint-arkts --project <project> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
+apk2hap reachability-probe --project <project> --src entry/src/main/ets \
   --entry pages/Index.ets --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --json
-node cli/build-hap.ts --project <project> --mode debug \
+apk2hap build-hap --project <project> --mode debug \
   --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" --log out/logs/build-hap.log
 
 # 定位未签名 HAP（构建日志不一定打印路径）
@@ -195,7 +197,7 @@ find <project> -name '*.hap' -newermt '-10 minutes'
 
 ```bash
 # 9. 用 AGC 调试材料签名——MANUAL #10 提供文件与密码
-node cli/sign-hap.ts --hap <unsigned.hap> \
+apk2hap sign-hap --hap <unsigned.hap> \
   --profile <profile.p7b> --keystore <keystore.p12> \
   --keystore-password env:KS_PASS --key-alias <alias> --key-password env:KEY_PASS \
   --cert <app.cer> --out out/signed/app-signed.hap \
@@ -204,21 +206,21 @@ node cli/sign-hap.ts --hap <unsigned.hap> \
   --launch --ability EntryAbility --screenshot out/device.jpeg --json
 
 # 10. 或单独验证真机步骤
-node cli/device-test.ts --target <ip:port> --check --hdc "$HDC"
-node cli/device-test.ts --target <ip:port> --hap out/signed/app-signed.hap --install \
+apk2hap device-test --target <ip:port> --check --hdc "$HDC"
+apk2hap device-test --target <ip:port> --hap out/signed/app-signed.hap --install \
   --bundle <bundleName> --ability EntryAbility \
   --screenshot out/device.jpeg --json --log out/logs/device-test.log
 ```
 
 ```bash
 # 11. 用一台机器重跑全流程，所有产物落盘
-node cli/port.ts --project <project> --src <src-root> --adapt-src <ts-dir> --adapted out/adapted \
+apk2hap port --project <project> --src <src-root> --adapt-src <ts-dir> --adapted out/adapted \
   --case cases/<case> --sdk "$OHOS_BASE_SDK_HOME" --hvigor "$HVIGOR_HOME" \
   --stages all --autofix --report out/port-report.json \
   --device <ip:port> --signed-hap out/signed/app-signed.hap --bundle <bundleName> --ability EntryAbility
 ```
 
-**进度汇总（L6c）：** `node cli/progress.ts --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` 只 join 已有的 analyze / pack / case / fidelity 产物，不重新扫源码。结构覆盖与等价覆盖（fidelity）并排输出；缺 golden / 闭包 sha 声明的案例判 `unpaired`（sha 不一致判 `stale`），不计入统计。
+**进度汇总（L6c）：** `apk2hap progress --project <project> --analyze <analyze.json> --pack <transcription-task.json> --case cases/<case> --fidelity <fidelity.json>` 只 join 已有的 analyze / pack / case / fidelity 产物，不重新扫源码。结构覆盖与等价覆盖（fidelity）并排输出；缺 golden / 闭包 sha 声明的案例判 `unpaired`（sha 不一致判 `stale`），不计入统计。
 
 只关心可重复的编译侧时用 `--stages lint,reach,build`。顺序固定，子集不能重排顺序（`apk2hap-cli/src/orchestration/port.ts:306`）。
 
