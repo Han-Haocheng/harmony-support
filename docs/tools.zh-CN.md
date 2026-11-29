@@ -4,7 +4,7 @@
 
 [文档索引](README.md) · [English](tools.md)
 
-本仓库共暴露 **32 个入口**：`apk2hap-cli/cli/` 中的 30 个 TypeScript CLI，加上 `apk2hap-cli/scripts/` 中的 2 个 Node 脚本。它们全部运行在 Node >= 22 上，没有运行时依赖，也没有构建步骤。每个入口都支持 `--help`；未知或格式错误的选项以退出码 2 结束。
+本仓库共暴露 **33 个入口**：`apk2hap-cli/cli/` 中的 31 个 TypeScript CLI，加上 `apk2hap-cli/scripts/` 中的 2 个 Node 脚本。它们全部运行在 Node >= 22 上，没有运行时依赖；源码树直接跑 `.ts`（Node 类型擦除），发布包则由 `scripts/build-dist.mjs` 在 `prepack` 生成预构建的 `dist/`。每个入口都支持 `--help`；未知或格式错误的选项以退出码 2 结束。
 
 报告是确定性的 JSON。除非另有说明，`--json` 会把报告写到 stdout，`--report <path>` 会把同一份报告写入文件。下文的路径使用占位符：`<project>` 表示 HarmonyOS 工程，`<sdk>` 表示 OpenHarmony SDK，`<hvigor>` 表示 hvigor 的 `node_modules` 目录，`<refs>` 表示外部 case 证据，`<case>` 表示 case 目录。
 
@@ -38,6 +38,7 @@
 | `apk2hap-cli/cli/adapt-arkts.ts` | 针对四类机械模式的确定性 ArkTS codemod：构造函数选项、copy 补丁、`as const` 声明，以及成对的 type/const 重命名。它写出残留，而不是不安全的改写。`--exclude <glob>`（可重复）把文件从扫描面剔除、不产出；`--include-harness` 关闭默认的 harness 分类。报告含 `harnessFiles[]`、`excludedFiles[]`、`summary.harnessResiduals`、`summary.excludedFiles`；`summary.residuals` 只统计转写主体残留，`--fail-on-residual` 也只看主体。 | `--src`, `--out`, `--ets`, `--exclude <glob>`（可重复）, `--include-harness`, `--report`, `--json`, `--fail-on-residual` | 0 成功（可能仍有残留）；1 转换错误；2 用法错误；3 在 `--fail-on-residual` 下存在残留 |
 | `apk2hap-cli/cli/arkts-fix.ts` | 对 `adapt-arkts --ets` 产物做高置信机械修复：`as const` 对象加 `typeof`/`keyof` 别名 → `enum`；单个对象类型别名 → `interface`。非目标代码保持不动；零命中仍算成功。 | `--src`, `--out`, `--json`, `--report`, `--dry-run`, `--no-obj-type-alias` | 0 成功（零命中仍算成功）；1 规则内部不一致或读写失败；2 用法错误 |
 | `apk2hap-cli/cli/ui-skeleton.ts` | 从单个 Compose 文件生成机械的 ArkUI 骨架：选取白名单节点最多的 `@Composable`，把白名单布局/控件与少数 modifier 映射为 ArkUI，写出 `<Name>.ets` 与 `mapping.md`；规则来自 `apk2hap-cli/rules/ui-mapping.json` version 5（sha256 `f16f546e…`）。只生成骨架，不承诺像素或行为等价。UI 主路径是整页模板替换（9 个实测模式，先组件后模板），见 `apk2hap-cli/rules/ui-arkui-patterns.md`。 | `--src`（单个 `.kt`）, `--out`, `--integrate`/`--out-project`, `--json`/`--md`, `--dry-run` | 0 成功；1 读写或解析失败，或没有可映射的白名单组件；2 用法错误 |
+| `apk2hap-cli/cli/ui-check.ts` | 设备侧 UI 核查：逐 route 断言组件树（节点数、bundleName/abilityName/pagePath）、渲染（截图 litPct）、动作效果（动作前后组件树归一化 diff）与 hilog（无 JS_ERROR/TypeError/FATAL）；实例健康前置失败时整批判 ENV_UNUSABLE。 | `--target`、`--bundle`、`--hap`+`--install`、`--ability`、`--routes`、`--expect`、`--cold` `--emulator-instance`、`--snapshots`、`--json/--report/--log`、`--timeout`、`--hdc`、`--hilog-filter` | 0 全 PASS；1 任一断言 FAIL；2 用法/前置缺失；3 环境不可用 |
 | `apk2hap-cli/cli/diff-gate.ts` | 适配前后两棵目录树的行级 diff。将 hunk 归类为 `type-only`、`import-path` 或 `needs-review`；零依赖。 | `--before`, `--after`, `--max`, `--strict`, `--json`, `--report` | 0 无 `needs-review`；3 存在 `needs-review`；1 在 `--strict` 下或读取错误；2 用法错误 |
 | `apk2hap-cli/cli/explain-errors.ts` | 把 hvigor 日志或错误 JSON 转成规则、`file:line:col`、源码摘录与修复锚点。没有位置的错误单独列出。 | `--log`, `--root`, `--max`, `--rule`, `--json`, `--report` | 0 读取成功（即使存在错误）；2 用法错误或输入无法解析 |
 | `apk2hap-cli/cli/lint-arkts.ts` | 在工程内执行 hvigor 构建。统计 ERROR 加上 WARN 级 `arkts-*` 违规。默认清理构建缓存，以避免 `UP-TO-DATE` 造成的假通过。 | `--project`, `--sdk`, `--hvigor`, `--json`, `--report`, `--log`, `--log-in-project`, `--no-clean` | 0 无 ArkTS 错误；1 有错误或构建失败；2 用法错误或缺少前置条件 |

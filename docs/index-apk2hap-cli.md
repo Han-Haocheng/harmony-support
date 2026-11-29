@@ -11,7 +11,7 @@ The root README only lists entry points; the complete documentation lives here. 
 |---|---|---|---|
 | 定位 / Positioning | — | [positioning.md](positioning.md) | 项目定位、输入输出、语言适配器、流水线、门禁与不做清单。 / Positioning, inputs/outputs, adapters, pipeline, gates, and non-goals. |
 | 架构 / Architecture | [architecture.md](architecture.md) | [architecture.zh-CN.md](architecture.zh-CN.md) | 阶段模型、两段式设计、fail-closed 规则、确定性与边界。 / Stage model, two-phase design, fail-closed rules, determinism, and limits. |
-| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 32 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 32 entrypoints. |
+| 工具参考 / Tool reference | [tools.md](tools.md) | [tools.zh-CN.md](tools.zh-CN.md) | 33 个入口的参数、退出码、MCP 与 npm 脚本。 / Flags, exit codes, MCP, and npm scripts for all 33 entrypoints. |
 | 流程 / Workflow | [workflow.md](workflow.md) | [workflow.zh-CN.md](workflow.zh-CN.md) | 端到端可执行流程：prepare 与 port 的边界、阶段与门禁的失败处置、人工介入点、签名与装机链。 / Executable end-to-end procedure: prepare/port boundary, stage and gate failure handling, intervention points, signing and install chain. |
 | 案例证据 / Case evidence | [cases.md](cases.md) | [cases.zh-CN.md](cases.zh-CN.md) | 三个案例的可复跑证据与许可边界。 / Reproducible evidence and licensing boundaries for the three cases. |
 | 迁移路线表 / Migration routes | — | [migration-routes.md](migration-routes.md) | 八条 APK→HAP 路线的判定口径、交接与验收边界。 / Judgment, handoff, and acceptance boundaries for the eight APK-to-HAP routes. |
