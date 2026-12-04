@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-29",
+  "updated_at": "2026-12-04",
   "note": "子项目登记的唯一机器可读真源，由 scripts/check-projects.mjs 与 docs/projects.md 对账。新增子项目必须同时改本文件与 docs/projects.md 的登记表（名字集合必须相等）。",
   "projects": {
     "apk2hap-cli": {
@@ -38,6 +38,26 @@
         "archlinux-install/README.md"
       ],
       "remote": "https://github.com/Han-Haocheng/archlinux-install.git",
+      "status": "active"
+    },
+    "arkui-kit": {
+      "name": "arkui-kit",
+      "role": "design",
+      "kind": "internal",
+      "path": "arkui-kit",
+      "tracking": "separate",
+      "summary": "设计资产：MD3 token→theme→组件三层 ArkTS HAR 模板库（kit/ 是真源、demo/ 是消费方）；随仓带规格文档 docs/arkui-kit-spec.md，无 tests/、无 test 命令",
+      "entry": [
+        "kit/",
+        "demo/"
+      ],
+      "test": null,
+      "docs": [
+        "arkui-kit/README.md",
+        "arkui-kit/docs/arkui-kit-spec.md",
+        "arkui-kit/docs/ci.md"
+      ],
+      "remote": "https://github.com/Han-Haocheng/arkui-kit.git",
       "status": "active"
     },
     "dsh-apk2hap": {

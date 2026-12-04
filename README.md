@@ -19,14 +19,15 @@ The pipeline still makes every step executable and checkable: the original imple
 
 ## Repository layout
 
-`harmony-support` is an aggregation repository over three independent git repositories. The root tracks only its own management surface — 44 files: `AGENTS.md`, `README*`, `LICENSE`, `THIRD_PARTY_LICENSES`, `HANDOFF.md`, `.gitignore`, `package.json`, `projects.json`, `docs/`, `scripts/` — while `apk2hap-cli/`, `dsh-apk2hap/` and `archlinux-install/` are ignored by the root and committed in their own repositories. The registry has two faces — machine-readable [`projects.json`](projects.json) and human-readable [docs/projects.md](docs/projects.md) — and `node scripts/check-projects.mjs` keeps both in sync with the git index.
+`harmony-support` is an aggregation repository over four independent git repositories. The root tracks only its own management surface — 44 files: `AGENTS.md`, `README*`, `LICENSE`, `THIRD_PARTY_LICENSES`, `HANDOFF.md`, `.gitignore`, `package.json`, `projects.json`, `docs/`, `scripts/` — while `apk2hap-cli/`, `dsh-apk2hap/`, `archlinux-install/` and `arkui-kit/` are ignored by the root and committed in their own repositories. The registry has two faces — machine-readable [`projects.json`](projects.json) and human-readable [docs/projects.md](docs/projects.md) — and `node scripts/check-projects.mjs` keeps both in sync with the git index.
 
 | Sub-project repository | Role | Entry | Test (run inside that repository) |
 |---|---|---|---|
 | `apk2hap-cli` | Migration pipeline: command front ends, implementation domains under `src/`, plus `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`, `cli/*.ts` | `node --test tests/` |
 | `dsh-apk2hap` | DSH plugin adapter: registers that tool list as a dsh-plugin, all calls cross a process boundary | `index.js`, `dsh-plugin.json` | `node --test tests/` |
+| `arkui-kit` | Design assets: MD3 token→theme→component ArkTS HAR template library — `kit/` is the source of truth, `demo/` consumes it, and it is the single source for legado-harmony UI | `kit/src/main/ets`, `demo` | — (no test scaffold yet) |
 
-Tests run inside each repository (`cd apk2hap-cli && npm test`): the root has no `test` script and never runs sub-project tests; for one cross-repo pass use the manual aggregator `node scripts/run-all-tests.mjs`. `archlinux-install/` is its own git repository under this aggregate root (`tracking: separate` in the registry): the root ignores it and tracks none of its files, and AUR work plus pushes happen in `~/build`, not here.
+Tests run inside each repository (`cd apk2hap-cli && npm test`): the root has no `test` script and never runs sub-project tests; for one cross-repo pass use the manual aggregator `node scripts/run-all-tests.mjs`. `archlinux-install/` is its own git repository under this aggregate root (`tracking: separate` in the registry): the root ignores it and tracks none of its files, and AUR work plus pushes happen in `~/build`, not here. `arkui-kit/` is a separate design-asset repository as well; it has no test scaffold yet, so the cross-repo runner has nothing to run for it.
 
 ## What you get
 

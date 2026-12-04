@@ -19,7 +19,7 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 
 ## 仓库布局
 
-`harmony-support` 是聚合仓，用它组织三个独立 git 仓。根只跟踪自己的管理面——44 个文件：`AGENTS.md`、`README*`、`LICENSE`、`THIRD_PARTY_LICENSES`、`HANDOFF.md`、`.gitignore`、`package.json`、`projects.json`、`docs/`、`scripts/`；`apk2hap-cli/`、`dsh-apk2hap/`、`archlinux-install/` 被根忽略，各自在自己的仓里提交。
+`harmony-support` 是聚合仓，用它组织四个独立 git 仓。根只跟踪自己的管理面——44 个文件：`AGENTS.md`、`README*`、`LICENSE`、`THIRD_PARTY_LICENSES`、`HANDOFF.md`、`.gitignore`、`package.json`、`projects.json`、`docs/`、`scripts/`；`apk2hap-cli/`、`dsh-apk2hap/`、`archlinux-install/`、`arkui-kit/` 被根忽略，各自在自己的仓里提交。
 登记有两面——机器可读的 [`projects.json`](projects.json) 与人读的 [docs/projects.md](docs/projects.md)，
 `node scripts/check-projects.mjs` 保证两者与 git 索引一致。
 
@@ -27,8 +27,9 @@ apk2hap 不是 APK 反编译或二进制转换工具。输入是**源码**（当
 |---|---|---|---|
 | `apk2hap-cli` | 迁移流水线：命令门面、`src/` 各域实现，以及 `rules/` `adapters/` `templates/` `cases/` | `bin/apk2hap.mjs`、`cli/*.ts` | `node --test tests/` |
 | `dsh-apk2hap` | DSH 插件适配层：把工具清单注册成 dsh-plugin，调用一律走进程边界 | `index.js`、`dsh-plugin.json` | `node --test tests/` |
+| `arkui-kit` | 设计资产：MD3 token→theme→组件三层 ArkTS HAR 模板库——`kit/` 是真源、`demo/` 是消费方，legado-harmony UI 的唯一真源 | `kit/src/main/ets`、`demo` | —（尚无测试脚手架） |
 
-测试在各自仓根自跑（`cd apk2hap-cli && npm test`）：根没有 `test` 脚本、不代跑子项目测试；要一次跨仓跑完用容器仓的手动聚合 `node scripts/run-all-tests.mjs`。`archlinux-install/` 是容器仓目录下的独立 git 仓（登记为 `tracking: separate`）：根忽略它、不跟踪其文件，AUR 工作副本与推送在 `~/build` 下进行。
+测试在各自仓根自跑（`cd apk2hap-cli && npm test`）：根没有 `test` 脚本、不代跑子项目测试；要一次跨仓跑完用容器仓的手动聚合 `node scripts/run-all-tests.mjs`。`archlinux-install/` 是容器仓目录下的独立 git 仓（登记为 `tracking: separate`）：根忽略它、不跟踪其文件，AUR 工作副本与推送在 `~/build` 下进行。`arkui-kit/` 同样是独立的设计资产仓；它还没有测试脚手架，跨仓串跑对它无事可做。
 
 ## 提供什么
 

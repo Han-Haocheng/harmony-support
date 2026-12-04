@@ -47,4 +47,5 @@ out/
 
 # 子项目独立仓（tracking=separate）：根不跟踪其内容
 /apk2hap-cli/
+/arkui-kit/
 /dsh-apk2hap/

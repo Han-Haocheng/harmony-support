@@ -1,7 +1,7 @@
 # 子项目登记表 / Sub-project registry
 
 本仓 `harmony-support` 是「为鸿蒙开发提供支持」的聚合仓：根只装目标、能力线、子项目登记与跨仓对账，
-具体代码、规则、案例在三个独立 git 仓里，各自的门禁、测试与提交在各自仓内完成。
+具体代码、规则、案例在四个独立 git 仓里，各自的门禁、测试与提交在各自仓内完成。
 
 ## 1 三方真源
 
@@ -20,10 +20,11 @@
 |---|---|---|---|---|---|---|
 | `apk2hap-cli` | 独立 git 仓 · 迁移流水线（separate） | `apk2hap-cli/` | 源码级 APK→HAP 迁移流水线：命令门面、11 域实现、规则/模板/案例数据 | `bin/apk2hap.mjs`、`cli/` | `node --test tests/`（在该仓根自跑） | active |
 | `archlinux-install` | 独立仓 · Arch 打包脚本（AUR 推送在 `~/build`） | `archlinux-install/` | 只保存 Arch 下安装 DevEco 所需 PKGBUILD 与构建/兼容脚本；AUR 工作副本与推送在 `~/build` 下进行，不在本仓 | `deveco-*/PKGBUILD` | 不在此登记（属该项目自身职责） | active |
+| `arkui-kit` | 设计资产 · ArkTS HAR 模板库（separate 独立仓） | `arkui-kit/` | MD3 token→theme→组件三层模板库，legado-harmony UI 的唯一真源；`demo/` 为消费方 | `kit/src/main/ets`、`demo` | —（尚无测试脚手架） | active |
 | `dsh-apk2hap` | 独立 git 仓 · DSH 插件（separate） | `dsh-apk2hap/` | DSH 插件适配层：把 apk2hap-cli 的 18 个工具注册成 dsh-plugin，全部走进程边界 spawn，业务逻辑不在此包 | `index.js`、`dsh-plugin.json` | `node --test tests/`（在该仓根自跑） | active；已就绪、未安装进宿主（用户 2026-11-26 决定暂不安装） |
 
 跟踪方式三档（对应 `projects.json` 的 `tracking`）：
-`in-repo` = 文件进本仓 git 索引，根直接跟踪；`separate` = 该路径自成一个独立 git 仓，根只登记、不跟踪它的任何文件，且根 `.gitignore` 必须忽略该路径；`ignored` = 外部项目，仅登记，不跟踪、不代管。当前三项全是 `separate`，`in-repo` 与 `ignored` 两档保留语义、暂无条目。
+`in-repo` = 文件进本仓 git 索引，根直接跟踪；`separate` = 该路径自成一个独立 git 仓，根只登记、不跟踪它的任何文件，且根 `.gitignore` 必须忽略该路径；`ignored` = 外部项目，仅登记，不跟踪、不代管。当前四项全是 `separate`，其中 `arkui-kit` 的 `role` 是 `design`；`in-repo` 与 `ignored` 两档保留语义、暂无条目。
 
 **容器仓不跑子项目测试**：根 `package.json` 不再声明成员仓、也没有 `test` 脚本，测试在各子项目仓根自跑；要一次跨仓跑完，用容器仓的手动聚合脚本 `node scripts/run-all-tests.mjs`。跨仓 HEAD 是否停在登记位置，用 `node scripts/sync-projects.mjs` 观测。
 

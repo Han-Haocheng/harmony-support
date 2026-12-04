@@ -32,7 +32,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CONFIG_FILE = 'projects.json'
 const DOCS_FILE = join('docs', 'projects.md')
 
-const ROLES = new Set(['package', 'packaging', 'external'])
+const ROLES = new Set(['package', 'packaging', 'design', 'external'])
 const KINDS = new Set(['internal', 'external'])
 const TRACKINGS = new Set(['in-repo', 'separate', 'ignored'])
 
@@ -84,7 +84,7 @@ function checkEntry(key, entry) {
     throw new UsageError(`${where} 必须是对象`)
   }
   if (entry.name !== key) throw new UsageError(`${where}.name 必须等于键名（${key}）`)
-  if (!ROLES.has(entry.role)) throw new UsageError(`${where}.role 必须是 package|packaging|external（当前 ${entry.role}）`)
+  if (!ROLES.has(entry.role)) throw new UsageError(`${where}.role 必须是 package|packaging|design|external（当前 ${entry.role}）`)
   if (!KINDS.has(entry.kind)) throw new UsageError(`${where}.kind 必须是 internal|external（当前 ${entry.kind}）`)
   if (!TRACKINGS.has(entry.tracking)) throw new UsageError(`${where}.tracking 必须是 in-repo|separate|ignored（当前 ${entry.tracking}）`)
   const path = entry.path

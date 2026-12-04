@@ -60,7 +60,8 @@
 | `apk2hap-cli` | 独立 git 仓（separate） | `apk2hap-cli/` | 迁移流水线：命令门面 + 11 域实现 + 规则/模板/案例 | `node --test tests/`（仓根自跑） |
 | `dsh-apk2hap` | 独立 git 仓（separate） | `dsh-apk2hap/` | DSH 插件适配层（18 个工具走进程边界） | `node --test tests/`（仓根自跑） |
 | `archlinux-install` | 独立 git 仓（separate） | `archlinux-install/` | deveco-linux-support 的 PKGBUILD 与构建脚本；根不跟踪其内容，AUR 工作副本与推送在 `~/build` | 不在此登记 |
+| `arkui-kit` | 独立 git 仓（separate，`role=design`） | `arkui-kit/` | 设计资产：MD3 token→theme→组件三层 ArkTS HAR 模板库（`kit/` 真源、`demo/` 消费方），legado-harmony UI 的唯一真源 | —（尚无测试脚手架） |
 
-三项 `tracking` 全为 `separate`；容器仓不跑子项目测试，只做登记、跨仓对账与文档。
+四项 `tracking` 全为 `separate`（`arkui-kit` 的 `role` 是 `design`）；容器仓不跑子项目测试，只做登记、跨仓对账与文档。
 
 新增或改名子项目的两处更新（`projects.json` + `docs/projects.md`）与三方校验规则见 [projects.md](projects.md) 与 [../AGENTS.md](../AGENTS.md)。
